@@ -8,14 +8,18 @@ use Exception;
 use Monolog\Handler\StreamHandler;
 use Monolog\Level;
 use Monolog\Logger;
-use ON\Container\ApplicationBinding;
 use ON\FS\Path;
+use ON\FS\PathRegistry;
 use ON\Logging\LoggingConfig;
 use Psr\Container\ContainerInterface;
 use Psr\Log\LoggerInterface;
 
 final class LoggerFactory
 {
+	public function __construct(private ?PathRegistry $paths = null)
+	{
+	}
+
 	public function __invoke(ContainerInterface $container): LoggerInterface
 	{
 		// create a log channel
@@ -33,8 +37,8 @@ final class LoggerFactory
 			$format = date($settings["date_format"] ?? "Ymd");
 			$path = str_replace("%date%", $format, $path);
 		}
-		if (! str_contains($path, '://') && ($app = ApplicationBinding::get($container)) !== null) {
-			$path = Path::from($path, $app->paths->get('project'))->getAbsolutePath();
+		if (! str_contains($path, '://') && $this->paths !== null) {
+			$path = Path::from($path, $this->paths->get('project'))->getAbsolutePath();
 		}
 
 		$logger->pushHandler(new StreamHandler($path, Level::Warning));

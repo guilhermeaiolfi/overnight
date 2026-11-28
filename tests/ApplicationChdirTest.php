@@ -8,6 +8,7 @@ use Cycle\Database\Config\SQLite\FileConnectionConfig;
 use Cycle\Database\Config\SQLiteDriverConfig;
 use Cycle\Migrations\FileRepository;
 use DI\Container;
+use function DI\factory;
 use FilesystemIterator;
 use Laminas\Diactoros\ServerRequest;
 use League\Plates\Engine;
@@ -18,6 +19,7 @@ use ON\Cache\CacheExtension;
 use ON\Cache\Container\FilesystemAdapterFactory;
 use ON\Config\AppConfig;
 use ON\Config\ConfigExtension;
+use ON\Console\Command\ServeCommand;
 use ON\Container\ContainerExtension;
 use ON\DB\DatabaseConfig;
 use ON\DB\DatabaseExtension;
@@ -30,16 +32,19 @@ use ON\FileRouting\FileRouter;
 use ON\FileRouting\FileRoutingCache;
 use ON\FileRouting\FileRoutingExtension;
 use ON\FileRouting\Page\ApiPage;
+use ON\FS\PathRegistry;
 use ON\Logging\Container\LoggerFactory;
 use ON\Logging\LoggingConfig;
 use ON\Logging\LoggingExtension;
 use ON\Maintenance\MaintenanceCommand;
+use ON\Middleware\PipelineExtension;
 use ON\Router\RouterExtension;
 use ON\Router\RouterInterface;
 use ON\View\Latte\LatteExtension;
 use ON\View\Latte\LatteRenderer;
 use ON\View\ViewConfig;
 use ON\View\ViewExtension;
+use ON\View\ViewManager;
 use PHPUnit\Framework\Attributes\BackupGlobals;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -48,6 +53,8 @@ use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
 use stdClass;
+use Symfony\Component\Cache\Adapter\FilesystemAdapter;
+use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Output\NullOutput;
 use Symfony\Component\Console\Tester\CommandTester;
 
@@ -100,6 +107,14 @@ final class ApplicationChdirTest extends TestCase
 
 		$this->assertSame($cwd, getcwd());
 		$this->assertSame(realpath($this->project), $app->paths->get('project')->getAbsolutePath());
+		$container = $app->ext('container')->getContainer();
+		$this->assertSame($app->paths, $container->get(PathRegistry::class));
+
+		$serve = new CommandTester($container->get(ServeCommand::class));
+		$this->assertSame(Command::FAILURE, $serve->execute(['--publicDir' => 'missing-public-dir']));
+		$expectedPublicPath = $app->paths->get('project')->append('missing-public-dir')->getAbsolutePath();
+		$this->assertStringContainsString($expectedPublicPath, $serve->getDisplay());
+
 		$this->assertSame('project', $_ENV['OVERNIGHT_PATHS_TEST']);
 		$this->assertTrue($app->ext('config')->get(AppConfig::class)->get('project_config_loaded'));
 		$this->assertTrue($app->pipelineFileLoaded);
@@ -183,8 +198,13 @@ final class ApplicationChdirTest extends TestCase
 		$this->assertStringContainsString('project log', file_get_contents($this->path($logPath)));
 		$this->assertFileDoesNotExist($this->path('public/' . $logPath));
 
+		$cache = $container->get(FilesystemAdapter::class);
+		$this->assertTrue($cache->save($cache->getItem('test')->set('project cache')));
+		$this->assertDirectoryExists($this->path('var/cache/symfony'));
+		$this->assertDirectoryDoesNotExist($this->path('public/var/cache/symfony'));
+
 		$container->get(LoggingConfig::class)->set('default.path', 'php://memory');
-		$logger = (new LoggerFactory())($container);
+		$logger = $container->get(LoggerFactory::class)($container);
 		$this->assertInstanceOf(Logger::class, $logger);
 		$logger->warning('memory log');
 		$this->assertSame('php://memory', $logger->getHandlers()[0]->getUrl());
@@ -193,19 +213,23 @@ final class ApplicationChdirTest extends TestCase
 
 	public function testStandaloneFactoriesDoNotAutowireAnApplication(): void
 	{
-		$container = new Container();
+		$container = new Container([
+			LoggerInterface::class => factory(LoggerFactory::class),
+			FilesystemAdapter::class => factory(FilesystemAdapterFactory::class),
+		]);
 		$container->set(LoggingConfig::class, new LoggingConfig(['default' => ['type' => 'file', 'path' => 'local.log']]));
 		$container->set(CacheConfig::class, new CacheConfig(['adapter' => ['directory' => 'local-cache']]));
 
-		$logger = (new LoggerFactory())($container);
+		$logger = $container->get(LoggerInterface::class);
 		$this->assertInstanceOf(Logger::class, $logger);
 		$logger->warning('standalone');
 		$logger->close();
 		$this->assertFileExists($this->path('public/local.log'));
-		$cache = (new FilesystemAdapterFactory())($container);
+		$cache = $container->get(FilesystemAdapter::class);
 		$this->assertTrue($cache->save($cache->getItem('test')->set('standalone')));
 		$this->assertDirectoryExists($this->path('public/local-cache'));
 		$this->assertNotContains(Application::class, $container->getKnownEntryNames());
+		$this->assertNotContains(PathRegistry::class, $container->getKnownEntryNames());
 	}
 
 	public static function discoveryAdapters(): iterable
@@ -248,6 +272,7 @@ final class ApplicationChdirTest extends TestCase
 	{
 		$this->write('config/view.all.php', <<<'PHP'
 			<?php return [
+				ON\Container\ContainerConfig::class => ['enable_cache' => true],
 				ON\FileRouting\FileRoutingConfig::class => [
 					'pagesPath' => 'src/content',
 					'cachePath' => 'var/custom-pages',
@@ -257,16 +282,27 @@ final class ApplicationChdirTest extends TestCase
 					'templates' => ['extension' => 'phtml', 'paths' => ['site' => 'templates']],
 					'plates' => ['paths' => ['platesOnly' => 'plates']],
 					'latte' => ['tempDirectory' => 'var/custom-latte'],
+					'formats' => ['html' => [
+						'layouts' => [
+							'site::layout' => ['renderer' => 'plates', 'sections' => ['footer' => 'templates/footer.php']],
+						],
+						'renderers' => ['plates' => ['class' => ON\View\Plates\PlatesRenderer::class]],
+					]],
 				],
 			];
 			PHP);
 		$this->write('src/content/about.php', 'compiled page');
 		$this->write('templates/hello.latte', 'Hello {$name}');
 		$this->write('templates/hello.phtml', 'from shared templates');
+		$this->write('templates/layout.phtml', '<?= $_content ?>|<?= $this->section("footer") ?>');
+		$this->write('templates/footer.php', 'project footer');
+		$this->write('public/templates/footer.php', 'working directory footer');
 		$this->write('plates/hello.phtml', 'from Plates configuration');
+		$this->write('config/pipeline.php', '<?php return static function (): void {};');
 		$extensions = [
 			ConfigExtension::class => ['debug' => false],
 			ContainerExtension::class => [],
+			PipelineExtension::class => [],
 			RouterExtension::class => [],
 			ViewExtension::class => [],
 			LatteExtension::class => [],
@@ -294,8 +330,15 @@ final class ApplicationChdirTest extends TestCase
 		$this->assertDirectoryDoesNotExist($this->path('public/var/custom-latte'));
 
 		$this->assertFileExists($this->path('var/cache/config.php'));
-		$warmContainer = $this->boot($extensions)->ext('container')->getContainer();
+		$this->assertFileExists($this->path('var/cache/container/CompiledContainer.php'));
+		$warmApp = $this->boot($extensions);
+		$warmContainer = $warmApp->ext('container')->getContainer();
+		$this->assertSame($warmApp->paths, $warmContainer->get(PathRegistry::class));
 		$this->assertSame('compiled page', $warmContainer->get(Engine::class)->render('pages::about'));
+		$this->assertSame(
+			'from shared templates|project footer',
+			$warmContainer->get(ViewManager::class)->render([], 'site::hello', 'site::layout')
+		);
 	}
 
 	public function testMigrationRepositoryAndSqliteFileConfigurationUseTheProjectDirectory(): void

@@ -6,9 +6,9 @@ namespace ON\View;
 
 use Exception;
 use ON\Application;
-use ON\Container\ApplicationBinding;
 use ON\Container\Executor\ExecutorInterface;
 use ON\FS\Path;
+use ON\FS\PathRegistry;
 use ON\Http\RequestContext;
 use ON\RequestStackInterface;
 use ON\Router\Route;
@@ -23,7 +23,8 @@ class ViewManager
 	public function __construct(
 		protected ViewConfig $config,
 		protected ContainerInterface $container,
-		protected RequestStackInterface $requestStack
+		protected RequestStackInterface $requestStack,
+		private ?PathRegistry $paths = null
 	) {
 	}
 
@@ -198,8 +199,9 @@ class ViewManager
 
 		if (is_string($sectionDefinition)) {
 			if (str_ends_with($sectionDefinition, '.php')) {
-				$app = ApplicationBinding::get($this->container);
-				$file = $app === null ? $sectionDefinition : Path::from($sectionDefinition, $app->paths->get('project'))->getAbsolutePath();
+				$file = $this->paths === null
+					? $sectionDefinition
+					: Path::from($sectionDefinition, $this->paths->get('project'))->getAbsolutePath();
 				if (file_exists($file)) {
 					return [
 						'type' => 'phpFile',

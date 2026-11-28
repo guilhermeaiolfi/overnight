@@ -4,9 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Console\Command;
 
-use ON\Container\ApplicationBinding;
 use ON\FS\Path;
-use Psr\Container\ContainerInterface;
+use ON\FS\PathRegistry;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -16,7 +15,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 class ServeCommand extends Command
 {
 	public function __construct(
-		private ?ContainerInterface $container = null,
+		private ?PathRegistry $paths = null,
 	) {
 		parent::__construct();
 	}
@@ -42,9 +41,8 @@ class ServeCommand extends Command
 
 		$host = trim((string) $input->getOption("host"));
 		$port = $input->getOption("port");
-		$app = $this->container === null ? null : ApplicationBinding::get($this->container);
-		$projectPath = $app?->paths->get('project');
-		$publicDir = (string) ($input->getOption('publicDir') ?? $app?->paths->get('public')->getAbsolutePath() ?? 'public/');
+		$projectPath = $this->paths?->get('project');
+		$publicDir = (string) ($input->getOption('publicDir') ?? $this->paths?->get('public')->getAbsolutePath() ?? 'public/');
 
 		$bindHost = $this->validateHost($host);
 		if ($bindHost === null) {

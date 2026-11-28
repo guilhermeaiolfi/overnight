@@ -6,14 +6,18 @@ namespace ON\Cache\Container;
 
 use Exception;
 use ON\Cache\CacheConfig;
-use ON\Container\ApplicationBinding;
 use ON\FS\Path;
+use ON\FS\PathRegistry;
 use Psr\Container\ContainerInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Cache\Adapter\FilesystemAdapter;
 
 class FilesystemAdapterFactory
 {
+	public function __construct(private ?PathRegistry $paths = null)
+	{
+	}
+
 	public function __invoke(ContainerInterface $c)
 	{
 		if (! $c->has(CacheConfig::class)) {
@@ -21,12 +25,11 @@ class FilesystemAdapterFactory
 		}
 		$config = $c->get(CacheConfig::class);
 
-		$app = ApplicationBinding::get($c);
-		$defaultDirectory = $app?->paths->get('cache')->append('symfony')->getAbsolutePath() ?? 'var/cache/symfony';
+		$defaultDirectory = $this->paths?->get('cache')->append('symfony')->getAbsolutePath() ?? 'var/cache/symfony';
 
 		$directory = $config->get("adapter.directory", $defaultDirectory);
-		if ($app !== null) {
-			$directory = Path::from($directory, $app->paths->get('project'))
+		if ($this->paths !== null) {
+			$directory = Path::from($directory, $this->paths->get('project'))
 				->getAbsolutePath();
 		}
 		$namespace = $config->get("adapter.namespace", "ON");
