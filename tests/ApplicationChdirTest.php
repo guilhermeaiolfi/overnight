@@ -100,7 +100,11 @@ final class ApplicationChdirTest extends TestCase
 			];
 			PHP);
 		$this->write('config/app.all.php', '<?php return [ON\Config\AppConfig::class => ["project_config_loaded" => true]];');
-		$this->write('config/pipeline.php', '<?php return static function (ON\Application $app) { $app->pipelineFileLoaded = true; };');
+		$this->write('config/pipeline.php', <<<'PHP'
+			<?php return static function (ON\Application $app, ON\Middleware\PipelineExtension $pipeline): void {
+				$pipeline->pipe('/health', static fn () => new Laminas\Diactoros\Response\TextResponse('project pipeline'), 10);
+			};
+			PHP);
 
 		$cwd = getcwd();
 		$app = new Application(['debug' => true]);
@@ -117,7 +121,8 @@ final class ApplicationChdirTest extends TestCase
 
 		$this->assertSame('project', $_ENV['OVERNIGHT_PATHS_TEST']);
 		$this->assertTrue($app->ext('config')->get(AppConfig::class)->get('project_config_loaded'));
-		$this->assertTrue($app->pipelineFileLoaded);
+		$response = $app->ext(PipelineExtension::class)->handle(new ServerRequest(uri: '/health'));
+		$this->assertSame('project pipeline', (string) $response->getBody());
 	}
 
 	public function testCustomConfigDirectoryExplicitExtensionsAndMaintenanceDotenv(): void
