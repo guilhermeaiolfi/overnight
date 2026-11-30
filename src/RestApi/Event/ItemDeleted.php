@@ -16,7 +16,8 @@ class ItemDeleted implements HasEventNameInterface
 		protected MutationStateInterface $state,
 		protected bool $result,
 		protected array $path = [],
-		protected ?MutationStateInterface $rootState = null
+		protected ?MutationStateInterface $rootState = null,
+		protected ?MutationStateInterface $parentState = null
 	) {
 		$this->rootState ??= $state;
 	}
@@ -72,6 +73,11 @@ class ItemDeleted implements HasEventNameInterface
 		return implode('.', array_map('strval', $this->path));
 	}
 
+	public function isRoot(): bool
+	{
+		return $this->path === [];
+	}
+
 	public function getRootCollection(): CollectionInterface
 	{
 		return $this->rootState->getCollection();
@@ -80,5 +86,10 @@ class ItemDeleted implements HasEventNameInterface
 	public function getRootState(): MutationStateInterface
 	{
 		return $this->rootState;
+	}
+
+	public function getParentState(): ?MutationStateInterface
+	{
+		return $this->parentState;
 	}
 }

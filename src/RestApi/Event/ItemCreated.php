@@ -14,7 +14,8 @@ class ItemCreated implements HasEventNameInterface
 		protected CollectionInterface $collection,
 		protected MutationStateInterface $state,
 		protected array $path = [],
-		protected ?MutationStateInterface $rootState = null
+		protected ?MutationStateInterface $rootState = null,
+		protected ?MutationStateInterface $parentState = null
 	) {
 		$this->rootState ??= $state;
 	}
@@ -62,5 +63,10 @@ class ItemCreated implements HasEventNameInterface
 	public function getRootState(): MutationStateInterface
 	{
 		return $this->rootState;
+	}
+
+	public function getParentState(): ?MutationStateInterface
+	{
+		return $this->parentState;
 	}
 }
