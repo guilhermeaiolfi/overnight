@@ -6,6 +6,8 @@ namespace ON\View;
 
 use Exception;
 use ON\Container\Executor\ExecutorInterface;
+use ON\FS\Path;
+use ON\FS\PathRegistry;
 use ON\Http\RequestContext;
 use ON\Middleware\PipelineExtension;
 use ON\RequestStackInterface;
@@ -21,7 +23,8 @@ class ViewManager
 	public function __construct(
 		protected ViewConfig $config,
 		protected ContainerInterface $container,
-		protected RequestStackInterface $requestStack
+		protected RequestStackInterface $requestStack,
+		private ?PathRegistry $paths = null
 	) {
 	}
 
@@ -195,11 +198,16 @@ class ViewManager
 		}
 
 		if (is_string($sectionDefinition)) {
-			if (str_ends_with($sectionDefinition, '.php') && file_exists($sectionDefinition)) {
-				return [
-					'type' => 'phpFile',
-					'phpFile' => $sectionDefinition,
-				];
+			if (str_ends_with($sectionDefinition, '.php')) {
+				$file = $this->paths === null
+					? $sectionDefinition
+					: Path::from($sectionDefinition, $this->paths->get('project'))->getAbsolutePath();
+				if (file_exists($file)) {
+					return [
+						'type' => 'phpFile',
+						'phpFile' => $file,
+					];
+				}
 			}
 
 			if ($this->config->getRendererNameFromTemplateExtension($sectionDefinition) !== null) {
