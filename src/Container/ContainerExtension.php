@@ -16,19 +16,27 @@ use function is_object;
 use ON\Application;
 use ON\Cache\CacheClearerDefinition;
 use ON\Cache\CachePathCleaner;
+use ON\Cache\Container\FilesystemAdapterFactory;
 use ON\Cache\Init\Event\CacheClearersConfigureEvent;
 use ON\Config\Config;
 use ON\Config\ConfigExtension;
 use ON\Config\Init\Event\ConfigConfigureEvent;
 use ON\Config\Init\Event\ConfigReadyEvent;
+use ON\Console\Command\ServeCommand;
 use ON\Container\Executor\ExecutorFactory;
 use ON\Container\Executor\ExecutorInterface;
 use ON\Container\Init\Event\ContainerConfigureEvent;
 use ON\Container\Init\Event\ContainerReadyEvent;
 use ON\Extension\AbstractExtension;
 use ON\FS\Path;
+use ON\FS\PathRegistry;
 use ON\Init\Attribute\On;
 use ON\Init\InitContext;
+use ON\Logging\Container\LoggerFactory;
+use ON\Router\Container\RouterFactory;
+use ON\Session\Container\SessionFactory;
+use ON\View\Plates\PlatesEngineFactory;
+use ON\View\ViewManager;
 use Psr\Container\ContainerInterface;
 use function rtrim;
 use RuntimeException;
@@ -92,6 +100,7 @@ class ContainerExtension extends AbstractExtension
 		// we need to set it to the container in case other places need the instance of Application
 		$this->container->set(Application::class, $this->app);
 		$this->container->set(get_class($this->app), $this->app);
+		$this->container->set(PathRegistry::class, $this->app->paths);
 
 		foreach ($this->app->getInstalledExtensions() as $extensionClass) {
 			$this->container->set($extensionClass, $this->app->ext($extensionClass));
@@ -147,6 +156,19 @@ class ContainerExtension extends AbstractExtension
 
 		// default dependencies
 		$this->definitions[ExecutorInterface::class] = factory(ExecutorFactory::class);
+
+		// Supply the application registry to services that also support standalone use.
+		foreach ([
+			FilesystemAdapterFactory::class,
+			LoggerFactory::class,
+			RouterFactory::class,
+			ServeCommand::class,
+			SessionFactory::class,
+			PlatesEngineFactory::class,
+			ViewManager::class,
+		] as $class) {
+			$this->definitions[$class] = autowire($class)->constructorParameter('paths', get(PathRegistry::class));
+		}
 
 		foreach ($config->get('definitions.services', []) as $name => $service) {
 			$this->definitions[$name] = is_object($service) ? $service : create($service);
