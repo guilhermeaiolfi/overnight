@@ -275,7 +275,7 @@ final class MutationCoordinator
 				}
 			}
 			foreach ($nodes as $node) {
-				if ($node->isRoot() || $node->operation === 'delete') {
+				if ($node->isRoot() || in_array($node->operation, ['delete', 'reference'], true)) {
 					continue;
 				}
 				if (! $this->validateNested($node, allowPendingKeys: true)) {
@@ -483,6 +483,10 @@ final class MutationCoordinator
 		BoundMutation $root,
 	): void {
 		foreach ($plan->after as $bound) {
+			if ($bound->operation === 'reference') {
+				continue;
+			}
+
 			$slot = $bound->operation . '.after';
 			$hooks = $bound->collection->metadata(RestHooks::METADATA_KEY) ?? [];
 			if ($bound !== $root && isset($hooks[$slot]) && in_array($bound->operation, ['create', 'update'], true)) {

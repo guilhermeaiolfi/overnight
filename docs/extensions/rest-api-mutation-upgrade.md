@@ -41,8 +41,8 @@ Traversal:
 
 | Old behavior | New approach |
 |--------------|--------------|
-| Listen for `RelationConnected` | **Partial substitute only:** `ItemCreating` / `ItemUpdating` when the payload creates/updates that related or junction row. Pure assignment of an already-existing identity emits **no** event — migrate away from depending on connect notifications |
-| Listen for `RelationDisconnected` | **Partial substitute only:** `ItemDeleting` when the payload uses explicit `delete`. Implicit unlink emits **no** event |
+| Listen for `RelationConnected` | **Partial substitute only:** `ItemCreating` / `ItemUpdating` when the payload creates or updates that related row, or reparents an existing `HasOne` / `HasMany` child (updating its foreign key). Bare `BelongsTo`, `M2M`, and retained `HasOne` / `HasMany` references (scalar IDs or ID-only objects without field edits) emit **no** item event on the target |
+| Listen for `RelationDisconnected` | **Partial substitute only:** `ItemDeleting` when the payload uses explicit `delete` or omits an `exclusive` child; `ItemUpdating` when unlinking a nullable `HasOne` / `HasMany` child (nulling its foreign key). `M2M` unlink emits **no** event on the target |
 | `tags: { connect: [1] }` | `tags: [1, …]` (include all desired members) |
 | `tags: { disconnect: [2] }` | Omit `2` from the implicit membership array |
 | `preventDefault()` on relation events | Use `preventDefault()` on item before-events (`ItemCreating` / `ItemUpdating` / `ItemDeleting`) |

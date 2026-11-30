@@ -230,6 +230,7 @@ final class DirectusMutationBinder
 	): BoundMutation {
 		$creating = $operation === 'create';
 		$deleting = $operation === 'delete';
+		$referencing = $operation === 'reference';
 		$fields = array_map('strval', array_keys($mutation->values));
 		$fieldPaths = array_combine($fields, $fields);
 
@@ -240,10 +241,14 @@ final class DirectusMutationBinder
 			$session->sync($representation);
 		} else {
 			assert($identity !== null);
-			$representation ??= $this->schemas->loadWritable($session, $collection, $identity, $deleting ? null : $fields);
-			if ($deleting) {
-				$session->remove($representation);
-				$this->pendingRemovedIdentities[$this->identityCacheKey($collection, $identity)] = true;
+			if ($referencing) {
+				$representation ??= $session->identify($collection, $identity);
+			} else {
+				$representation ??= $this->schemas->loadWritable($session, $collection, $identity, $deleting ? null : $fields);
+				if ($deleting) {
+					$session->remove($representation);
+					$this->pendingRemovedIdentities[$this->identityCacheKey($collection, $identity)] = true;
+				}
 			}
 		}
 
@@ -321,27 +326,71 @@ final class DirectusMutationBinder
 	{
 		$mutation->assertValid();
 		$relation = $mutation->relation();
-		if ($mutation->kind === ToOneKind::Clear) {
-			$this->setToOne($session, $ownerRecord, $relation, null);
+		$collection = $relation->getCollection();
+		$baseline = $this->baselines->loadToMany($session, $ownerRecord, $relation);
+		$previousTarget = $baseline->items()[0] ?? null;
+		$previousKey = array_values($baseline->keysByHash)[0] ?? null;
+		$unlinkPrevious = fn (): array => $relation instanceof HasOneRelation
+			&& $previousTarget !== null
+			&& $previousKey !== null
+			&& ($unlinked = $this->stageUnlinkedChild($session, $relation, $previousKey, $previousTarget, $mutation->path(), 0)) !== null
+			? [$unlinked]
+			: [];
 
+		if ($mutation->kind === ToOneKind::Clear) {
+			$this->setToOne($session, $ownerRecord, $relation, null, $previousTarget, true);
+
+			return $unlinkPrevious();
+		}
+
+		$item = $mutation->item ?? ($mutation->identity !== null
+			? new RelatedItemInput($mutation->identity, [], [], $mutation->path())
+			: null);
+		if ($item === null) {
 			return [];
 		}
 
-		if ($mutation->item !== null) {
-			return [$this->bindAndLink($session, $ownerRecord, $relation, $mutation->item)];
+		$isRetainedHasOne = $relation instanceof HasOneRelation
+			&& ! $item->isNew()
+			&& $item->identity !== null
+			&& $previousKey !== null
+			&& $previousKey->equals($item->identity);
+		if ($isRetainedHasOne) {
+			if ($item->values === []) {
+				return $item->relations === []
+					? []
+					: [$this->stageReference($session, $collection, $item->identity, $item->relations, $item->path, $previousTarget)];
+			}
+
+			// Skip setToOne() so HasOnePersistencePlanner doesn't unlink on object-identity mismatch.
+			$child = $this->stageRelatedItem($session, $relation, $item, retained: $previousTarget, parentKeys: $this->parentKeysFor($ownerRecord, $relation));
+
+			return [$this->bindNested($session, $child)];
 		}
 
-		if ($mutation->identity !== null) {
-			$this->requireRelatedExists($relation, $mutation->identity, $mutation->path(), 'assign');
-			$this->setToOne(
-				$session,
-				$ownerRecord,
-				$relation,
-				$session->identify($relation->getCollection(), $mutation->identity),
-			);
+		if (! $relation instanceof HasOneRelation && ! $item->isNew() && $item->values === []) {
+			assert($item->identity !== null);
+			$previous = $this->findRow($collection, $item->identity);
+			if ($previous === null) {
+				if ($item->relations !== [] && ! isset($this->pendingRemovedIdentities[$this->identityCacheKey($collection, $item->identity)])) {
+					return [$this->bindAndLink($session, $ownerRecord, $relation, $item, previousTarget: $previousTarget, usePreviousTarget: true)];
+				}
+
+				throw $this->relatedNotFound($relation, $item->identity, $item->path, $mutation->item === null ? 'assign' : 'reference');
+			}
+
+			$ref = $session->identify($collection, $item->identity);
+			$this->setToOne($session, $ownerRecord, $relation, $ref, $previousTarget, true);
+
+			return $item->relations === []
+				? []
+				: [$this->stageReference($session, $collection, $item->identity, $item->relations, $item->path, $ref, $previous)];
 		}
 
-		return [];
+		return [
+			$this->bindAndLink($session, $ownerRecord, $relation, $item, previousTarget: $previousTarget, usePreviousTarget: true),
+			...$unlinkPrevious(),
+		];
 	}
 
 	private function setToOne(
@@ -349,6 +398,8 @@ final class DirectusMutationBinder
 		RecordState $ownerRecord,
 		RelationInterface $relation,
 		?object $target,
+		?object $baselineTarget = null,
+		bool $useBaseline = false,
 	): void {
 		$relationName = $relation->getName();
 		$relations = $session->getRelations();
@@ -357,7 +408,7 @@ final class DirectusMutationBinder
 			$ownerRecord,
 			$relationName,
 			new RepresentationSchema($relation->getCollection()),
-			$this->baselines->loadToOneIdentity($session, $ownerRecord, $relation),
+			$useBaseline ? $baselineTarget : $this->baselines->loadToOneIdentity($session, $ownerRecord, $relation),
 		);
 		$relations->add($toOne);
 		$toOne->set($target);
@@ -372,6 +423,7 @@ final class DirectusMutationBinder
 		$relation = $mutation->relation();
 		$relationName = $relation->getName();
 		$collection = $relation->getCollection();
+		$isChildOwnedFk = $relation instanceof HasManyRelation;
 		$baseline = $this->baselines->loadToMany($session, $ownerRecord, $relation);
 		$relations = $session->getRelations();
 		$relations->remove($ownerRecord, $relationName);
@@ -383,37 +435,59 @@ final class DirectusMutationBinder
 		foreach ($mutation->items as $item) {
 			$identity = $item->identity;
 			$retained = $item->forceNew || $identity === null ? null : $baseline->find($identity);
-			if ($retained === null) {
-				$bound[] = $this->bindAndLink($session, $ownerRecord, $relation, $item, $toMany);
+			if ($retained !== null) {
+				unset($omitted[$identity->getHash()]);
+				if ($item->values === []) {
+					if ($item->relations !== []) {
+						assert($identity !== null);
+						$bound[] = $this->stageReference($session, $collection, $identity, $item->relations, $item->path, $retained);
+					}
+
+					continue;
+				}
+
+				$bound[] = $this->bindNested($session, $this->stageRelatedItem($session, $relation, $item, retained: $retained));
 
 				continue;
 			}
 
-			unset($omitted[$identity->getHash()]);
-			$child = $this->stageRelatedItem($session, $relation, $item, retained: $retained);
-			$bound[] = $this->bindNested($session, $child);
+			if (! $isChildOwnedFk && ! $item->isNew() && $item->values === []) {
+				assert($identity !== null);
+				$previous = $this->findRow($collection, $identity);
+				if ($previous === null) {
+					if ($item->relations !== [] && ! isset($this->pendingRemovedIdentities[$this->identityCacheKey($collection, $identity)])) {
+						$bound[] = $this->bindAndLink($session, $ownerRecord, $relation, $item, $toMany);
+
+						continue;
+					}
+
+					throw $this->relatedNotFound($relation, $identity, $item->path, 'reference');
+				}
+
+				$ref = $session->identify($collection, $identity);
+				$toMany->add($ref);
+				if ($item->relations !== []) {
+					$bound[] = $this->stageReference($session, $collection, $identity, $item->relations, $item->path, $ref, $previous);
+				}
+
+				continue;
+			}
+
+			$bound[] = $this->bindAndLink($session, $ownerRecord, $relation, $item, $toMany);
 		}
 
 		$deleteIndex = 0;
+		$unlinkIndex = 0;
 		foreach ($omitted as $hash => $existing) {
 			$toMany->remove($existing);
-			if (! $relation->isExclusive()) {
+			if (! $relation instanceof HasManyRelation) {
 				continue;
 			}
 
-			$key = $baseline->keysByHash[$hash];
-			$previous = $this->findRow($collection, $key);
-			if ($previous !== null) {
-				$path = $mutation->path()->append('delete')->append($deleteIndex++);
-				$bound[] = $this->stageRow(
-					$session,
-					$collection,
-					new DirectusMutation([], path: $path),
-					'delete',
-					$key,
-					$previous,
-					representation: $existing,
-				);
+			$index = $relation->isExclusive() ? $deleteIndex++ : $unlinkIndex++;
+			$unlinked = $this->stageUnlinkedChild($session, $relation, $baseline->keysByHash[$hash], $existing, $mutation->path(), $index);
+			if ($unlinked !== null) {
+				$bound[] = $unlinked;
 			}
 		}
 
@@ -465,7 +539,24 @@ final class DirectusMutationBinder
 		RelationInterface $relation,
 		RelatedItemInput $item,
 		?ToManyRelationState $toMany = null,
+		?object $previousTarget = null,
+		bool $usePreviousTarget = false,
 	): BoundMutation {
+		$parentKeys = $this->parentKeysFor($ownerRecord, $relation);
+
+		$child = $this->stageRelatedItem($session, $relation, $item, parentKeys: $parentKeys);
+		if ($toMany === null) {
+			$this->setToOne($session, $ownerRecord, $relation, $child->representation, $previousTarget, $usePreviousTarget);
+		} else {
+			$toMany->add($child->representation);
+		}
+
+		return $this->bindNested($session, $child);
+	}
+
+	/** @return array<string, ValueRef> */
+	private function parentKeysFor(RecordState $ownerRecord, RelationInterface $relation): array
+	{
 		$parentKeys = [];
 		if ($relation instanceof HasManyRelation || $relation instanceof HasOneRelation) {
 			foreach ($relation->getKeyPairing()->getPairs() as $pair) {
@@ -473,14 +564,63 @@ final class DirectusMutationBinder
 			}
 		}
 
-		$child = $this->stageRelatedItem($session, $relation, $item, parentKeys: $parentKeys);
-		if ($toMany === null) {
-			$this->setToOne($session, $ownerRecord, $relation, $child->representation);
-		} else {
-			$toMany->add($child->representation);
-		}
+		return $parentKeys;
+	}
+
+	/**
+	 * @param list<RelationMutation> $relations
+	 * @param array<string, mixed>|null $previous
+	 */
+	private function stageReference(
+		Session $session,
+		CollectionInterface $collection,
+		Key $identity,
+		array $relations,
+		PayloadPath $path,
+		object $representation,
+		?array $previous = null,
+	): BoundMutation {
+		$child = $this->stageRow(
+			$session,
+			$collection,
+			new DirectusMutation([], $relations, $path),
+			'reference',
+			$identity,
+			$previous ?? $this->findRow($collection, $identity),
+			representation: $representation,
+		);
 
 		return $this->bindNested($session, $child);
+	}
+
+	private function stageUnlinkedChild(
+		Session $session,
+		HasOneRelation|HasManyRelation $relation,
+		Key $key,
+		object $existing,
+		PayloadPath $basePath,
+		int $index,
+	): ?BoundMutation {
+		$exclusive = $relation->isExclusive();
+		if (! $exclusive && ! $relation->isNullable()) {
+			return null;
+		}
+
+		$collection = $relation->getCollection();
+		$previous = $this->findRow($collection, $key);
+		if ($previous === null) {
+			return null;
+		}
+
+		return $this->stageRow(
+			$session,
+			$collection,
+			new DirectusMutation([], path: $basePath->append($exclusive ? 'delete' : 'unlink')->append($index)),
+			$exclusive ? 'delete' : 'update',
+			$key,
+			$previous,
+			representation: $existing,
+		);
 	}
 
 	/** @param array<string, ValueRef> $parentKeys */
