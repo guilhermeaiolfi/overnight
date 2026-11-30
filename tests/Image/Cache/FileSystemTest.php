@@ -96,6 +96,26 @@ final class FileSystemTest extends TestCase
 		}
 	}
 
+	public function testGetChunksLongTokensSoNoPathSegmentExceeds255Bytes(): void
+	{
+		$cache = new FileSystem(
+			new ImageConfig(['publicImagesDir' => 'i']),
+			PathFolder::from($this->tempDir . DIRECTORY_SEPARATOR . 'public')
+		);
+		$token = str_repeat('aB0_', 150); // 600 chars
+
+		$asset = $cache->get('photo.jpeg', $token);
+		$uri = $asset->getUri();
+
+		foreach (explode('/', $uri) as $segment) {
+			$this->assertLessThanOrEqual(133, strlen($segment));
+			$this->assertLessThanOrEqual(255, strlen($segment));
+		}
+
+		$withoutPrefixAndExt = substr($uri, strlen('i/'), -strlen('.jpeg'));
+		$this->assertSame($token, $cache->extractToken($withoutPrefixAndExt));
+	}
+
 	private function removeDirectory(string $dir): void
 	{
 		if (! is_dir($dir)) {

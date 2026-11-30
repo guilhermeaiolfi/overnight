@@ -302,6 +302,36 @@ final class ImageManagerTest extends TestCase
 		$this->assertStringEndsWith('.jpg', $manager->getUri('files-backup/photo.jpg', 'original'));
 	}
 
+	public function testPlaceholderUriChunksLongTokensAndProcessesRoundTrip(): void
+	{
+		$this->createDirectory('storage/uploads');
+		$config = new ImageConfig([
+			'key' => 'test-image-key',
+			'publicImagesDir' => 'i',
+			'sourceRoots' => ['storage/uploads'],
+		]);
+		$manager = new ImageManager($config, $this->createPaths());
+		$longMissingPath = 'nested/' . str_repeat('segment-', 38) . 'missing.jpg';
+
+		$uri = $manager->getUri($longMissingPath, 'custom', 'cover:640,360');
+
+		$this->assertStringStartsWith('i/', $uri);
+		$this->assertStringEndsWith('.svg', $uri);
+		foreach (explode('/', $uri) as $segment) {
+			$this->assertLessThan(255, strlen($segment));
+			$this->assertLessThanOrEqual(132, strlen($segment));
+		}
+
+		$response = $manager->process(
+			new ServerRequest(uri: '/' . $uri, method: 'GET', headers: ['Accept' => 'image/svg+xml']),
+			new NullRequestHandler()
+		);
+
+		$this->assertSame(200, $response->getStatusCode());
+		$this->assertSame('image/svg+xml', $response->getHeaderLine('Content-Type'));
+		$this->assertStringContainsString('viewBox="0 0 640 360"', (string) $response->getBody());
+	}
+
 	private function createDirectory(string $relativePath): string
 	{
 		$directory = $this->projectDir . DIRECTORY_SEPARATOR . str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relativePath);

@@ -11,6 +11,8 @@ use Psr\Http\Message\ResponseInterface;
 
 final class DefaultPlaceholderImage implements PlaceholderImageInterface
 {
+	private const MAX_SEGMENT_LENGTH = 128;
+
 	public function __construct(
 		private ImageConfig $config,
 		private ?ImageCacheInterface $imageCache = null
@@ -19,7 +21,11 @@ final class DefaultPlaceholderImage implements PlaceholderImageInterface
 
 	public function getUri(ImageManager $imageManager, string $token, ImageRequest $imageRequest): string
 	{
-		return rtrim($this->config->getPublicImagesUri(), '/') . '/' . $token . '.svg';
+		$tokenPath = strlen($token) > self::MAX_SEGMENT_LENGTH
+			? implode('/', str_split($token, self::MAX_SEGMENT_LENGTH))
+			: $token;
+
+		return rtrim($this->config->getPublicImagesUri(), '/') . '/' . $tokenPath . '.svg';
 	}
 
 	public function getResponse(ImageManager $imageManager, string $token, ImageRequest $imageRequest): ResponseInterface

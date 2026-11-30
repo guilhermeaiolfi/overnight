@@ -17,6 +17,8 @@ use ON\Image\ImageConfig;
 
 class FileSystem implements ImageCacheInterface
 {
+	public const MAX_SEGMENT_LENGTH = 128;
+
 	public const ALLOWED_EXTENSIONS = [
 		'jpg',
 		'jpeg',
@@ -85,7 +87,7 @@ class FileSystem implements ImageCacheInterface
 		$basePath = $this->config->getPublicImagesDir()->getAbsolutePath();
 
 		$cachedFile = strlen($token) > 4
-			? substr($token, 0, 4) . '/' . substr($token, 4) . '.' . $extension
+			? substr($token, 0, 4) . '/' . implode('/', str_split(substr($token, 4), self::MAX_SEGMENT_LENGTH)) . '.' . $extension
 			: $token . '.' . $extension;
 		$publicPath = $basePath . '/' . $cachedFile;
 

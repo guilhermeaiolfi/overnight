@@ -92,7 +92,7 @@ final class OpenSSLTest extends TestCase
 		$this->assertNotNull($token);
 
 		$raw = $this->decodeUrlSafeBase64($token);
-		// Flip bit in the HMAC region (bytes 16..47)
+		// Flip bit in the GCM tag region (bytes 13..28)
 		$raw[20] = chr(ord($raw[20]) ^ 0x80);
 		$tamperedToken = $this->encodeUrlSafeBase64($raw);
 
@@ -132,6 +132,41 @@ final class OpenSSLTest extends TestCase
 		$this->assertNull($encrypter->decrypt(''));
 		$this->assertNull($encrypter->decrypt('!!!not-base64!!!'));
 		$this->assertNull($encrypter->decrypt($this->encodeUrlSafeBase64('too-short')));
+	}
+
+	public function testDecryptRejectsFlippedNonceByte(): void
+	{
+		$encrypter = new OpenSSL(self::TEST_KEY);
+		$token = $encrypter->encrypt(new ImageRequest('photo.jpg', 'thumb'));
+		$this->assertNotNull($token);
+
+		$raw = $this->decodeUrlSafeBase64($token);
+		// Flip bit in the GCM nonce region (bytes 1..12)
+		$raw[1] = chr(ord($raw[1]) ^ 0x01);
+		$tamperedToken = $this->encodeUrlSafeBase64($raw);
+
+		$this->assertNull($encrypter->decrypt($tamperedToken));
+	}
+
+	public function testEncryptProducesCompactTokenForLongPaths(): void
+	{
+		$encrypter = new OpenSSL(self::TEST_KEY);
+		$request = new ImageRequest(
+			'files/news/2026/05/cf493f8bc253d0e66cc0cf7a34a754544ffb79d4.jpeg',
+			'custom',
+			'scale:960,null/up'
+		);
+
+		$token = $encrypter->encrypt($request);
+
+		$this->assertNotNull($token);
+		$this->assertLessThan(200, strlen($token));
+
+		$decrypted = $encrypter->decrypt($token);
+		$this->assertInstanceOf(ImageRequest::class, $decrypted);
+		$this->assertSame('files/news/2026/05/cf493f8bc253d0e66cc0cf7a34a754544ffb79d4.jpeg', $decrypted->getSourceFilePath());
+		$this->assertSame('custom', $decrypted->getTemplate());
+		$this->assertSame('scale:960,null/up', $decrypted->getOptions());
 	}
 
 	private function decodeUrlSafeBase64(string $token): string
