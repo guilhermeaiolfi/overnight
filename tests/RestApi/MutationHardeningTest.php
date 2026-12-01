@@ -11,6 +11,7 @@ use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Event\ItemCreating;
 use ON\RestApi\Event\ItemDeleted;
 use ON\RestApi\Event\ItemDeleting;
+use ON\RestApi\Event\ItemUpdated;
 use ON\RestApi\Event\ItemUpdating;
 use ON\RestApi\Hook\RestHooks;
 use ON\RestApi\Mutation\DirectusMutationBinder;
@@ -722,11 +723,14 @@ final class MutationHardeningTest extends TestCase
 		$post = $registry->getCollection('post');
 		$tag = $registry->getCollection('tag');
 		$oldValues = [];
+		$seenKeys = [];
 
 		RestHooks::for($post)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
-		RestHooks::for($tag)->on('update.before', static function (ItemUpdating $event) use (&$oldValues): void {
+		RestHooks::for($tag)->on('update.before', static function (ItemUpdating $event) use (&$oldValues, &$seenKeys): void {
 			$event->allow();
-			if ($event->getKey()->getValue() !== 2) {
+			$key = (int) $event->getKey()->getValue();
+			$seenKeys[] = $key;
+			if ($key !== 2) {
 				return;
 			}
 
@@ -737,10 +741,11 @@ final class MutationHardeningTest extends TestCase
 		});
 
 		$this->coordinator($registry, $items)->batchUpdate($post, [
-			['identity' => 1, 'input' => ['tags' => [1, 2]]],
+			['identity' => 1, 'input' => ['tags' => [1, ['id' => 2, 'name' => 'GraphQL']]]],
 			['identity' => 3, 'input' => ['tags' => [['id' => 2, 'name' => 'GraphQL'], 3]]],
 		]);
 
+		$this->assertSame([2, 2], $seenKeys);
 		$this->assertSame(['tags.1' => 'GraphQL', 'tags.0' => 'GraphQL'], $oldValues);
 		$this->assertSame('Edited by hook', $items->findByIdentity($tag, $tag->getKey(2))['name']);
 	}
@@ -798,7 +803,9 @@ final class MutationHardeningTest extends TestCase
 
 		RestHooks::for($user)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
 		RestHooks::for($registry->getCollection('post'))
-			->on('update.before', static fn (ItemUpdating $event) => $event->allow())
+			->on('update.before', function (): void {
+				$this->fail('Retained bare reference in HasMany must not emit ItemUpdating.');
+			})
 			->on('delete.before', static function (ItemDeleting $event): void {
 				$event->allow();
 				$event->getState()->setMetadata('oldTitle', $event->getState()->getRow()['title']);
@@ -914,6 +921,213 @@ final class MutationHardeningTest extends TestCase
 		}
 
 		$this->assertSame(0, $this->countRows($db, 'user', 'id = 50'));
+	}
+
+	public function testBelongsToBareReferencesDoNotEmitItemUpdatingWhileEditsDo(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$db = $this->createFullDatabase();
+		$items = $this->createItems($registry, $db);
+		$post = $registry->getCollection('post');
+		$user = $registry->getCollection('user');
+		$userUpdates = [];
+
+		RestHooks::for($post)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
+		RestHooks::for($user)
+			->on('update.before', static fn (ItemUpdating $event) => $event->allow())
+			->on('update.after', static function (ItemUpdated $event) use (&$userUpdates): void {
+				$userUpdates[] = (int) $event->getState()->getKey()->getValue();
+			});
+
+		$coordinator = $this->coordinator($registry, $items);
+		$coordinator->update($post, 1, ['author' => 2]);
+		$coordinator->update($post, 1, ['author' => ['id' => 3]]);
+		$this->assertSame([], $userUpdates);
+		$this->assertSame(3, (int) $items->findByIdentity($post, $post->getKey(1))['user_id']);
+
+		$coordinator->update($post, 1, ['author' => ['id' => 2, 'name' => 'Ada']]);
+		$this->assertSame([2], $userUpdates);
+		$this->assertSame('Ada', $items->findByIdentity($user, $user->getKey(2))['name']);
+	}
+
+	public function testManyToManyBareReferencesDoNotEmitItemUpdatingWhileEditsDo(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$db = $this->createFullDatabase();
+		$items = $this->createItems($registry, $db);
+		$post = $registry->getCollection('post');
+		$tag = $registry->getCollection('tag');
+		$tagUpdates = [];
+
+		RestHooks::for($post)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
+		RestHooks::for($tag)
+			->on('update.before', static fn (ItemUpdating $event) => $event->allow())
+			->on('update.after', static function (ItemUpdated $event) use (&$tagUpdates): void {
+				$tagUpdates[] = (int) $event->getState()->getKey()->getValue();
+			});
+
+		$coordinator = $this->coordinator($registry, $items);
+		$coordinator->update($post, 1, ['tags' => [1, 3]]);
+		$coordinator->update($post, 1, ['tags' => [['id' => 1], ['id' => 2]]]);
+		$this->assertSame([], $tagUpdates);
+
+		$coordinator->update($post, 1, ['tags' => [1, ['id' => 2, 'name' => 'GraphQL Edited']]]);
+		$this->assertSame([2], $tagUpdates);
+		$this->assertSame('GraphQL Edited', $items->findByIdentity($tag, $tag->getKey(2))['name']);
+	}
+
+	public function testHasManyRetainedBareRefsAreSilentWhileReparentAndNullableUnlinkEmitItemUpdating(): void
+	{
+		$registry = new Registry();
+		$this->createUserCollection($registry);
+		$this->createPostCollection($registry);
+		$user = $registry->getCollection('user');
+		$post = $registry->getCollection('post');
+		$post->getField('user_id')->nullable(true);
+		$user->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->nullable(true)->end();
+
+		$db = new CycleSqliteTestDatabase([
+			'user' => [
+				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'name' => 'TEXT', 'email' => 'TEXT', 'password' => 'TEXT'],
+				'rows' => [
+					['id' => 1, 'name' => 'John', 'email' => 'john@test.com', 'password' => 'secret1'],
+					['id' => 2, 'name' => 'Jane', 'email' => 'jane@test.com', 'password' => 'secret2'],
+				],
+			],
+			'post' => [
+				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'user_id' => 'INTEGER NULL', 'title' => 'TEXT', 'content' => 'TEXT', 'status' => 'TEXT', 'created_at' => 'TEXT'],
+				'rows' => [
+					['id' => 1, 'user_id' => 1, 'title' => 'P1', 'content' => 'B1', 'status' => 'published', 'created_at' => null],
+					['id' => 2, 'user_id' => 1, 'title' => 'P2', 'content' => 'B2', 'status' => 'draft', 'created_at' => null],
+					['id' => 3, 'user_id' => 2, 'title' => 'P3', 'content' => 'B3', 'status' => 'published', 'created_at' => null],
+				],
+			],
+		]);
+		$items = $this->createItems($registry, $db);
+		$updatedIds = [];
+
+		RestHooks::for($user)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
+		RestHooks::for($post)
+			->on('update.before', static fn (ItemUpdating $event) => $event->allow())
+			->on('update.after', static function (ItemUpdated $event) use (&$updatedIds): void {
+				$updatedIds[] = (int) $event->getState()->getKey()->getValue();
+			});
+
+		$coordinator = $this->coordinator($registry, $items);
+		$coordinator->update($user, 1, ['posts' => [1, 2]]);
+		$this->assertSame([], $updatedIds);
+
+		$coordinator->update($user, 1, ['posts' => [1, 3]]);
+		sort($updatedIds);
+		$this->assertSame([2, 3], $updatedIds);
+		$this->assertNull($items->findByIdentity($post, $post->getKey(2))['user_id']);
+		$this->assertSame(1, (int) $items->findByIdentity($post, $post->getKey(3))['user_id']);
+
+		// Child update.before can forbid both reparenting and nullable unlinking.
+		RestHooks::for($post)->on('update.before', static fn (ItemUpdating $event) => $event->forbid(), -10);
+
+		try {
+			$coordinator->update($user, 1, ['posts' => [1, 2, 3]]);
+			$this->fail('Expected FORBIDDEN on reparent');
+		} catch (RestApiError $error) {
+			$this->assertSame('FORBIDDEN', $error->getErrorCode());
+		}
+
+		try {
+			$coordinator->update($user, 1, ['posts' => [1]]);
+			$this->fail('Expected FORBIDDEN on unlink');
+		} catch (RestApiError $error) {
+			$this->assertSame('FORBIDDEN', $error->getErrorCode());
+		}
+	}
+
+	public function testHasOneBareReferenceAndExclusiveOrNullableLifecycle(): void
+	{
+		$registry = new Registry();
+		$this->createUserCollection($registry);
+		$registry->collection('profile')
+			->primaryKey('id')
+			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
+			->field('user_id', 'int')->type('int')->nullable(true)->end()
+			->field('displayName', 'string')->type('string')->column('display_name')->nullable(true)->end()
+			->end();
+		$user = $registry->getCollection('user');
+		$profile = $registry->getCollection('profile');
+		$user->hasOne('profile', 'profile')->innerKey('id')->outerKey('user_id')->nullable(true)->end();
+
+		$db = new CycleSqliteTestDatabase([
+			'user' => [
+				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'name' => 'TEXT', 'email' => 'TEXT', 'password' => 'TEXT'],
+				'rows' => [
+					['id' => 1, 'name' => 'John', 'email' => 'john@test.com', 'password' => 'secret1'],
+					['id' => 2, 'name' => 'Jane', 'email' => 'jane@test.com', 'password' => 'secret2'],
+				],
+			],
+			'profile' => [
+				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'user_id' => 'INTEGER NULL', 'display_name' => 'TEXT'],
+				'rows' => [
+					['id' => 1, 'user_id' => 1, 'display_name' => 'John Profile'],
+					['id' => 2, 'user_id' => null, 'display_name' => 'Spare Profile'],
+					['id' => 3, 'user_id' => 2, 'display_name' => 'Jane Profile'],
+				],
+			],
+		]);
+		$items = $this->createItems($registry, $db);
+		$updatedIds = [];
+		$deletedIds = [];
+
+		RestHooks::for($user)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
+		RestHooks::for($profile)
+			->on('update.before', static fn (ItemUpdating $event) => $event->allow())
+			->on('delete.before', static fn (ItemDeleting $event) => $event->allow())
+			->on('update.after', static function (ItemUpdated $event) use (&$updatedIds): void {
+				$updatedIds[] = (int) $event->getState()->getKey()->getValue();
+			})
+			->on('delete.after', static function (ItemDeleted $event) use (&$deletedIds): void {
+				$deletedIds[] = (int) $event->getState()->getKey()->getValue();
+			});
+
+		$coordinator = $this->coordinator($registry, $items);
+
+		// Retained bare references (scalar and ID-only object) stay silent.
+		$coordinator->update($user, 1, ['profile' => 1]);
+		$coordinator->update($user, 1, ['profile' => ['id' => 1]]);
+		$this->assertSame([], $updatedIds);
+
+		// Reparenting profile #2 onto user #1 updates both #2 (new owner) and #1 (nullable unlink).
+		$coordinator->update($user, 1, ['profile' => 2]);
+		sort($updatedIds);
+		$this->assertSame([1, 2], $updatedIds);
+		$this->assertNull($items->findByIdentity($profile, $profile->getKey(1))['user_id']);
+		$this->assertSame(1, (int) $items->findByIdentity($profile, $profile->getKey(2))['user_id']);
+
+		// Clearing nullable has-one updates the unlinked child.
+		$updatedIds = [];
+		$coordinator->update($user, 1, ['profile' => null]);
+		$this->assertSame([2], $updatedIds);
+		$this->assertNull($items->findByIdentity($profile, $profile->getKey(2))['user_id']);
+
+		// Exclusive has-one: retained scalar edit updates without deleting; replacing/clearing deletes previous.
+		$user->relations->get('profile')->exclusive(true);
+		$updatedIds = [];
+		$coordinator->update($user, 2, ['profile' => ['id' => 3, 'displayName' => 'Jane Edited']]);
+		$this->assertSame([3], $updatedIds);
+		$this->assertSame([], $deletedIds);
+		$this->assertSame('Jane Edited', $items->findByIdentity($profile, $profile->getKey(3))['displayName']);
+		$this->assertSame(2, (int) $items->findByIdentity($profile, $profile->getKey(3))['user_id']);
+
+		$updatedIds = [];
+		$coordinator->update($user, 2, ['profile' => ['id' => 1]]);
+		$this->assertSame([1], $updatedIds);
+		$this->assertSame([3], $deletedIds);
+		$this->assertNull($items->findByIdentity($profile, $profile->getKey(3)));
+
+		$deletedIds = [];
+		$coordinator->update($user, 2, ['profile' => null]);
+		$this->assertSame([1], $deletedIds);
+		$this->assertNull($items->findByIdentity($profile, $profile->getKey(1)));
 	}
 
 	/**
