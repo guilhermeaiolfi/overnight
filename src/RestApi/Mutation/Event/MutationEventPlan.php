@@ -17,31 +17,48 @@ final class MutationEventPlan
 	/**
 	 * @param list<BoundMutation> $before
 	 * @param list<BoundMutation> $after
+	 * @param array<int, BoundMutation> $parents
 	 */
 	public function __construct(
 		public readonly array $before,
 		public readonly array $after,
+		private readonly array $parents = [],
 	) {
 	}
 
 	public static function fromBound(BoundMutation $root): self
 	{
 		$before = [];
-		self::preOrder($root, $before);
+		$parents = [];
+		self::preOrder($root, $before, $parents, null);
 		$after = [];
 		self::postOrder($root, $after);
 
-		return new self($before, $after);
+		return new self($before, $after, $parents);
+	}
+
+	public function parentOf(BoundMutation $mutation): ?BoundMutation
+	{
+		return $this->parents[spl_object_id($mutation)] ?? null;
 	}
 
 	/**
 	 * @param list<BoundMutation> $ordered
+	 * @param array<int, BoundMutation> $parents
 	 */
-	private static function preOrder(BoundMutation $mutation, array &$ordered): void
-	{
+	private static function preOrder(
+		BoundMutation $mutation,
+		array &$ordered,
+		array &$parents,
+		?BoundMutation $emittingParent,
+	): void {
 		$ordered[] = $mutation;
+		if ($emittingParent !== null) {
+			$parents[spl_object_id($mutation)] = $emittingParent;
+		}
+		$nextParent = $mutation->operation === 'reference' ? $emittingParent : $mutation;
 		foreach ($mutation->related as $related) {
-			self::preOrder($related, $ordered);
+			self::preOrder($related, $ordered, $parents, $nextParent);
 		}
 	}
 

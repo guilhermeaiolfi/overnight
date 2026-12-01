@@ -913,7 +913,7 @@ RestApiExtension::install($app, [
 
 ### RevisionAddon
 
-Tracks every create, update, and delete operation in a revisions table. Each revision stores the collection name, item ID, action, a JSON snapshot of the item before the change, and a JSON delta of the changed fields.
+Tracks create, update, and delete operations in a Directus-style revisions table. Each revision stores the collection name, item ID, action, a JSON `data` snapshot (post-change for `create`/`update`, pre-delete for `delete`), a JSON `delta` of changed public fields, and an optional `parent` reference linking nested item updates and M2M junction row changes back to their parent revision. No-op updates with no changed fields and no child revisions are skipped.
 
 **Options:**
 
@@ -921,6 +921,7 @@ Tracks every create, update, and delete operation in a revisions table. Each rev
 |--------|------|---------|-------------|
 | `table` | string | `revisions` | Table name for storing revisions |
 | `collections` | array\|null | `null` | Collections to track (`null` = all) |
+| `parentColumn` | string\|null | `parent` | Nullable parent revision column (`null` to disable parent linking) |
 
 **Required table schema:**
 
@@ -930,8 +931,9 @@ CREATE TABLE revisions (
     collection VARCHAR(255) NOT NULL,
     item_id VARCHAR(255) NOT NULL,
     action VARCHAR(20) NOT NULL,   -- 'create', 'update', 'delete'
-    data TEXT,                      -- JSON snapshot before change
-    delta TEXT,                     -- JSON of changed fields
+    data TEXT,                      -- JSON snapshot (after create/update, before delete)
+    delta TEXT,                     -- JSON of changed public fields
+    parent INTEGER NULL,            -- parent revision ID for nested/junction changes
     created_at DATETIME NOT NULL
 );
 ```

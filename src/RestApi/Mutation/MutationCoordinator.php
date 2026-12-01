@@ -6,6 +6,7 @@ namespace ON\RestApi\Mutation;
 
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Key;
 use ON\Data\Mapper\Exception\ConversionException;
 use function ON\Data\Mapper\map;
@@ -13,6 +14,7 @@ use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Session;
 use ON\RestApi\Error\RestApiError;
@@ -396,6 +398,7 @@ final class MutationCoordinator
 		foreach ($roots as $bound) {
 			$session->sync($bound->representation);
 		}
+		$pendingM2M = $dispatchEvents ? $this->capturePendingM2MChanges($session) : [];
 
 		try {
 			if ($deferredValidation === []) {
@@ -429,7 +432,11 @@ final class MutationCoordinator
 			}
 
 			if ($dispatchEvents) {
-				$this->scheduleAfter($afterHooks, $session, MutationEventPlan::fromBound($bound), $bound);
+				$plan = MutationEventPlan::fromBound($bound);
+				if ($pendingM2M !== []) {
+					$this->attachJunctionChanges($plan, $pendingM2M);
+				}
+				$this->scheduleAfter($afterHooks, $session, $plan, $bound);
 			}
 		}
 		if ($dispatchEvents) {
@@ -493,15 +500,109 @@ final class MutationCoordinator
 				$this->reload($session, $bound);
 			}
 
-			$afterHooksTx->schedule($slot, function () use ($bound, $root) {
+			$parentState = $plan->parentOf($bound)?->state;
+			$afterHooksTx->schedule($slot, function () use ($bound, $root, $parentState) {
 				return match ($bound->operation) {
-					'create' => new ItemCreated($bound->collection, $bound->state, $bound->path->toArray(), $root->state),
-					'update' => new ItemUpdated($bound->collection, $bound->state, $bound->path->toArray(), $root->state),
-					'delete' => new ItemDeleted($bound->collection, $bound->state, true, $bound->path->toArray(), $root->state),
+					'create' => new ItemCreated($bound->collection, $bound->state, $bound->path->toArray(), $root->state, $parentState),
+					'update' => new ItemUpdated($bound->collection, $bound->state, $bound->path->toArray(), $root->state, $parentState),
+					'delete' => new ItemDeleted($bound->collection, $bound->state, true, $bound->path->toArray(), $root->state, $parentState),
 					default => null,
 				};
 			});
 		}
+	}
+
+	/**
+	 * @return array<int, list<array{owner: RecordState, relation: M2MRelation, added: list<RecordState>, removed: list<RecordState>}>>
+	 */
+	private function capturePendingM2MChanges(Session $session): array
+	{
+		$pending = [];
+		$resolve = static fn (object $item): ?RecordState => $item instanceof RecordState
+			? $item
+			: $session->getRepresentations()->get($item)?->getSingleRecord();
+
+		foreach ($session->getRelations()->getChanged() as $state) {
+			if (! $state instanceof ToManyRelationState) {
+				continue;
+			}
+
+			$owner = $state->getOwner();
+			$relation = $owner->getCollection()->getRelation($state->getRelationName());
+			if (! $relation instanceof M2MRelation) {
+				continue;
+			}
+
+			$added = array_values(array_filter(array_map($resolve, $state->getAdded())));
+			$removed = array_values(array_filter(array_map($resolve, $state->getRemoved())));
+			if ($added !== [] || $removed !== []) {
+				$pending[spl_object_id($owner)][] = ['owner' => $owner, 'relation' => $relation, 'added' => $added, 'removed' => $removed];
+			}
+		}
+
+		return $pending;
+	}
+
+	/**
+	 * @param array<int, list<array{owner: RecordState, relation: M2MRelation, added: list<RecordState>, removed: list<RecordState>}>> $pendingM2M
+	 */
+	private function attachJunctionChanges(MutationEventPlan $plan, array &$pendingM2M): void
+	{
+		foreach ($plan->after as $bound) {
+			$ownerId = $bound->rootRecord === null ? null : spl_object_id($bound->rootRecord);
+			if ($ownerId === null || ! isset($pendingM2M[$ownerId])) {
+				continue;
+			}
+
+			$entries = $pendingM2M[$ownerId];
+			unset($pendingM2M[$ownerId]);
+			$targetNode = $bound->operation === 'reference' ? $plan->parentOf($bound) : $bound;
+			if ($targetNode === null) {
+				continue;
+			}
+
+			$changes = $targetNode->state->getMetadata(JunctionChange::METADATA_KEY, []);
+			foreach ($entries as $entry) {
+				foreach (['create' => $entry['added'], 'delete' => $entry['removed']] as $op => $records) {
+					foreach ($records as $targetRecord) {
+						$change = $this->buildJunctionChange($entry['relation'], $entry['owner'], $targetRecord, $op);
+						if ($change !== null) {
+							$changes[] = $change;
+						}
+					}
+				}
+			}
+
+			if ($changes !== []) {
+				$targetNode->state->setMetadata(JunctionChange::METADATA_KEY, $changes);
+			}
+		}
+	}
+
+	/**
+	 * @param 'create'|'delete' $operation
+	 */
+	private function buildJunctionChange(
+		M2MRelation $relation,
+		RecordState $owner,
+		RecordState $target,
+		string $operation,
+	): ?JunctionChange {
+		$through = $relation->getThrough();
+		$throughCollection = $through->getCollection();
+		$values = [];
+		foreach ([[$relation->getInnerKeys(), $through->getInnerKeys(), $owner], [$relation->getOuterKeys(), $through->getOuterKeys(), $target]] as [$sourceFields, $targetFields, $record]) {
+			foreach ($sourceFields as $index => $sourceField) {
+				$targetField = $targetFields[$index] ?? null;
+				$value = $record->hasValue((string) $sourceField) ? $record->getValue((string) $sourceField) : $record->getKey()?->getFieldValue((string) $sourceField);
+				if (! is_string($targetField) || $targetField === '' || $value === null) {
+					return null;
+				}
+				$values[$targetField] = $value;
+			}
+		}
+
+		return new JunctionChange($throughCollection, $throughCollection->getKey($values), $operation, $values);
 	}
 
 	private function reapplyHookMutations(Session $session, BoundMutation $bound): void

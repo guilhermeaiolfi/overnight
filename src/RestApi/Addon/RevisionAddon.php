@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\RestApi\Addon;
 
 use Cycle\Database\DatabaseManager as CycleDatabaseManager;
+use Cycle\Database\Injection\Parameter;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
@@ -16,6 +17,8 @@ use ON\RestApi\Event\ItemDeleted;
 use ON\RestApi\Event\ItemUpdated;
 use ON\RestApi\Event\ItemUpdating;
 use ON\RestApi\Hook\RestHooks;
+use ON\RestApi\Mutation\JunctionChange;
+use ON\RestApi\Mutation\MutationStateInterface;
 use ON\RestApi\Repository\ItemRepositoryInterface;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\PrimaryKey;
@@ -25,11 +28,12 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Tracks create/update/delete operations in a revisions table.
+ * Tracks create/update/delete operations in a Directus-style revisions table.
  *
  * Options:
- *   'table'       => 'revisions'  (default)
- *   'collections' => null          (null = track all)
+ *   'table'        => 'revisions'  (default)
+ *   'collections'  => null         (null = track all)
+ *   'parentColumn' => 'parent'     (nullable column linking nested/junction revisions; null to disable)
  *
  * Required table schema:
  *   CREATE TABLE revisions (
@@ -39,15 +43,18 @@ use Throwable;
  *       action VARCHAR(20) NOT NULL,
  *       data TEXT,
  *       delta TEXT,
+ *       parent INTEGER NULL,
  *       created_at DATETIME NOT NULL
  *   );
  */
 class RevisionAddon implements RestApiAddonInterface
 {
 	private const PREVIOUS_ROW = self::class . '.previousRow';
+	private const CHILD_REVISION_IDS = self::class . '.childRevisionIds';
 
 	protected string $table = 'revisions';
 	protected ?array $collections = null;
+	protected ?string $parentColumn = 'parent';
 
 	public function __construct(
 		protected Registry $registry,
@@ -65,6 +72,16 @@ class RevisionAddon implements RestApiAddonInterface
 			throw new InvalidArgumentException('Revision table must be a single SQL identifier.');
 		}
 
+		if (array_key_exists('parentColumn', $options)) {
+			$parentColumn = $options['parentColumn'];
+			if ($parentColumn !== null && (! is_string($parentColumn) || preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/D', $parentColumn) !== 1)) {
+				throw new InvalidArgumentException('Revision parent column must be a single SQL identifier.');
+			}
+			$this->parentColumn = $parentColumn;
+		} else {
+			$this->parentColumn = 'parent';
+		}
+
 		$this->table = $table;
 		$this->collections = $options['collections'] ?? null;
 
@@ -79,7 +96,10 @@ class RevisionAddon implements RestApiAddonInterface
 	{
 		$collection = $event->getCollection();
 		$state = $event->getState();
-		$this->record($collection, $state->getKey(), 'create', null, $state->getRow() ?? $state->getData());
+		$current = $this->publicFields($collection, $state->getRow() ?? $state->getData());
+		$childIds = $this->collectChildRevisionIds($state);
+		$revisionId = $this->record($collection, $state->getKey(), 'create', $current, $current);
+		$this->finalizeRevision($event, $revisionId, $childIds);
 	}
 
 	public function capturePreviousRow(ItemUpdating $event): void
@@ -105,13 +125,80 @@ class RevisionAddon implements RestApiAddonInterface
 				|| ! $this->sameRevisionValue($value, $previous[$field]),
 			ARRAY_FILTER_USE_BOTH,
 		);
-		$this->record($collection, $state->getKey(), 'update', $previous, $delta);
+		$childIds = $this->collectChildRevisionIds($state);
+		if ($delta === [] && $childIds === []) {
+			return;
+		}
+
+		$revisionId = $this->record($collection, $state->getKey(), 'update', $current, $delta);
+		$this->finalizeRevision($event, $revisionId, $childIds);
 	}
 
 	public function onItemDelete(ItemDeleted $event): void
 	{
-		if ($event->getResult()) {
-			$this->record($event->getCollection(), $event->getKey(), 'delete', $event->getRow(), null);
+		if (! $event->getResult()) {
+			return;
+		}
+
+		$collection = $event->getCollection();
+		$state = $event->getState();
+		$snapshot = $this->publicFields($collection, $event->getRow());
+		$childIds = $this->collectChildRevisionIds($state);
+		$revisionId = $this->record($collection, $event->getKey(), 'delete', $snapshot, null);
+		$this->finalizeRevision($event, $revisionId, $childIds);
+	}
+
+	/**
+	 * @return list<int|string>
+	 */
+	private function collectChildRevisionIds(MutationStateInterface $state): array
+	{
+		$childIds = $state->getMetadata(self::CHILD_REVISION_IDS, []);
+		$junctions = $state->getMetadata(JunctionChange::METADATA_KEY, []);
+
+		foreach ($junctions as $change) {
+			if (! $change instanceof JunctionChange || $change->collection->getName() === $this->table) {
+				continue;
+			}
+
+			$public = $this->publicFields($change->collection, $change->values);
+			$delta = $change->operation === 'create' ? $public : null;
+			$revisionId = $this->writeRevision(
+				$change->collection->getName(),
+				PrimaryKey::of($change->collection)->toUrlId($change->key),
+				$change->operation,
+				$public,
+				$delta,
+			);
+			if ($revisionId !== null) {
+				$childIds[] = $revisionId;
+			}
+		}
+
+		return $childIds;
+	}
+
+	/**
+	 * @param list<int|string> $childIds
+	 */
+	private function finalizeRevision(
+		ItemCreated|ItemDeleted $event,
+		int|string|null $revisionId,
+		array $childIds,
+	): void {
+		if ($revisionId === null) {
+			return;
+		}
+
+		if ($childIds !== []) {
+			$this->linkChildRevisions($childIds, $revisionId);
+		}
+
+		if (! $event->isRoot()) {
+			$parentState = $event->getParentState() ?? $event->getRootState();
+			$existing = $parentState->getMetadata(self::CHILD_REVISION_IDS, []);
+			$existing[] = $revisionId;
+			$parentState->setMetadata(self::CHILD_REVISION_IDS, $existing);
 		}
 	}
 
@@ -139,12 +226,12 @@ class RevisionAddon implements RestApiAddonInterface
 		string $action,
 		?array $data,
 		?array $delta,
-	): void {
+	): int|string|null {
 		if ($key === null || ! $this->shouldTrack($collection->getName())) {
-			return;
+			return null;
 		}
 
-		$this->writeRevision(
+		return $this->writeRevision(
 			$collection->getName(),
 			PrimaryKey::of($collection)->toUrlId($key),
 			$action,
@@ -188,9 +275,9 @@ class RevisionAddon implements RestApiAddonInterface
 		string $action,
 		?array $data,
 		?array $delta
-	): void {
+	): int|string|null {
 		try {
-			$connection = $this->databaseManager->getDatabaseConnection($this->config?->get('database', 'cycle'));
+			$connection = $this->revisionConnection();
 			$values = [
 				'collection' => $collectionName,
 				'item_id' => $itemId,
@@ -199,30 +286,97 @@ class RevisionAddon implements RestApiAddonInterface
 				'delta' => $delta !== null ? json_encode($delta, JSON_THROW_ON_ERROR) : null,
 				'created_at' => date('Y-m-d H:i:s'),
 			];
+			if ($this->parentColumn !== null) {
+				$values[$this->parentColumn] = null;
+			}
 
 			if ($connection instanceof CycleDatabaseManager) {
-				$connection->database($this->config?->get('cycleDatabase', 'default'))
+				$id = $connection->database($this->config?->get('cycleDatabase', 'default'))
 					->insert($this->table)
 					->values($values)
 					->run();
 
-				return;
-			}
-			if (! $connection instanceof PDO) {
-				throw new RuntimeException('The revision database has no supported connection.');
+				return $this->normalizeInsertId($id);
 			}
 
-			$quote = $connection->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? "`" : '"';
-			$table = $quote . $this->table . $quote;
-			$columns = implode(', ', array_map(static fn (string $column): string => $quote . $column . $quote, array_keys($values)));
-			$statement = $connection->prepare("INSERT INTO {$table} ({$columns}) VALUES (?, ?, ?, ?, ?, ?)");
-			$statement->execute(array_values($values));
+			$table = $this->quoteIdentifier($connection, $this->table);
+			$columns = implode(', ', array_map(fn (string $column): string => $this->quoteIdentifier($connection, $column), array_keys($values)));
+			$placeholders = implode(', ', array_fill(0, count($values), '?'));
+			$connection->prepare("INSERT INTO {$table} ({$columns}) VALUES ({$placeholders})")->execute(array_values($values));
+
+			return $this->normalizeInsertId($connection->lastInsertId());
 		} catch (Throwable $error) {
 			$this->logger?->error('Unable to write REST API revision.', [
 				'collection' => $collectionName,
 				'action' => $action,
 				'exception' => $error,
 			]);
+
+			return null;
 		}
+	}
+
+	/**
+	 * @param list<int|string> $childIds
+	 */
+	private function linkChildRevisions(array $childIds, int|string $parentId): void
+	{
+		if ($this->parentColumn === null || $childIds === []) {
+			return;
+		}
+
+		try {
+			$connection = $this->revisionConnection();
+			if ($connection instanceof CycleDatabaseManager) {
+				$connection->database($this->config?->get('cycleDatabase', 'default'))
+					->update($this->table, [$this->parentColumn => $parentId])
+					->where('id', 'in', new Parameter($childIds))
+					->run();
+
+				return;
+			}
+
+			$table = $this->quoteIdentifier($connection, $this->table);
+			$parentColumn = $this->quoteIdentifier($connection, $this->parentColumn);
+			$idColumn = $this->quoteIdentifier($connection, 'id');
+			$placeholders = implode(', ', array_fill(0, count($childIds), '?'));
+			$connection->prepare("UPDATE {$table} SET {$parentColumn} = ? WHERE {$idColumn} IN ({$placeholders})")->execute([$parentId, ...$childIds]);
+		} catch (Throwable $error) {
+			$this->logger?->error('Unable to link child REST API revisions.', [
+				'parent' => $parentId,
+				'children' => $childIds,
+				'exception' => $error,
+			]);
+		}
+	}
+
+	private function revisionConnection(): CycleDatabaseManager|PDO
+	{
+		$connection = $this->databaseManager->getDatabaseConnection($this->config?->get('database', 'cycle'));
+		if (! $connection instanceof CycleDatabaseManager && ! $connection instanceof PDO) {
+			throw new RuntimeException('The revision database has no supported connection.');
+		}
+
+		return $connection;
+	}
+
+	private function quoteIdentifier(PDO $connection, string $identifier): string
+	{
+		$quote = $connection->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? '`' : '"';
+
+		return $quote . $identifier . $quote;
+	}
+
+	private function normalizeInsertId(mixed $id): int|string|null
+	{
+		if (is_int($id)) {
+			return $id > 0 ? $id : null;
+		}
+
+		if (is_string($id) && $id !== '' && $id !== '0') {
+			return ctype_digit($id) ? (int) $id : $id;
+		}
+
+		return null;
 	}
 }
