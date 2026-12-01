@@ -327,11 +327,10 @@ class RevisionAddon implements RestApiAddonInterface
 
 		try {
 			$connection = $this->revisionConnection();
-			$ids = array_values($childIds);
 			if ($connection instanceof CycleDatabaseManager) {
 				$connection->database($this->config?->get('cycleDatabase', 'default'))
 					->update($this->table, [$this->parentColumn => $parentId])
-					->where('id', 'in', new Parameter($ids))
+					->where('id', 'in', new Parameter($childIds))
 					->run();
 
 				return;
@@ -340,8 +339,8 @@ class RevisionAddon implements RestApiAddonInterface
 			$table = $this->quoteIdentifier($connection, $this->table);
 			$parentColumn = $this->quoteIdentifier($connection, $this->parentColumn);
 			$idColumn = $this->quoteIdentifier($connection, 'id');
-			$placeholders = implode(', ', array_fill(0, count($ids), '?'));
-			$connection->prepare("UPDATE {$table} SET {$parentColumn} = ? WHERE {$idColumn} IN ({$placeholders})")->execute([$parentId, ...$ids]);
+			$placeholders = implode(', ', array_fill(0, count($childIds), '?'));
+			$connection->prepare("UPDATE {$table} SET {$parentColumn} = ? WHERE {$idColumn} IN ({$placeholders})")->execute([$parentId, ...$childIds]);
 		} catch (Throwable $error) {
 			$this->logger?->error('Unable to link child REST API revisions.', [
 				'parent' => $parentId,

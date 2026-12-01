@@ -528,9 +528,7 @@ final class MutationCoordinator
 			}
 
 			$owner = $state->getOwner();
-			$relations = $owner->getCollection()->relations;
-			$name = $state->getRelationName();
-			$relation = $relations->has($name) ? $relations->get($name) : null;
+			$relation = $owner->getCollection()->getRelation($state->getRelationName());
 			if (! $relation instanceof M2MRelation) {
 				continue;
 			}
