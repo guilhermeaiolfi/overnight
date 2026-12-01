@@ -439,7 +439,6 @@ final class DirectusMutationBinder
 				unset($omitted[$identity->getHash()]);
 				if ($item->values === []) {
 					if ($item->relations !== []) {
-						assert($identity !== null);
 						$bound[] = $this->stageReference($session, $collection, $identity, $item->relations, $item->path, $retained);
 					}
 
