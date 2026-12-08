@@ -30,6 +30,13 @@ final class DelegatingRecordingCommandExecutor implements CommandExecutorInterfa
 		return $this->inner->execute($command);
 	}
 
+	public function isInTransaction(): ?bool
+	{
+		return $this->inner instanceof TransactionalCommandExecutorInterface
+			? $this->inner->isInTransaction()
+			: null;
+	}
+
 	public function transaction(callable $callback): mixed
 	{
 		if (! $this->inner instanceof TransactionalCommandExecutorInterface) {

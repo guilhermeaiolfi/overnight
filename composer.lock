@@ -577,12 +577,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/guilhermeaiolfi/overnight-data.git",
-                "reference": "f991e53726aaacb85fe321fb4fcb7f65532e849a"
+                "reference": "a812f32d49cde24c6e2a43f5fc9d9c6da23b19ca"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/f991e53726aaacb85fe321fb4fcb7f65532e849a",
-                "reference": "f991e53726aaacb85fe321fb4fcb7f65532e849a",
+                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/a812f32d49cde24c6e2a43f5fc9d9c6da23b19ca",
+                "reference": "a812f32d49cde24c6e2a43f5fc9d9c6da23b19ca",
                 "shasum": ""
             },
             "require": {
@@ -667,7 +667,7 @@
                 "source": "https://github.com/guilhermeaiolfi/overnight-data/tree/master",
                 "issues": "https://github.com/guilhermeaiolfi/overnight-data/issues"
             },
-            "time": "2026-11-27T15:05:49+00:00"
+            "time": "2026-12-07T18:48:35+00:00"
         },
         {
             "name": "illuminate/collections",
