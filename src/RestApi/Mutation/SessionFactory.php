@@ -8,7 +8,7 @@ use ON\Data\DataRuntime;
 use ON\Data\ORM\Session;
 
 /**
- * Builds ON\Data Session instances from the shared DataRuntime command executor.
+ * Builds ON\Data Session instances from the shared DataRuntime.
  */
 final class SessionFactory
 {
@@ -19,6 +19,6 @@ final class SessionFactory
 
 	public function create(): Session
 	{
-		return new Session($this->runtime->getCommandExecutor());
+		return $this->runtime->session();
 	}
 }

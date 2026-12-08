@@ -15,7 +15,6 @@ use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Representation\State\RepresentationState;
-use ON\Data\ORM\Session;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\RestApi\Error\RestApiError;
@@ -87,8 +86,8 @@ class ItemRepository implements ItemRepositoryInterface
 	public function create(CollectionInterface $collection, array $input): ?array
 	{
 		try {
-			$session = new Session($this->runtime->getCommandExecutor());
 			$sessions = new SessionFactory($this->runtime);
+			$session = $sessions->create();
 			$binder = new DirectusMutationBinder($this, $this->runtime, $sessions);
 			$mutation = (new DirectusPayloadParser())->parse($collection, $input);
 			$bound = $binder->bindCreate($session, $collection, $mutation);

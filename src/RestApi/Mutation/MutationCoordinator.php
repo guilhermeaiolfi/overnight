@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Mutation;
 
+use Closure;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -12,10 +13,21 @@ use ON\Data\Mapper\Exception\ConversionException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
+use ON\Data\ORM\Exception\StateException;
+use ON\Data\ORM\Persistence\CommandInterface;
+use ON\Data\ORM\Persistence\CommandResult;
+use ON\Data\ORM\Persistence\FlushCompiler;
+use ON\Data\ORM\Persistence\FlushExecutor;
+use ON\Data\ORM\Persistence\FlushPlan;
+use ON\Data\ORM\Persistence\FlushPlanValidator;
+use ON\Data\ORM\Persistence\InsertCommand;
+use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
+use ON\Data\ORM\Persistence\Validation\FlushPlanRuleInterface;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Representation\State\RepresentationState;
+use ON\Data\ORM\Representation\Sync\RepresentationSyncer;
 use ON\Data\ORM\Session;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Event\AuthState;
@@ -336,7 +348,10 @@ final class MutationCoordinator
 		}
 	}
 
-	private function validateNested(BoundMutation $bound, bool $allowPendingKeys = false): bool
+	/**
+	 * @param array<string, array<string, mixed>> $resolvedValues
+	 */
+	private function validateNested(BoundMutation $bound, bool $allowPendingKeys = false, array $resolvedValues = []): bool
 	{
 		$this->validator ??= new CollectionValidator(
 			$this->config?->get('validationMessages', []) ?? [],
@@ -356,12 +371,22 @@ final class MutationCoordinator
 				}
 			}
 			$pendingFields = [];
-			foreach ($bound->parentKeys as $field => $key) {
-				if ($allowPendingKeys && ! $key->isResolved()) {
-					unset($input[$field]);
-					$pendingFields[] = $field;
+			foreach ($bound->parentKeys as $field => [$ownerRecord, $ownerField]) {
+				$resolved = $this->resolveParentKey($ownerRecord, $ownerField, $resolvedValues);
+				if ($resolved === null) {
+					if ($allowPendingKeys) {
+						unset($input[$field]);
+						$pendingFields[] = $field;
+					} else {
+						throw new StateException(sprintf(
+							"Value reference '%s.%s' on record '%s' is unresolved.",
+							$ownerRecord->getCollection()->getName(),
+							$ownerField,
+							$ownerRecord->getStateHash(),
+						));
+					}
 				} else {
-					$input[$field] = $key->resolve();
+					$input[$field] = $resolved;
 				}
 			}
 
@@ -382,6 +407,32 @@ final class MutationCoordinator
 	}
 
 	/**
+	 * @param array<string, array<string, mixed>> $resolvedValues
+	 */
+	private function resolveParentKey(RecordState $ownerRecord, string $ownerField, array $resolvedValues): mixed
+	{
+		$hash = $ownerRecord->getStateHash();
+		if (
+			array_key_exists($hash, $resolvedValues)
+			&& array_key_exists($ownerField, $resolvedValues[$hash])
+			&& $resolvedValues[$hash][$ownerField] !== null
+		) {
+			return $resolvedValues[$hash][$ownerField];
+		}
+
+		if ($ownerRecord->hasValue($ownerField)) {
+			$value = $ownerRecord->getValue($ownerField);
+			if ($value !== null) {
+				return $value;
+			}
+		}
+
+		$keyValues = $ownerRecord->getKey()?->getValues() ?? [];
+
+		return $keyValues[$ownerField] ?? null;
+	}
+
+	/**
 	 * @param list<BoundMutation> $roots
 	 * @param list<BoundMutation> $deferredValidation
 	 * @param class-string $output
@@ -395,25 +446,13 @@ final class MutationCoordinator
 		?string $output = null,
 		array $deferredValidation = [],
 	): array {
-		foreach ($roots as $bound) {
-			$session->sync($bound->representation);
-		}
 		$pendingM2M = $dispatchEvents ? $this->capturePendingM2MChanges($session) : [];
 
 		try {
 			if ($deferredValidation === []) {
 				$session->flush();
 			} else {
-				// Generated parent keys become available during flush. Keep the writes
-				// rollbackable until the child rules have checked their actual values.
-				$executor = $this->runtime->getCommandExecutor();
-				assert($executor instanceof TransactionalCommandExecutorInterface);
-				$executor->transaction(function () use ($session, $deferredValidation): void {
-					$session->flush();
-					foreach ($deferredValidation as $node) {
-						$this->validateNested($node);
-					}
-				});
+				$this->flushWithDeferredValidation($session, $deferredValidation);
 			}
 		} catch (Throwable $exception) {
 			throw RestApiError::databaseConstraint($exception, $collection) ?? $exception;
@@ -444,6 +483,105 @@ final class MutationCoordinator
 		}
 
 		return $results;
+	}
+
+	/**
+	 * @param list<BoundMutation> $deferredValidation
+	 */
+	private function flushWithDeferredValidation(Session $session, array $deferredValidation): void
+	{
+		$session->sync();
+
+		$executor = $this->runtime->getCommandExecutor();
+		assert($executor instanceof TransactionalCommandExecutorInterface);
+
+		$bridge = new class (
+			$executor,
+			$deferredValidation,
+			function (BoundMutation $node, array $resolvedValues): void {
+				$this->validateNested($node, resolvedValues: $resolvedValues);
+			},
+		) implements FlushPlanRuleInterface, TransactionalCommandExecutorInterface {
+			public bool $deferredValidated = false;
+			/** @var list<?string> */
+			private array $insertHashes = [];
+			private int $insertIndex = 0;
+			/** @var array<string, array<string, mixed>> */
+			private array $resolvedValues = [];
+
+			/**
+			 * @param list<BoundMutation> $deferredValidation
+			 * @param Closure(BoundMutation, array<string, array<string, mixed>>): void $validateNode
+			 */
+			public function __construct(
+				private readonly TransactionalCommandExecutorInterface $inner,
+				private readonly array $deferredValidation,
+				private readonly Closure $validateNode,
+			) {
+			}
+
+			public function validate(FlushPlan $plan): void
+			{
+				$this->insertHashes = [];
+				foreach ($plan->getWrites() as $write) {
+					if ($write->operation === RowEffectOperation::Insert) {
+						$this->insertHashes[] = $write->record?->getStateHash();
+					}
+				}
+			}
+
+			public function isInTransaction(): ?bool
+			{
+				return $this->inner->isInTransaction();
+			}
+
+			public function execute(CommandInterface $command): CommandResult
+			{
+				$result = $this->inner->execute($command);
+				if ($command instanceof InsertCommand) {
+					$hash = $this->insertHashes[$this->insertIndex++] ?? null;
+					if ($hash !== null) {
+						$this->resolvedValues[$hash] = array_replace(
+							$command->getValues(),
+							$result->getGeneratedValues(),
+						);
+					}
+				}
+
+				return $result;
+			}
+
+			public function transaction(callable $callback): mixed
+			{
+				return $this->inner->transaction(function () use ($callback): mixed {
+					$this->insertIndex = 0;
+					$this->resolvedValues = [];
+					$result = $callback();
+					foreach ($this->deferredValidation as $node) {
+						($this->validateNode)($node, $this->resolvedValues);
+					}
+					$this->deferredValidated = true;
+
+					return $result;
+				});
+			}
+		};
+
+		(new FlushExecutor(
+			$bridge,
+			new RepresentationSyncer(gateway: $this->runtime->getGateway()),
+			new FlushCompiler(validator: new FlushPlanValidator([
+				...FlushPlanValidator::defaultRules(),
+				$bridge,
+			])),
+			$session->getHistory(),
+		))->flush($session->getContext());
+
+		if (! $bridge->deferredValidated) {
+			foreach ($deferredValidation as $node) {
+				$this->validateNested($node);
+			}
+		}
 	}
 
 	private function dispatchBefore(BoundMutation $bound, BoundMutation $root, bool $inheritNested): void
@@ -518,9 +656,6 @@ final class MutationCoordinator
 	private function capturePendingM2MChanges(Session $session): array
 	{
 		$pending = [];
-		$resolve = static fn (object $item): ?RecordState => $item instanceof RecordState
-			? $item
-			: $session->getRepresentations()->get($item)?->getSingleRecord();
 
 		foreach ($session->getRelations()->getChanged() as $state) {
 			if (! $state instanceof ToManyRelationState) {
@@ -533,8 +668,8 @@ final class MutationCoordinator
 				continue;
 			}
 
-			$added = array_values(array_filter(array_map($resolve, $state->getAdded())));
-			$removed = array_values(array_filter(array_map($resolve, $state->getRemoved())));
+			$added = $state->getAdded();
+			$removed = $state->getRemoved();
 			if ($added !== [] || $removed !== []) {
 				$pending[spl_object_id($owner)][] = ['owner' => $owner, 'relation' => $relation, 'added' => $added, 'removed' => $removed];
 			}
@@ -687,24 +822,11 @@ final class MutationCoordinator
 
 		$representationState = $session->getRepresentations()->get($bound->representation);
 		if ($representationState instanceof RepresentationState) {
-			foreach ($representationState->getFieldItems() as $fieldItem) {
-				$record = $fieldItem->getRecord();
-				if (
-					$record->getCollection()->getName() === $bound->collection->getName()
-					&& $record->hasKey()
-				) {
+			foreach ($representationState->getRecordsForCollection($bound->collection) as $record) {
+				if ($record->hasKey()) {
 					return $record->getKey();
 				}
 			}
-		}
-
-		$record = null;
-		$state = $session->getRepresentations()->get($bound->representation);
-		if ($state instanceof RepresentationState) {
-			$record = $state->getSingleRecord();
-		}
-		if ($record instanceof RecordState && $record->hasKey()) {
-			return $record->getKey();
 		}
 
 		if ($bound->identity instanceof Key) {

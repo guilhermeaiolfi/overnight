@@ -919,12 +919,6 @@ parameters:
 			path: src/RestApi/Mutation/FileUploadEventEmitter.php
 
 		-
-			message: '#^Call to an undefined method ON\\Data\\ORM\\Representation\\State\\RepresentationState\:\:getFieldItems\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: src/RestApi/Mutation/MutationCoordinator.php
-
-		-
 			message: '#^Match expression does not handle remaining value\: string$#'
 			identifier: match.unhandled
 			count: 1

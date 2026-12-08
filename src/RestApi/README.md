@@ -17,7 +17,7 @@ Directus payload
       ToManyExplicitMutation
     → DirectusMutationBinder
     → ON\Data Session save API (update/create/identify/remove)
-      + relation state (ToManyRelationState::full for implicit)
+      + explicit relation edits via Session::relation() (RelationEditor)
     → before-events
     → Session::sync() + Session::flush()
     → after-events
@@ -75,7 +75,7 @@ Duplicate detection uses `ON\Data\Key` normalization (canonical PK field order),
 
 - RestApi expresses membership intent only (`add` / `remove` / `Session::remove`).
 - ON\Data planners own FK updates, through-row insert/delete, and generated-key ordering.
-- Relation baselines for implicit reconciliation and explicit scope load through ON\Data writable queries (`RelationBaselineReader` → `RelationBaseline`), not through-table scans in RestApi.
+- Relation baselines for implicit reconciliation and explicit scope load through ON\Data queries (`RelationBaselineReader` → `RelationBaseline`), not through-table scans in RestApi.
 - Nested relation payloads bind recursively on the same Session.
 - First-of-many relations are read-only for mutations.
 - Request-local identity lookup cache is cleared per coordinator operation (shared across batch roots).
