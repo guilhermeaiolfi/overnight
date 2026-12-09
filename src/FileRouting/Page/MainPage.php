@@ -50,7 +50,7 @@ class MainPage
 			'request' => $request,
 			'sourceFile' => $file,
 			'relativeFile' => $this->fileRoutingCache->getPathFromFile($file),
-			'params' => $routeResult instanceof RouteResult ? $routeResult->getMatchedParams() : [],
+			'params' => $routeResult->getMatchedParams(),
 			'metadata' => $page_meta,
 		];
 
@@ -81,8 +81,9 @@ class MainPage
 			$data['_templateName'] = $this->fileRoutingCache->getTemplateName($template_file, true);
 			$data['_templateLang'] = $template_lang;
 
-			$resolvedLayout = $this->activeLayout ?? $this->layout;
-			if ($this->activeLayout === null && $this->layout === $previousLayout && is_string($data['_layout'] ?? null) && $data['_layout'] !== '') {
+			$activeLayout = $this->getActiveLayout();
+			$resolvedLayout = $activeLayout ?? $this->layout;
+			if ($activeLayout === null && $this->layout === $previousLayout && is_string($data['_layout'] ?? null) && $data['_layout'] !== '') {
 				$resolvedLayout = $data['_layout'];
 			}
 			$data['_layout'] = $resolvedLayout;
@@ -126,7 +127,7 @@ class MainPage
 	{
 		foreach ($this->fileRoutingCfg->get('addons', []) as $addon) {
 			if (is_string($addon)) {
-				$addon = $this->container?->has($addon) ? $this->container->get($addon) : new $addon();
+				$addon = $this->container->has($addon) ? $this->container->get($addon) : new $addon();
 			}
 
 			if (! $addon instanceof FileRoutingAddonInterface) {
@@ -145,6 +146,11 @@ class MainPage
 	protected function setLayout(string $layout): void
 	{
 		$this->activeLayout = $layout;
+	}
+
+	protected function getActiveLayout(): ?string
+	{
+		return $this->activeLayout;
 	}
 
 	public function successView(array $data): ResponseInterface

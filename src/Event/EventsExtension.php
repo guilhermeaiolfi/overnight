@@ -93,10 +93,8 @@ class EventsExtension extends AbstractExtension
 		if (is_string($event)) {
 			$event = new NamedEvent($event, $data);
 		}
-		if (isset($this->eventDispatcher)) {
-			return $this->eventDispatcher->dispatch($event);
-		}
-		$this->q[] = $event;
+
+		return $this->eventDispatcher->dispatch($event);
 	}
 
 	/**
@@ -113,12 +111,6 @@ class EventsExtension extends AbstractExtension
 	 */
 	protected function configureListeners(array $listeners = [])
 	{
-
-		//var_dump($listeners);exit;
-		if (! is_array($listeners)) {
-			throw new Exception("The listerners config is not an array");
-		}
-
 		foreach ($listeners as $key => $listener) {
 			if (is_string($key)) {
 				if (! is_array($listener)) {

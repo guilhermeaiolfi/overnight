@@ -60,9 +60,7 @@ class ReflectionCache
 
 	public function getPropertyDefaultValue(ReflectionProperty $property)
 	{
-		return method_exists($property, 'getDefaultValue')
-			? $property->getDefaultValue()
-			: $property->getDeclaringClass()->getDefaultProperties()[$property->getName()] ?? null;
+		return $property->getDefaultValue();
 	}
 
 	public function getCached(): array

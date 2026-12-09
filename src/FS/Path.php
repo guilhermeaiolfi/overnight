@@ -6,6 +6,7 @@ namespace ON\FS;
 
 use InvalidArgumentException;
 
+/** @phpstan-consistent-constructor */
 class Path implements DirectoryPathInterface
 {
 	private string $path;

@@ -43,8 +43,8 @@ class DebugStatement
 	}
 
 	/**
-	 * @param null $startTime
-	 * @param null $startMemory
+	 * @param float|null $startTime
+	 * @param int|null $startMemory
 	 */
 	public function start($startTime = null, $startMemory = null): void
 	{
@@ -55,8 +55,8 @@ class DebugStatement
 	/**
 	 * @param Exception|null $exception
 	 * @param int $rowCount
-	 * @param float $endTime
-	 * @param int $endMemory
+	 * @param float|null $endTime
+	 * @param int|null $endMemory
 	 */
 	public function end(?Exception $exception = null, int $rowCount = 0, ?float $endTime = null, ?int $endMemory = null): void
 	{
@@ -77,7 +77,7 @@ class DebugStatement
 	public function checkParameters(array $params): array
 	{
 		foreach ($params as &$param) {
-			if (! mb_check_encoding((string) $param ?? '', 'UTF-8')) {
+			if (! mb_check_encoding((string) $param, 'UTF-8')) {
 				$param = '[BINARY DATA]';
 			}
 		}

@@ -24,7 +24,7 @@ class EventHandler implements ReflectionAnalyzableInterface
 	public function __construct(
 		string|array|null $path = null,
 		private ?string $name = null,
-		private ?string $eventName = null,
+		?string $eventName = null,
 		private ?bool $once = false,
 		private ?int $priority = ListenerPriority::NORMAL,
 	) {
@@ -63,7 +63,6 @@ class EventHandler implements ReflectionAnalyzableInterface
 		if (! ($methodReflector instanceof ReflectionMethod)) {
 			throw new Exception("It is only possible to use the Route attribute in methods.");
 		}
-		/** @var ReflectionMethod $reflector */
 		$this->__declaringClass = $methodReflector->getDeclaringClass()->getName();
 		$this->__methodName = $methodReflector->getName();
 

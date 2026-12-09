@@ -7,8 +7,10 @@ namespace ON\Console\Command;
 use ON\Cache\CacheClearerDefinition;
 use ON\Cache\CacheClearerRegistry;
 use Psr\Container\ContainerInterface;
+use RuntimeException;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Helper\FormatterHelper;
+use Symfony\Component\Console\Helper\QuestionHelper;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -117,6 +119,9 @@ class ClearCacheCommand extends Command
 		}
 
 		$helper = $this->getHelper('question');
+		if (! $helper instanceof QuestionHelper) {
+			throw new RuntimeException('Question helper is not available.');
+		}
 		$choices = [];
 		foreach ($definitions as $name => $definition) {
 			$choices[$name] = $definition->label;

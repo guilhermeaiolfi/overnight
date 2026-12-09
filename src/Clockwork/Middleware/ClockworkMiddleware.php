@@ -14,6 +14,7 @@ use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 
 // Generic Clockwork middleware for use with PSR-compatible applications
+/** @phpstan-consistent-constructor */
 class ClockworkMiddleware implements MiddlewareInterface
 {
 	// The underlying vanilla Clockwork support class instance

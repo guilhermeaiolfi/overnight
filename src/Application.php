@@ -508,14 +508,11 @@ class Application
 		} finally {
 			$this->extensionProfiler->end();
 		}
-		if (isset($instance)) {
-			$this->extensions[$extension_class] = $instance;
-			$this->registerExtension($instance->id(), $instance);
 
-			return $instance;
-		}
+		$this->extensions[$extension_class] = $instance;
+		$this->registerExtension($instance->id(), $instance);
 
-		return null;
+		return $instance;
 	}
 
 	public function registerExtension(string $name_or_class, ExtensionInterface $instance): void

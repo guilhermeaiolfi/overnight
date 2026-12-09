@@ -23,11 +23,6 @@ class FileRoutingMiddleware implements MiddlewareInterface
 	) {
 	}
 
-	/**
-	 * @param ServerRequestInterface $request
-	 * @param DelegateInterface $delegate
-	 * @return ResponseInterface
-	 */
 	public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
 	{
 		$fileRouter = new FileRouter($this->fileRoutingConfig, $this->router->getBasePath());

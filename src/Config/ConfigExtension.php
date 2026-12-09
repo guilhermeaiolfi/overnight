@@ -18,6 +18,7 @@ use ON\FS\Path;
 use ON\Init\Attribute\On;
 use ON\Init\InitContext;
 use ReflectionFunction;
+use ReflectionNamedType;
 use RuntimeException;
 use stdClass;
 use Throwable;
@@ -167,9 +168,9 @@ class ConfigExtension extends AbstractExtension
 			$values = [];
 			foreach ($parameters as $parameter) {
 				$type = $parameter->getType();
-				if ($type && $type->getName() == get_class($this->app)) {
+				if ($type instanceof ReflectionNamedType && $type->getName() == get_class($this->app)) {
 					$values[] = $this->app;
-				} elseif ($type) {
+				} elseif ($type instanceof ReflectionNamedType) {
 					$typeName = $type->getName();
 					$values[] = $this->get($typeName);
 				}

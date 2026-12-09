@@ -16,6 +16,7 @@ use Exception;
 use IteratorAggregate;
 use JsonSerializable;
 use Laminas\Stdlib\ArrayUtils;
+use ReflectionClass;
 use ReturnTypeWillChange;
 use Traversable;
 
@@ -57,9 +58,7 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 
 		$defaults = static::getDefaults();
 
-		if (isset($defaults)) {
-			$items = ArrayUtils::merge($defaults, $items);
-		}
+		$items = ArrayUtils::merge($defaults, $items);
 
 		$this->delimiter = $delimiter ?: ".";
 
@@ -79,8 +78,12 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 	{
 		$defaults = static::getDefaults();
 
-		$config = new static($defaults, $parse, $delimiter);
-		$config->mergeConfig($items);
+		$config = (new ReflectionClass(static::class))->newInstance($defaults, $parse, $delimiter);
+		if (method_exists($config, 'mergeConfig')) {
+			$config->mergeConfig($items);
+		} else {
+			$config->items = ArrayUtils::merge($config->items, $config->getArrayItems($items));
+		}
 
 		return $config;
 	}
@@ -208,7 +211,7 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 	 * Flatten an array with the given character as a key delimiter
 	 *
 	 * @param  string  $delimiter
-	 * @param  mixed  $items
+	 * @param  array|null  $items
 	 * @param  string  $prepend
 	 * @return array<TKey, TValue>
 	 */
@@ -476,7 +479,7 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 	 * Push a given value to the end of the array
 	 * in a given key
 	 *
-	 * @param  mixed  $key
+	 * @param  int|string  $key
 	 * @param  mixed  $value
 	 * @return $this
 	 */
@@ -577,7 +580,7 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 	/**
 	 * Replace all items with a given array
 	 *
-	 * @param  mixed  $items
+	 * @param  array<TKey, TValue>  $items
 	 * @return $this
 	 */
 	public function setArray(array $items): static
@@ -603,7 +606,7 @@ class Dot implements ArrayAccess, Countable, IteratorAggregate, JsonSerializable
 	/**
 	 * Return the value of a given key or all the values as JSON
 	 *
-	 * @param  mixed  $key
+	 * @param  int|string|null  $key
 	 * @param  int  $options
 	 * @return string|false
 	 */

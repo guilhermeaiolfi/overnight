@@ -115,8 +115,16 @@ final class PathRegistry
 
 	private function resolve(PathInterface|string $path, DirectoryPathInterface $base): DirectoryPathInterface
 	{
-		$path = $path instanceof DirectoryPathInterface ? $path : Path::from((string) $path);
+		if ($path instanceof Path) {
+			return $path->resolveAgainst($base);
+		}
 
-		return $path->resolveAgainst($base);
+		if ($path instanceof DirectoryPathInterface) {
+			return $path->isAbsolute()
+				? $path->withRelativeBase($base)
+				: Path::from($path->getAbsolutePath(), $base);
+		}
+
+		return Path::from((string) $path, $base);
 	}
 }

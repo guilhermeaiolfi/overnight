@@ -24,8 +24,6 @@ class OvernightCommand extends Command
 			InputInterface::class => $input,
 			OutputInterface::class => $output,
 		]);
-
-		return 0;
 	}
 
 	public function setAction(string $action): self

@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Container;
 
-use Adbar\Dot;
 use DI\Definition\Definition;
+use DI\Definition\Exception\InvalidDefinition;
 use DI\Definition\Source\DefinitionSource;
 use DI\Definition\ValueDefinition;
 
@@ -33,11 +33,6 @@ class ConfigDefinitionSource implements DefinitionSource
 	public function getDefinitions(): array
 	{
 		// TODO: flat the definition object
-		return $config = $this->config->all();
-		/*unset($config["dependencies"]);*/
-		$config = new Dot($config);
-
-		return $config->flatten();
-		//return $config->all();*/
+		return $this->config->all();
 	}
 }

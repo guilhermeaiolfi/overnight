@@ -62,7 +62,7 @@ class DebugPDO extends PDO
 	 *
 	 * @link   http://php.net/manual/en/pdo.exec.php
 	 * @param  string   $statement
-	 * @return int|bool PDO::exec returns the number of rows that were modified or deleted by the
+	 * @return int|false PDO::exec returns the number of rows that were modified or deleted by the
 	 * SQL statement you issued. If no rows were affected, PDO::exec returns 0. This function may
 	 * return Boolean FALSE, but may also return a non-Boolean value which evaluates to FALSE.
 	 * Please read the section on Booleans for more information
@@ -132,7 +132,7 @@ class DebugPDO extends PDO
 	 * @param  string $statement This must be a valid SQL statement template for the target DB server.
 	 * @param  array  $driver_options [optional] This array holds one or more key=&gt;value pairs to
 	 * set attribute values for the PDOStatement object that this method returns.
-	 * @return TraceablePDOStatement|bool If the database server successfully prepares the statement,
+	 * @return PDOStatement|false If the database server successfully prepares the statement,
 	 * PDO::prepare returns a PDOStatement object. If the database server cannot successfully prepare
 	 * the statement, PDO::prepare returns FALSE or emits PDOException (depending on error handling).
 	 */
