@@ -29,6 +29,8 @@ use ON\Router\Init\Event\RouterSetupEvent;
 use ON\Router\Middleware\MethodNotAllowedMiddleware;
 use ON\Router\Middleware\RouteMiddleware;
 use Psr\Container\ContainerInterface;
+use Psr\Http\Server\MiddlewareInterface;
+use Psr\Http\Server\RequestHandlerInterface;
 
 class RouterExtension extends AbstractExtension
 {

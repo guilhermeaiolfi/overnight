@@ -26,7 +26,7 @@ class RouteAttributeProcessor
 	{
 		$attributes = $reader->getAttributes([], [Route::class]);
 		foreach ($attributes as $attribute) {
-			/** @var Route $attr */
+			/** @var Route $attribute */
 			$this->config->addRoute(
 				$attribute->getPath(),
 				$attribute->__declaringClass . "::" . $attribute->__methodName,
