@@ -4,42 +4,21 @@ declare(strict_types=1);
 
 namespace ON\Middleware;
 
-use function gettype;
-use InvalidArgumentException;
-use function is_object;
 use Laminas\Stratigility\Utils;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
-use function sprintf;
 use Throwable;
 use Webmozart\Assert\Assert;
 use Whoops\Handler\JsonResponseHandler;
 use Whoops\Handler\PrettyPageHandler;
-use Whoops\Run;
 use Whoops\RunInterface;
 
 class WhoopsErrorResponseGenerator
 {
 	private RunInterface $whoops;
 
-	/**
-	 * @param RunInterface $whoops
-	 * @throws InvalidArgumentException If $whoops is not a Run or RunInterface
-	 *     instance.
-	 */
-	public function __construct($whoops)
+	public function __construct(RunInterface $whoops)
 	{
-		/** @psalm-suppress DocblockTypeContradiction Can be removed with the next major when enforcing argument type */
-		if (! $whoops instanceof RunInterface) {
-			throw new InvalidArgumentException(sprintf(
-				'%s expects a %s or %s instance; received %s',
-				static::class,
-				Run::class,
-				RunInterface::class,
-				is_object($whoops) ? $whoops::class : gettype($whoops)
-			));
-		}
-
 		$this->whoops = $whoops;
 	}
 

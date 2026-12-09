@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace ON\GraphQL\Event;
 
-use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Event\HasEventNameInterface;
 
 class BeforeMutation implements HasEventNameInterface
 {
 	public function __construct(
-		protected Collection $collection,
+		protected CollectionInterface $collection,
 		protected string $operation,
 		protected array $input
 	) {
@@ -21,7 +21,7 @@ class BeforeMutation implements HasEventNameInterface
 		return 'graphql.mutation.before';
 	}
 
-	public function getCollection(): Collection
+	public function getCollection(): CollectionInterface
 	{
 		return $this->collection;
 	}

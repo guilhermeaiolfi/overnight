@@ -33,7 +33,7 @@ final class MultipartFormDataStrategy implements StrategyInterface
 
 		if (
 			is_array($parsedBody) && $parsedBody !== []
-			&& is_array($uploadedFiles) && $uploadedFiles !== []
+			&& $uploadedFiles !== []
 		) {
 			return $request;
 		}
@@ -52,7 +52,7 @@ final class MultipartFormDataStrategy implements StrategyInterface
 					: $result['parsedBody']
 			)
 			->withUploadedFiles(
-				is_array($uploadedFiles) && $uploadedFiles !== []
+				$uploadedFiles !== []
 					? $uploadedFiles
 					: $result['uploadedFiles']
 			);

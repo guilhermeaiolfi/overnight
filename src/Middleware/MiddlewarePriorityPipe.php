@@ -7,6 +7,7 @@ namespace ON\Middleware;
 use ArrayIterator;
 use function iterator_to_array;
 use Laminas\Stratigility\EmptyPipelineHandler;
+use Laminas\Stratigility\Exception\EmptyPipelineException;
 use Laminas\Stratigility\IterableMiddlewarePipeInterface;
 use ON\RequestStackInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -43,7 +44,6 @@ final class MiddlewarePriorityPipe implements IterableMiddlewarePipeInterface
 	public function __construct(
 		private RequestStackInterface $requestStack
 	) {
-		/** @psalm-var SplPriorityQueue<MiddlewareInterface> */
 		$this->pipeline = new SplPriorityQueue();
 	}
 
@@ -67,7 +67,7 @@ final class MiddlewarePriorityPipe implements IterableMiddlewarePipeInterface
 	 * If the pipeline is empty at the time this method is invoked, it will
 	 * raise an exception.
 	 *
-	 * @throws Exception\EmptyPipelineException If no middleware is present in
+	 * @throws EmptyPipelineException If no middleware is present in
 	 *     the instance in order to process the request.
 	 */
 	public function handle(ServerRequestInterface $request): ResponseInterface

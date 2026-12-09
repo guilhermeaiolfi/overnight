@@ -15,6 +15,8 @@ use Laminas\Stratigility\MiddlewarePipe;
 use ON\Exception\InvalidMiddlewareException;
 use ON\Middleware\LazyLoadingMiddleware;
 use Psr\Container\ContainerInterface;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 
@@ -76,6 +78,7 @@ class MiddlewareFactory implements MiddlewareFactoryInterface
 		/**
 		 * @psalm-suppress DocblockTypeContradiction Unless there are native types, we should not trust phpdoc
 		 */
+		// @phpstan-ignore function.alreadyNarrowedType
 		if (! is_string($middleware) || $middleware === '') {
 			throw InvalidMiddlewareException::forMiddleware($middleware);
 		}

@@ -266,7 +266,7 @@ final class MultipartFormDataParser
 		$keys = [$matches[1]];
 		if ($matches[2] !== '') {
 			preg_match_all('/\[([^\]]*)\]/', $matches[2], $segments);
-			$keys = array_merge($keys, $segments[1] ?? []);
+			$keys = array_merge($keys, $segments[1]);
 		}
 
 		return array_values(array_filter(
