@@ -52,7 +52,12 @@
     },
     "scripts": {
       "pre-autoload-dump": "ON\\Composer\\LocalPackages::configure",
+      "validate-composer": "composer validate --no-check-publish",
+      "test": "phpunit",
       "analyse": "phpstan analyse --configuration=phpstan.neon.dist --no-progress",
+      "check-style": "php-cs-fixer fix --dry-run --diff --using-cache=no",
+      "fix-style": "php-cs-fixer fix",
+      "check": ["@validate-composer", "@test", "@analyse", "@check-style"],
       "bench": "phpbench run --config=phpbench.json",
       "bench:bootstrap": "phpbench run --config=phpbench.json --filter=BootstrapBench",
       "bench:bootstrap:record": "php benchmark/bootstrap_bench.php record",
