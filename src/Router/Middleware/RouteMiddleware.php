@@ -33,11 +33,6 @@ class RouteMiddleware implements MiddlewareInterface
 	) {
 	}
 
-	/**
-	 * @param ServerRequestInterface $request
-	 * @param DelegateInterface $delegate
-	 * @return ResponseInterface
-	 */
 	public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
 	{
 		if ($request->getAttribute(RouteResult::class)) {
@@ -114,9 +109,7 @@ class RouteMiddleware implements MiddlewareInterface
 		$context = InvocationContext::fromRequest($request);
 
 		foreach ($routeParams as $name => $value) {
-			if (is_string($name)) {
-				$context = $context->with($name, $value);
-			}
+			$context = $context->with($name, $value);
 		}
 
 		$reflection = new ReflectionMethod($target, $result->getMethod());

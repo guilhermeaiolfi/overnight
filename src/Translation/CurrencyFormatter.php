@@ -7,7 +7,7 @@ namespace ON\Translation;
 class CurrencyFormatter implements TranslatorInterface
 {
 	/**
-	 * @var        AgaviLocale An AgaviLocale instance.
+	 * @var        Locale|null A Locale instance.
 	 */
 	protected $locale = null;
 
@@ -54,10 +54,10 @@ class CurrencyFormatter implements TranslatorInterface
 	/**
 	 * Translates a message into the defined language.
 	 *
-	 * @param      mixed       The message to be translated.
-	 * @param      string      The domain of the message.
-	 * @param      AgaviLocale The locale to which the message should be
-	 *                         translated.
+	 * @param      mixed                                  $message The message to be translated.
+	 * @param      string|null                            $domain  The domain of the message.
+	 * @param      Locale|array<string, mixed>|string|null $locale  The locale to which the message should be
+	 *                                                             translated.
 	 *
 	 * @return     string The translated message.
 	 *
@@ -84,7 +84,7 @@ class CurrencyFormatter implements TranslatorInterface
 	{
 		$regex = '/%((?:[\^!\-]|\+|\(|\=.)*)([0-9]+)?'.
 				  '(?:#([0-9]+))?(?:\.([0-9]+))?([in%])/';
-		if (setlocale(LC_MONETARY, 0) == 'C') {
+		if (setlocale(LC_MONETARY, '0') == 'C') {
 			setlocale(LC_MONETARY, '');
 		}
 		$locale = localeconv();

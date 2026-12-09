@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Translation;
 
 use Exception;
+use InvalidArgumentException;
 
 /**
   * HEAVY INSPIRED BY AgaviTrasnlationManager
@@ -22,7 +23,7 @@ class TranslationManager implements TranslationManagerInterface
 	protected $translators = [];
 
 	/**
-	 * @var        AgaviLocale The current locale.
+	 * @var        Locale|array<string, mixed>|null The current locale.
 	 */
 	protected $currentLocale = null;
 
@@ -191,7 +192,7 @@ class TranslationManager implements TranslationManagerInterface
 	/**
 	 * Sets the current locale.
 	 *
-	 * @param      string The locale identifier.
+	 * @param      string $identifier The locale identifier.
 	 *
 	 * @author     Dominik del Bondio <ddb@bitxtender.com>
 	 * @since      0.11.0
@@ -208,7 +209,7 @@ class TranslationManager implements TranslationManagerInterface
 	/**
 	 * Retrieve the current locale.
 	 *
-	 * @return     AgaviLocale The current locale.
+	 * @return     Locale|array<string, mixed>|null The current locale.
 	 *
 	 * @author     Dominik del Bondio <ddb@bitxtender.com>
 	 * @since      0.11.0
@@ -238,7 +239,7 @@ class TranslationManager implements TranslationManagerInterface
 	/**
 	 * Retrieve the default locale.
 	 *
-	 * @return     AgaviLocale The current default.
+	 * @return     Locale|array<string, mixed>|null The current default.
 	 *
 	 * @author     David Zülke <dz@bitxtender.com>
 	 * @since      0.11.0
@@ -264,7 +265,7 @@ class TranslationManager implements TranslationManagerInterface
 	/**
 	 * Sets the default domain.
 	 *
-	 * @param      string The new default domain.
+	 * @param      string $domain The new default domain.
 	 *
 	 * @author     Dominik del Bondio <ddb@bitxtender.com>
 	 * @since      0.11.0
@@ -290,10 +291,10 @@ class TranslationManager implements TranslationManagerInterface
 	/**
 	 * Formats a date in the current locale.
 	 *
-	 * @param      mixed       The date to be formatted.
-	 * @param      string      The domain in which the date should be formatted.
-	 * @param      AgaviLocale The locale which should be used for formatting.
-	 *                         Defaults to the currently active locale.
+	 * @param      mixed                                  $date   The date to be formatted.
+	 * @param      string|null                            $domain The domain in which the date should be formatted.
+	 * @param      array<string, mixed>|Locale|string|null $locale The locale which should be used for formatting.
+	 *                                                             Defaults to the currently active locale.
 	 *
 	 * @return     string The formatted date.
 	 *
@@ -324,10 +325,10 @@ class TranslationManager implements TranslationManagerInterface
 	/**
 	 * Formats a currency amount in the current locale.
 	 *
-	 * @param      mixed       The number to be formatted.
-	 * @param      string      The domain in which the amount should be formatted.
-	 * @param      AgaviLocale The locale which should be used for formatting.
-	 *                         Defaults to the currently active locale.
+	 * @param      mixed                                  $number The number to be formatted.
+	 * @param      string|null                            $domain The domain in which the amount should be formatted.
+	 * @param      array<string, mixed>|Locale|string|null $locale The locale which should be used for formatting.
+	 *                                                             Defaults to the currently active locale.
 	 *
 	 * @return     string The formatted number.
 	 *
@@ -357,10 +358,10 @@ class TranslationManager implements TranslationManagerInterface
 	/**
 	 * Formats a number in the current locale.
 	 *
-	 * @param      mixed       The number to be formatted.
-	 * @param      string      The domain in which the number should be formatted.
-	 * @param      AgaviLocale The locale which should be used for formatting.
-	 *                         Defaults to the currently active locale.
+	 * @param      mixed                                  $number The number to be formatted.
+	 * @param      string|null                            $domain The domain in which the number should be formatted.
+	 * @param      array<string, mixed>|Locale|string|null $locale The locale which should be used for formatting.
+	 *                                                             Defaults to the currently active locale.
 	 *
 	 * @return     string The formatted number.
 	 *
@@ -390,12 +391,12 @@ class TranslationManager implements TranslationManagerInterface
 	/**
 	 * Translate a message into the current locale.
 	 *
-	 * @param      mixed       The message.
-	 * @param      string      The domain in which the translation should be done.
-	 * @param      AgaviLocale The locale which should be used for formatting.
-	 *                         Defaults to the currently active locale.
-	 * @param      array       The parameters which should be used for sprintf on
-	 *                         the translated string.
+	 * @param      mixed                                  $message    The message.
+	 * @param      string|null                            $domain     The domain in which the translation should be done.
+	 * @param      array<string, mixed>|Locale|string|null $locale     The locale which should be used for formatting.
+	 *                                                                Defaults to the currently active locale.
+	 * @param      array<int|string, mixed>|null          $parameters The parameters which should be used for sprintf on
+	 *                                                                the translated string.
 	 *
 	 * @return     string The translated message.
 	 *
@@ -428,14 +429,14 @@ class TranslationManager implements TranslationManagerInterface
 	/**
 	 * Translate a singular/plural message into the current locale.
 	 *
-	 * @param      string      The message for the singular form.
-	 * @param      string      The message for the plural form.
-	 * @param      int         The amount for which the translation should happen.
-	 * @param      string      The domain in which the translation should be done.
-	 * @param      AgaviLocale The locale which should be used for formatting.
-	 *                         Defaults to the currently active locale.
-	 * @param      array       The parameters which should be used for sprintf on
-	 *                         the translated string.
+	 * @param      string                                 $singularMessage The message for the singular form.
+	 * @param      string                                 $pluralMessage   The message for the plural form.
+	 * @param      int                                    $amount          The amount for which the translation should happen.
+	 * @param      string|null                            $domain          The domain in which the translation should be done.
+	 * @param      array<string, mixed>|Locale|string|null $locale          The locale which should be used for formatting.
+	 *                                                                     Defaults to the currently active locale.
+	 * @param      array<int|string, mixed>|null          $parameters      The parameters which should be used for sprintf on
+	 *                                                                     the translated string.
 	 *
 	 * @return     string The translated message.
 	 *
@@ -458,7 +459,7 @@ class TranslationManager implements TranslationManagerInterface
 
 		do {
 			if (count($domainParts) == 0) {
-				throw new \InvalidArgumentException(sprintf('No translator exists for the domain "%s"', $domain));
+				throw new InvalidArgumentException(sprintf('No translator exists for the domain "%s"', $domain));
 			}
 			$td = implode('.', $domainParts);
 			array_pop($domainParts);
@@ -501,7 +502,7 @@ class TranslationManager implements TranslationManagerInterface
 	 */
 	protected function loadCurrentLocale(): void
 	{
-		if (! isset($this->currentLocale) || ! isset($this->currentLocale["identifier"]) || $this->currentLocale["identifier"] != $this->givenLocaleIdentifier) {
+		if ($this->currentLocale === null || ! is_array($this->currentLocale) || ! isset($this->currentLocale['identifier']) || $this->currentLocale['identifier'] != $this->givenLocaleIdentifier) {
 			$this->currentLocale = $this->getLocale($this->givenLocaleIdentifier);
 		}
 	}

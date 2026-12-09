@@ -10,6 +10,7 @@ use Latte\Compiler\Nodes\StatementNode;
 use Latte\Compiler\PrintContext;
 use Latte\Compiler\Tag;
 
+/** @phpstan-consistent-constructor */
 class SectionNode extends StatementNode
 {
 	public ExpressionNode $name;

@@ -135,12 +135,11 @@ class Router implements RouterInterface
 	 *   RouteGenerator.
 	 * - A callable that returns a GroupCountBased dispatcher will be created.
 	 *
-	 * @param null|RouteCollector $router If not provided, a default
+	 * @param null|RouteCollector $collection If not provided, a default
 	 *     implementation will be used.
 	 * @param null|callable(array|object): Dispatcher $dispatcherFactory Callable that will return a
 	 *     FastRoute dispatcher.
 	 * @param RouterConfig $config Array of custom configuration options.
-	 * @psalm-param FastRouteConfig $config
 	 */
 	public function __construct(
 		protected RouterConfig $config,
@@ -160,7 +159,7 @@ class Router implements RouterInterface
 	/**
 	 * Load configuration parameters
 	 *
-	 * @param RouterConfig $config Array of custom configuration options.
+	 * @param ?RouterConfig $config Array of custom configuration options.
 	 */
 	private function loadConfig(?RouterConfig $config = null): void
 	{
@@ -506,8 +505,7 @@ class Router implements RouterInterface
 			return;
 		}
 
-		set_error_handler(static function (): void {
-		}, E_WARNING); // suppress php warnings
+		set_error_handler(static fn (): bool => true, E_WARNING); // suppress php warnings
 
 		try {
 			$dispatchData = include $this->cacheFile;

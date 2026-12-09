@@ -213,7 +213,6 @@ class Route implements ReflectionAnalyzableInterface
 		if (! ($methodReflector instanceof ReflectionMethod)) {
 			throw new Exception("It is only possible to use the Route attribute in methods.");
 		}
-		/** @var ReflectionMethod $reflector */
 		$this->__declaringClass = $methodReflector->getDeclaringClass()->getName();
 		$this->__methodName = $methodReflector->getName();
 	}

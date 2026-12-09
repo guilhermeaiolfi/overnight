@@ -11,7 +11,7 @@ use IntlDateFormatter;
 class DateFormatter implements TranslatorInterface
 {
 	/**
-	 * @var        AgaviLocale An AgaviLocale instance.
+	 * @var        Locale|null A Locale instance.
 	 */
 	protected $locale = null;
 
@@ -61,10 +61,10 @@ class DateFormatter implements TranslatorInterface
 	/**
 	 * Translates a message into the defined language.
 	 *
-	 * @param      mixed       The message to be translated.
-	 * @param      string      The domain of the message.
-	 * @param      AgaviLocale The locale to which the message should be
-	 *                         translated.
+	 * @param      mixed       $message The message to be translated.
+	 * @param      string|null $domain  The domain of the message.
+	 * @param      string|null $locale  The locale to which the message should be
+	 *                                  translated.
 	 *
 	 * @return     string The translated message.
 	 *
