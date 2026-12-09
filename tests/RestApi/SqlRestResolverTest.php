@@ -1695,7 +1695,7 @@ final class SqlRestResolverTest extends TestCase
 	{
 		$criteria = [];
 		foreach ($filter as $fieldName => $condition) {
-			$this->assertTrue($collection->fields->has((string) $fieldName));
+			$this->assertTrue($collection->getFields()->has((string) $fieldName));
 			$this->assertIsArray($condition);
 			if (array_key_exists('_eq', $condition)) {
 				$criteria[(string) $fieldName] = $condition['_eq'];

@@ -59,10 +59,10 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 			$usesBuiltInNestedCreate = $this->usesBuiltInNestedCreate($collection);
 			$parts[] = $usesBuiltInNestedCreate ? 'default-create' : 'custom-create';
 
-			foreach ($collection->fields as $name => $field) {
-				$enumMetadata = $field->metadata('enum');
+			foreach ($collection->getFields() as $name => $field) {
+				$enumMetadata = method_exists($field, 'metadata') ? $field->metadata('enum') : null;
 				$enumPart = is_array($enumMetadata) ? json_encode($enumMetadata) : '';
-				$overrideType = $this->typeOverrideFingerprint($field->metadata('gql::type'));
+				$overrideType = $this->typeOverrideFingerprint(method_exists($field, 'metadata') ? $field->metadata('gql::type') : null);
 
 				$parts[] = [
 					$name,
@@ -78,7 +78,7 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 				];
 			}
 
-			foreach ($collection->relations as $name => $relation) {
+			foreach ($collection->getRelations() as $name => $relation) {
 				$parts[] = [
 					'rel',
 					$name,

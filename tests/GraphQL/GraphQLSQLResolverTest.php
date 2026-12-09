@@ -264,7 +264,7 @@ final class GraphQLSQLResolverTest extends TestCase
 	public function testUpdateMutation(): void
 	{
 		$this->createUserCollection($this->registry);
-		$this->registry->getCollection('user')->fields->get('email')->validation('required|email');
+		$this->registry->getCollection('user')->getFields()->get('email')->validation('required|email');
 		$database = $this->createTestDatabase();
 		$resolver = new SqlResolver($this->registry, $database);
 
@@ -510,8 +510,8 @@ final class GraphQLSQLResolverTest extends TestCase
 	{
 		$this->createUserWithPostsRelation($this->registry);
 		$post = $this->registry->getCollection('post');
-		$post->fields->get('title')->validation('required');
-		$post->fields->get('user_id')->validation('required');
+		$post->getFields()->get('title')->validation('required');
+		$post->getFields()->get('user_id')->validation('required');
 
 		$database = $this->createTestDatabase();
 		$resolver = new SqlResolver($this->registry, $database);

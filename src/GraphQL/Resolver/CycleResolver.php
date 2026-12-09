@@ -342,11 +342,11 @@ class CycleResolver implements GraphQLResolverInterface
 		$fields = [];
 
 		foreach ($input as $fieldName => $value) {
-			if (! is_string($fieldName) || ! $collection->fields->has($fieldName)) {
+			if (! is_string($fieldName) || ! $collection->getFields()->has($fieldName)) {
 				continue;
 			}
 
-			$field = $collection->fields->get($fieldName);
+			$field = $collection->getFields()->get($fieldName);
 			if ($field->isPrimaryKey() || $field->isHidden()) {
 				continue;
 			}
@@ -361,7 +361,7 @@ class CycleResolver implements GraphQLResolverInterface
 	{
 		$scope = [];
 
-		foreach ($collection->fields as $name => $field) {
+		foreach ($collection->getFields() as $name => $field) {
 			if ($field->isPrimaryKey() || $field->isHidden() || ! $field->isFilterable()) {
 				continue;
 			}
@@ -395,11 +395,11 @@ class CycleResolver implements GraphQLResolverInterface
 		$sort = $args['sort'] ?? null;
 		$order = $args['order'] ?? 'ASC';
 
-		if (! is_string($sort) || $sort === '' || ! $collection->fields->has($sort)) {
+		if (! is_string($sort) || $sort === '' || ! $collection->getFields()->has($sort)) {
 			return [];
 		}
 
-		$field = $collection->fields->get($sort);
+		$field = $collection->getFields()->get($sort);
 		if ($field->isHidden()) {
 			return [];
 		}

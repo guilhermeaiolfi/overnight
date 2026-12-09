@@ -47,7 +47,7 @@ final class MutationInputMerger
 		[, $relations] = MutationInput::splitNodeInput($collection, $input);
 
 		foreach ($relations as $relationName => $relationInput) {
-			$relation = $collection->relations->get((string) $relationName);
+			$relation = $collection->getRelations()->get((string) $relationName);
 			$targetCollection = $relation->getCollection();
 			$relationFiles = is_array($files[$relationName] ?? null) ? $files[$relationName] : [];
 
@@ -259,7 +259,7 @@ final class MutationInputMerger
 	private function mergeCollectionFiles(CollectionInterface $collection, array $input, array $files): array
 	{
 		foreach ($files as $name => $file) {
-			if (! is_string($name) || ! $collection->fields->has($name)) {
+			if (! is_string($name) || ! $collection->getFields()->has($name)) {
 				continue;
 			}
 

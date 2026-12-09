@@ -111,11 +111,15 @@ $registry->collection('user_role')
     ->end();
 ```
 
-Primitive properties are protected with getters/setters. The `fields` and `relations` maps are public:
+Access fields, relations, and many-to-many junction metadata through getters:
 
 ```php
-$collection->fields;    // FieldMap (public)
-$collection->relations; // RelationMap (public)
+$collection->getFields();          // FieldMap
+$collection->getField('name');     // ?FieldInterface
+$collection->hasField('name');     // bool
+$collection->getRelations();       // RelationMap
+$collection->getRelation('posts'); // ?RelationInterface
+$collection->hasRelation('posts'); // bool
 ```
 
 ---

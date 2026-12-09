@@ -25,7 +25,7 @@ trait RegistrySupportTrait
 
 	protected function stripHiddenFields(CollectionInterface $collection, array $input): array
 	{
-		foreach ($collection->fields as $name => $field) {
+		foreach ($collection->getFields() as $name => $field) {
 			if ($field->isHidden() && array_key_exists($name, $input)) {
 				unset($input[$name]);
 			}
@@ -39,11 +39,11 @@ trait RegistrySupportTrait
 		$columnNames = [];
 		foreach ($fieldNames as $fieldName) {
 			$fieldName = (string) $fieldName;
-			if (! $collection->fields->has($fieldName)) {
+			if (! $collection->getFields()->has($fieldName)) {
 				throw RestApiError::invalidField($fieldName);
 			}
 
-			$columnNames[] = $collection->fields->get($fieldName)->getColumn();
+			$columnNames[] = $collection->getFields()->get($fieldName)->getColumn();
 		}
 
 		return array_values(array_unique($columnNames));

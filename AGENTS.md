@@ -94,7 +94,7 @@ Key rules:
 - For belongsTo: `innerKey` is the FK on the source (`user_id`), `outerKey` is the PK on the target (`id`)
 - `getCardinality()` returns `RelationCardinality::SINGLE` or `RelationCardinality::MANY` (`isSingle()` / `isMany()`); `isJunction()` for M2M
 - `validation('rules')` — pipe-delimited rules using `somnambulist/validation`
-- Object properties (`fields`, `relations`, `through`) are public: `$collection->fields->get('name')`
+- Access fields, relations, and M2M through metadata via getters: `$collection->getFields()`, `$collection->getField('name')`, `$collection->hasField('name')`, `$collection->getRelations()`, `$collection->getRelation('name')`, `$collection->hasRelation('name')`, and `M2MRelation::getThrough()`
 - Field `->type()` for Cycle schema: string Cycle types (`int`, `string`, `datetime`, …) or `FieldTypeInterface::class` (uses `storageType()`). Unknown types fail in `CycleRegistryGenerator`.
 
 ## Mapper (`ON\Data\Mapper`)

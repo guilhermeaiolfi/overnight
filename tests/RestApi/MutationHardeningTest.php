@@ -798,7 +798,7 @@ final class MutationHardeningTest extends TestCase
 		$db = $this->createFullDatabase();
 		$items = $this->createItems($registry, $db);
 		$user = $registry->getCollection('user');
-		$user->relations->get('posts')->exclusive(true);
+		$user->getRelations()->get('posts')->exclusive(true);
 		$deleted = [];
 
 		RestHooks::for($user)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
@@ -1110,7 +1110,7 @@ final class MutationHardeningTest extends TestCase
 		$this->assertNull($items->findByIdentity($profile, $profile->getKey(2))['user_id']);
 
 		// Exclusive has-one: retained scalar edit updates without deleting; replacing/clearing deletes previous.
-		$user->relations->get('profile')->exclusive(true);
+		$user->getRelations()->get('profile')->exclusive(true);
 		$updatedIds = [];
 		$coordinator->update($user, 2, ['profile' => ['id' => 3, 'displayName' => 'Jane Edited']]);
 		$this->assertSame([3], $updatedIds);

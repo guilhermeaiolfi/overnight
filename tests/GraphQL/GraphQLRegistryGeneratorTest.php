@@ -435,7 +435,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 
 		$collection = $this->registry->getCollection('user');
 
-		$fieldsArray = iterator_to_array($collection->fields);
+		$fieldsArray = iterator_to_array($collection->getFields());
 		$idField = $fieldsArray['id'];
 		$nameField = $fieldsArray['name'];
 

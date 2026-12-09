@@ -56,11 +56,11 @@ final class DirectusPayloadParser
 
 		foreach ($relations as $relationName => $rawInput) {
 			$name = (string) $relationName;
-			if (! $collection->relations->has($name)) {
+			if (! $collection->getRelations()->has($name)) {
 				continue;
 			}
 
-			$relation = $collection->relations->get($name);
+			$relation = $collection->getRelations()->get($name);
 			$relationPath = $path->append($name);
 			if ($relation->getCollection()->isHidden()) {
 				throw RestApiError::invalidField($relationPath->toString());
@@ -377,7 +377,7 @@ final class DirectusPayloadParser
 	{
 		foreach ($files as $field => $file) {
 			$name = (string) $field;
-			if (! $collection->fields->has($name) && ! $collection->relations->has($name)) {
+			if (! $collection->getFields()->has($name) && ! $collection->getRelations()->has($name)) {
 				continue;
 			}
 

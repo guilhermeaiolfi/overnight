@@ -96,9 +96,9 @@ final class CachedDefinitionRuntimeIntegrationTest extends TestCase
 		$this->assertTrue($posts->getCardinality()->isMany());
 
 		$tags = $post->getRelation('tags');
-		$this->assertNotNull($tags);
+		$this->assertInstanceOf(M2MRelation::class, $tags);
 		$this->assertTrue($tags->isJunction());
-		$this->assertSame('post_tag', $tags->through?->getCollectionName());
+		$this->assertSame('post_tag', $tags->getThrough()->getCollectionName());
 
 		$cycle = (new CycleRegistryGenerator($warmRegistry))->run($this->createCycleRegistry());
 		$id = $cycle->getEntity('user')->getFields()->get('id');
