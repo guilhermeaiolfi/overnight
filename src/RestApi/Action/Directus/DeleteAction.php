@@ -11,7 +11,6 @@ use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\RestApi\Action\RestActionInterface;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Repository\ItemRepositoryInterface;
-use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\ETagTrait;
 use ON\RestApi\Support\PrimaryKey;
 use ON\RestApi\Support\RegistrySupportTrait;
@@ -25,7 +24,6 @@ final class DeleteAction implements RestActionInterface
 		private Registry $registry,
 		private MutationCoordinator $mutations,
 		private ItemRepositoryInterface $items,
-		private RestApiConfig $config,
 	) {
 	}
 

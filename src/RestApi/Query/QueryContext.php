@@ -62,7 +62,7 @@ final class QueryContext
 	 */
 	public function setMeta(array $meta): void
 	{
-		$this->meta = array_values($meta);
+		$this->meta = $meta;
 	}
 
 	public function isAggregate(): bool
@@ -88,7 +88,7 @@ final class QueryContext
 	 */
 	public function setAggregates(array $aggregates): void
 	{
-		$this->aggregates = array_values($aggregates);
+		$this->aggregates = $aggregates;
 		$this->isAggregate = $aggregates !== [];
 	}
 
@@ -105,7 +105,7 @@ final class QueryContext
 	 */
 	public function setGroupBy(array $groupBy): void
 	{
-		$this->groupBy = array_values($groupBy);
+		$this->groupBy = $groupBy;
 	}
 
 	/**

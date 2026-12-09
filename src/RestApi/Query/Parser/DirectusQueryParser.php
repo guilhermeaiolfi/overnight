@@ -261,9 +261,6 @@ final class DirectusQueryParser implements QueryParserInterface
 				fn (FieldInterface $pk) => $rel->field($pk->getName())->asc(),
 				$rel->getCollection()->getPrimaryKeyFields(),
 			);
-			if ($sorts === []) {
-				throw DirectusParameterParser::invalidParameter($scope, 'requires a sort field for relation pagination');
-			}
 			$rel->orderBy(...$sorts);
 		}
 

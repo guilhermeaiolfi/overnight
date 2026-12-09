@@ -33,7 +33,7 @@ final class MutationInputMerger
 	 * Merge uploaded files into mutation input so the parser can include them as field values.
 	 *
 	 * @param array<string, mixed> $input
-	 * @param array<string, mixed> $files
+	 * @param array<int|string, mixed> $files
 	 * @return array<string, mixed>
 	 */
 	public function mergeFiles(CollectionInterface $collection, array $input, array $files): array
@@ -117,7 +117,7 @@ final class MutationInputMerger
 	}
 
 	/**
-	 * @param array<string, mixed> $relationFiles
+	 * @param array<int|string, mixed> $relationFiles
 	 * @param list<mixed> $relationItems
 	 * @return array<string, mixed>
 	 */
@@ -164,7 +164,7 @@ final class MutationInputMerger
 	 * Support alternate normalized upload shapes such as
 	 * files[relation][file_id][3] in addition to files[relation][3][file_id].
 	 *
-	 * @param array<string, mixed> $relationFiles
+	 * @param array<int|string, mixed> $relationFiles
 	 * @return array<string, mixed>
 	 */
 	private function extractFilesForRelationIndex(array $relationFiles, int $index): array
@@ -200,8 +200,8 @@ final class MutationInputMerger
 	 * flat keys. Expand them so relation file merging can use the same indexed
 	 * payload shape as PHP's native uploaded file normalization.
 	 *
-	 * @param array<string, mixed> $files
-	 * @return array<string, mixed>
+	 * @param array<int|string, mixed> $files
+	 * @return array<int|string, mixed>
 	 */
 	private function expandBracketedFileKeys(array $files): array
 	{
@@ -218,7 +218,7 @@ final class MutationInputMerger
 			}
 
 			preg_match_all('/[^\[\]]+/', $name, $matches);
-			$keys = $matches[0] ?? [];
+			$keys = $matches[0];
 			if ($keys === []) {
 				continue;
 			}
@@ -230,7 +230,7 @@ final class MutationInputMerger
 	}
 
 	/**
-	 * @param array<string, mixed> $target
+	 * @param array<int|string, mixed> $target
 	 * @param list<string> $keys
 	 */
 	private function setNestedFileValue(array &$target, array $keys, mixed $value): void
@@ -253,7 +253,7 @@ final class MutationInputMerger
 
 	/**
 	 * @param array<string, mixed> $input
-	 * @param array<string, mixed> $files
+	 * @param array<int|string, mixed> $files
 	 * @return array<string, mixed>
 	 */
 	private function mergeCollectionFiles(CollectionInterface $collection, array $input, array $files): array

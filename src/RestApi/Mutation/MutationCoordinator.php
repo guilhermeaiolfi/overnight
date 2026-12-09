@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\RestApi\Mutation;
 
 use Closure;
+use InvalidArgumentException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -174,27 +175,31 @@ final class MutationCoordinator
 		$requests = [];
 		foreach ($identities as $identity) {
 			$key = PrimaryKey::of($collection)->getValue($identity);
-			$event = $dispatchEvents ? $this->authorizeRoot('delete', $collection, [], $key) : null;
-			if ($event?->isDefaultPrevented()) {
-				if ($event->getPreventResult() === null) {
-					throw RestApiError::mutationPrevented();
-				}
+			$event = null;
+			$state = null;
+			if ($dispatchEvents) {
+				[$event, $state] = $this->authorizeRoot('delete', $collection, [], $key);
+				if ($event->isDefaultPrevented()) {
+					if ($event->getPreventResult() === null) {
+						throw RestApiError::mutationPrevented();
+					}
 
-				return true;
+					return true;
+				}
 			}
 
-			$requests[] = [$key, $event];
+			$requests[] = [$key, $state];
 		}
 
 		$session = $this->sessions->create();
 		$this->binder->resetLookupCache();
 		$roots = [];
-		foreach ($requests as [$key, $event]) {
+		foreach ($requests as [$key, $state]) {
 			if ($checkPrecondition !== null) {
 				$checkPrecondition($key);
 			}
 
-			$roots[] = $this->binder->bindDelete($session, $collection, $key, $event?->getState());
+			$roots[] = $this->binder->bindDelete($session, $collection, $key, $state);
 		}
 
 		$this->flush($session, $roots, $collection, $dispatchEvents);
@@ -240,32 +245,34 @@ final class MutationCoordinator
 				throw RestApiError::validationFailed(['_root' => [$exception->getMessage()]]);
 			}
 
-			$event = $dispatchEvents ? $this->authorizeRoot($operation, $collection, $typedScalars, $identity) : null;
-			if ($event?->isDefaultPrevented()) {
-				$result = $event->getPreventResult();
-				if (count($items) === 1 && $result !== null) {
-					return [$result];
+			$event = null;
+			$state = null;
+			if ($dispatchEvents) {
+				[$event, $state] = $this->authorizeRoot($operation, $collection, $typedScalars, $identity);
+				if ($event->isDefaultPrevented()) {
+					$result = $event->getPreventResult();
+					if (count($items) === 1 && $result !== null) {
+						return [$result];
+					}
+
+					throw RestApiError::mutationPrevented();
 				}
 
-				throw RestApiError::mutationPrevented();
-			}
-
-			if ($event !== null) {
-				foreach ($event->getState()->getData() as $field => $value) {
+				foreach ($state->getData() as $field => $value) {
 					if ($collection->hasField((string) $field)) {
 						$typedScalars[$field] = $value;
 					}
 				}
 			}
 
-			$requests[] = [$identity, $typedScalars + $relations, $input, $event];
+			$requests[] = [$identity, $typedScalars + $relations, $input, $event, $state];
 		}
 
 		$session = $this->sessions->create();
 		$this->binder->resetLookupCache();
 		$roots = [];
 		$deferredValidation = [];
-		foreach ($requests as [$identity, $input, $validationInput, $event]) {
+		foreach ($requests as [$identity, $input, $validationInput, $event, $state]) {
 			$mutation = $this->parser->parse($collection, $input);
 			$this->assertVisibleRelations($mutation->relations);
 			if ($prepare !== null) {
@@ -273,8 +280,8 @@ final class MutationCoordinator
 			}
 
 			$bound = $operation === 'create'
-				? $this->binder->bindCreate($session, $collection, $mutation, $event?->getState(), valuesArePhp: true)
-				: $this->binder->bindUpdate($session, $collection, $mutation, $identity, $event?->getState(), valuesArePhp: true);
+				? $this->binder->bindCreate($session, $collection, $mutation, $state, valuesArePhp: true)
+				: $this->binder->bindUpdate($session, $collection, $mutation, $identity, $state, valuesArePhp: true);
 			$roots[] = $bound;
 
 			$nodes = MutationEventPlan::fromBound($bound)->before;
@@ -301,12 +308,15 @@ final class MutationCoordinator
 		return $this->flush($session, $roots, $collection, $dispatchEvents, $output, $deferredValidation);
 	}
 
+	/**
+	 * @return array{ItemCreating|ItemDeleting, BoundItemState}
+	 */
 	private function authorizeRoot(
 		string $operation,
 		CollectionInterface $collection,
 		array $values,
 		?Key $identity,
-	): ItemCreating|ItemDeleting {
+	): array {
 		$creating = $operation === 'create';
 		$state = new BoundItemState(
 			$collection,
@@ -323,10 +333,11 @@ final class MutationCoordinator
 			'create' => new ItemCreating($collection, $state),
 			'update' => new ItemUpdating($collection, $state, $identity),
 			'delete' => new ItemDeleting($collection, $state, $identity),
+			default => throw new InvalidArgumentException(sprintf("Unsupported mutation operation '%s'.", $operation)),
 		};
 		$this->hooks->dispatch($collection, $operation . '.before', $event);
 
-		return $event;
+		return [$event, $state];
 	}
 
 	private function assertVisibleRelations(array $relations): void
