@@ -165,8 +165,8 @@ class ItemRepository implements ItemRepositoryInterface
 
 		$columnNames = [];
 		foreach ($fieldNames as $fieldName) {
-			if ($collection->fields->has($fieldName)) {
-				$columnNames[] = $collection->fields->get($fieldName)->getColumn();
+			if ($collection->getFields()->has($fieldName)) {
+				$columnNames[] = $collection->getFields()->get($fieldName)->getColumn();
 			}
 		}
 
@@ -190,11 +190,11 @@ class ItemRepository implements ItemRepositoryInterface
 		$mapped = [];
 		foreach ($dehydrated as $fieldName => $value) {
 			$fieldName = (string) $fieldName;
-			if (! $collection->fields->has($fieldName)) {
+			if (! $collection->getFields()->has($fieldName)) {
 				throw RestApiError::invalidField($fieldName);
 			}
 
-			$mapped[$collection->fields->get($fieldName)->getColumn()] = $value;
+			$mapped[$collection->getFields()->get($fieldName)->getColumn()] = $value;
 		}
 
 		return $mapped;
@@ -203,7 +203,7 @@ class ItemRepository implements ItemRepositoryInterface
 	protected function applyCriteriaWhere(object $query, CollectionInterface $collection, array $criteria): void
 	{
 		foreach ($criteria as $fieldName => $value) {
-			$column = $collection->fields->get((string) $fieldName)->getColumn();
+			$column = $collection->getFields()->get((string) $fieldName)->getColumn();
 			if (is_array($value)) {
 				$query->where($column, 'in', $value);
 

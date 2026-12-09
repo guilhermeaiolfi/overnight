@@ -50,7 +50,7 @@ final class CollectionValidator
 		$messages = [];
 		$complete = true;
 
-		foreach ($collection->fields as $name => $field) {
+		foreach ($collection->getFields() as $name => $field) {
 			if ($skipPrimaryKey && $field->isPrimaryKey()) {
 				continue;
 			}

@@ -136,12 +136,11 @@ final class OnDataMetadataCompatibilityTest extends TestCase
 	{
 		$post = $this->registry->getCollection('post');
 		$tags = $post->getRelation('tags');
-		$this->assertNotNull($tags);
+		$this->assertInstanceOf(M2MRelation::class, $tags);
 		$this->assertTrue($tags->isJunction());
 		$this->assertSame('tag', $tags->getCollectionName());
 
-		$through = $tags->through;
-		$this->assertNotNull($through);
+		$through = $tags->getThrough();
 		$this->assertSame('post_tag', $through->getCollectionName());
 		$this->assertSame(['post_id'], $through->getInnerKeys());
 		$this->assertSame(['tag_id'], $through->getOuterKeys());

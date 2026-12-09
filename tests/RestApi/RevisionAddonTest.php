@@ -228,7 +228,7 @@ final class RevisionAddonTest extends TestCase
 
 		// Exclusive HasMany omission records delete revision under parent.
 		$audit->execute('DELETE FROM revisions');
-		$registry->getCollection('user')->relations->get('posts')->exclusive(true);
+		$registry->getCollection('user')->getRelations()->get('posts')->exclusive(true);
 		$operations->update('user', '1', ['posts' => [1]]);
 
 		$exclusiveRows = $this->fetchRevisions($audit);

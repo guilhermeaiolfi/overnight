@@ -31,7 +31,7 @@ final class FileUploadEventEmitter
 		$scalars = $this->processFields($collection, $scalars);
 
 		foreach ($relations as $relationName => $raw) {
-			$relation = $collection->relations->get((string) $relationName);
+			$relation = $collection->getRelations()->get((string) $relationName);
 			$target = $relation->getCollection();
 			$relations[$relationName] = $this->processRelationPayload($target, $raw);
 		}

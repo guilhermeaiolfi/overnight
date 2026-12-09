@@ -110,7 +110,7 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 		$firstSchema = $generator->generate();
 		$this->assertArrayHasKey('title', $firstSchema->getType('Post')->getFields());
 
-		$collection->fields->get('title')->hidden(true);
+		$collection->getFields()->get('title')->hidden(true);
 		$nextSchema = $generator->generate();
 
 		$this->assertNotSame($firstSchema, $nextSchema);
@@ -128,7 +128,7 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 		$this->assertSame(Type::int(), $first->getType('Post')->getField('rating')->getType());
 		$this->assertSame($first, $generator->generate());
 
-		$collection->fields->get('rating')->metadata('gql::type', static fn () => Type::float());
+		$collection->getFields()->get('rating')->metadata('gql::type', static fn () => Type::float());
 		$second = $generator->generate();
 		$this->assertNotSame($first, $second);
 		$this->assertSame(Type::float(), $second->getType('Post')->getField('rating')->getType());

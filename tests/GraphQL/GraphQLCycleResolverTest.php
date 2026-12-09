@@ -205,7 +205,7 @@ final class GraphQLCycleResolverTest extends TestCase
 			['title' => 'Existing'],
 			['tasks' => [['title' => 'First task']]],
 		);
-		$this->assertSame('First task', $this->resolver->resolveRelation($project, $collection->relations->get('tasks'))[0]->title);
+		$this->assertSame('First task', $this->resolver->resolveRelation($project, $collection->getRelations()->get('tasks'))[0]->title);
 
 		try {
 			$this->resolver->resolveNestedCreate(
@@ -226,7 +226,7 @@ final class GraphQLCycleResolverTest extends TestCase
 	public function testNestedCreateRejectsBelongsToWithoutChangingEitherTable(): void
 	{
 		$collection = $this->registry->getCollection('task');
-		$this->registry->getCollection('project')->fields->get('id')->type('int');
+		$this->registry->getCollection('project')->getFields()->get('id')->type('int');
 		$collection->belongsTo('project', 'project')->innerKey('project_id')->outerKey('id')->end();
 
 		try {

@@ -125,7 +125,7 @@ class SchemaAddon implements RestApiAddonInterface, MiddlewareInterface
 	protected function serializeFields(CollectionInterface $collection): array
 	{
 		$fields = [];
-		foreach ($collection->fields as $name => $field) {
+		foreach ($collection->getFields() as $name => $field) {
 			if ($field->isHidden()) {
 				continue;
 			}
@@ -177,7 +177,7 @@ class SchemaAddon implements RestApiAddonInterface, MiddlewareInterface
 	protected function serializeRelations(CollectionInterface $collection): array
 	{
 		$relations = [];
-		foreach ($collection->relations as $name => $relation) {
+		foreach ($collection->getRelations() as $name => $relation) {
 			if ($relation->getCollection()->isHidden()) {
 				continue;
 			}

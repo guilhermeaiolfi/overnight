@@ -25,7 +25,7 @@ final class RelationDefinitionTest extends TestCase
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->end()
-			->relations->get('author');
+			->getRelations()->get('author');
 
 		$this->assertSame(['user_id'], $relation->getInnerKeys());
 		$this->assertSame(['id'], $relation->getOuterKeys());
@@ -49,7 +49,7 @@ final class RelationDefinitionTest extends TestCase
 				->innerKey(['tenant_id', 'page_slug'])
 				->outerKey(['tenant_id', 'slug'])
 			->end()
-			->relations->get('page');
+			->getRelations()->get('page');
 
 		$this->assertSame(['tenant_id', 'page_slug'], $relation->getInnerKeys());
 		$this->assertSame(['tenant_id', 'slug'], $relation->getOuterKeys());
@@ -111,7 +111,7 @@ final class RelationDefinitionTest extends TestCase
 
 		$this->assertSame(['tenant_id', 'slug'], $relation->getInnerKeys());
 		$this->assertSame(['tenant_id', 'slug'], $relation->getOuterKeys());
-		$this->assertSame(['article_tenant_id', 'article_slug'], $relation->through->getInnerKeys());
-		$this->assertSame(['tag_tenant_id', 'tag_slug'], $relation->through->getOuterKeys());
+		$this->assertSame(['article_tenant_id', 'article_slug'], $relation->getThrough()->getInnerKeys());
+		$this->assertSame(['tag_tenant_id', 'tag_slug'], $relation->getThrough()->getOuterKeys());
 	}
 }

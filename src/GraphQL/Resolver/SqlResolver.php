@@ -391,11 +391,11 @@ class SqlResolver implements GraphQLResolverInterface
 		$columnData = [];
 
 		foreach ($input as $fieldName => $value) {
-			if (! is_string($fieldName) || ! $collection->fields->has($fieldName)) {
+			if (! is_string($fieldName) || ! $collection->getFields()->has($fieldName)) {
 				continue;
 			}
 
-			$field = $collection->fields->get($fieldName);
+			$field = $collection->getFields()->get($fieldName);
 			if ($field->isPrimaryKey() || $field->isHidden()) {
 				continue;
 			}
@@ -416,13 +416,13 @@ class SqlResolver implements GraphQLResolverInterface
 	{
 		$columns = [];
 
-		foreach ($collection->fields as $field) {
+		foreach ($collection->getFields() as $field) {
 			if (! $field->isHidden()) {
 				$columns[$field->getColumn()] = true;
 			}
 		}
 
-		foreach ($collection->relations as $relation) {
+		foreach ($collection->getRelations() as $relation) {
 			$target = $this->ormRegistry->getCollection($relation->getCollectionName());
 			if ($target !== null && $target->isHidden()) {
 				continue;
@@ -439,8 +439,8 @@ class SqlResolver implements GraphQLResolverInterface
 			}
 
 			foreach ($innerKeys as $innerKeyName) {
-				if ($collection->fields->has($innerKeyName)) {
-					$columns[$collection->fields->get($innerKeyName)->getColumn()] = true;
+				if ($collection->getFields()->has($innerKeyName)) {
+					$columns[$collection->getFields()->get($innerKeyName)->getColumn()] = true;
 				}
 			}
 		}
@@ -506,7 +506,7 @@ class SqlResolver implements GraphQLResolverInterface
 	protected function getFilterableFields(Collection $collection): array
 	{
 		$fields = [];
-		foreach ($collection->fields as $name => $field) {
+		foreach ($collection->getFields() as $name => $field) {
 			if (! $field->isPrimaryKey() && ! $field->isHidden() && $field->isFilterable()) {
 				$fields[$name] = $field;
 			}
@@ -545,7 +545,7 @@ class SqlResolver implements GraphQLResolverInterface
 		}
 
 		$validFields = [];
-		foreach ($collection->fields as $name => $field) {
+		foreach ($collection->getFields() as $name => $field) {
 			if ($field->isHidden()) {
 				continue;
 			}

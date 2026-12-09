@@ -108,14 +108,14 @@ class GraphQLRegistryGenerator
 	{
 		$fields = [];
 
-		foreach ($collection->fields as $fieldName => $field) {
+		foreach ($collection->getFields() as $fieldName => $field) {
 			if ($field->isHidden()) {
 				continue;
 			}
 			$fields[$fieldName] = $this->convertField($field);
 		}
 
-		foreach ($collection->relations as $relationName => $relation) {
+		foreach ($collection->getRelations() as $relationName => $relation) {
 			$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
 			if ($targetCollection !== null && $targetCollection->isHidden()) {
 				continue;
@@ -272,12 +272,12 @@ class GraphQLRegistryGenerator
 				$reserved[$type . $suffix] = true;
 			}
 
-			foreach ($collection->relations as $relation) {
+			foreach ($collection->getRelations() as $relation) {
 				$reserved[$this->getTypeName($relation->getCollectionName())] = true;
 			}
 
-			foreach ($collection->fields as $field) {
-				if ($field->isHidden() || ! is_array($field->metadata('enum'))) {
+			foreach ($collection->getFields() as $field) {
+				if ($field->isHidden() || ! method_exists($field, 'metadata') || ! is_array($field->metadata('enum'))) {
 					continue;
 				}
 
@@ -427,7 +427,7 @@ class GraphQLRegistryGenerator
 		}
 
 		$fields = [];
-		foreach ($collection->fields as $fieldName => $field) {
+		foreach ($collection->getFields() as $fieldName => $field) {
 			if ($field->isPrimaryKey()) {
 				continue;
 			}
@@ -446,7 +446,7 @@ class GraphQLRegistryGenerator
 		// Add nested relation fields for create input types (not update)
 		if (! $forUpdate) {
 			$usesBuiltInNestedCreate = $this->usesBuiltInNestedCreate($collection);
-			foreach ($collection->relations as $relationName => $relation) {
+			foreach ($collection->getRelations() as $relationName => $relation) {
 				if ($usesBuiltInNestedCreate && ! NestedCreateRelations::supports($relation)) {
 					continue;
 				}
@@ -657,7 +657,7 @@ class GraphQLRegistryGenerator
 	protected function getFilterableFields(Collection $collection): array
 	{
 		$fields = [];
-		foreach ($collection->fields as $name => $field) {
+		foreach ($collection->getFields() as $name => $field) {
 			if (! $field->isPrimaryKey() && $field->isFilterable()) {
 				$fields[$name] = $field;
 			}
@@ -675,7 +675,7 @@ class GraphQLRegistryGenerator
 		}
 
 		$fields = [];
-		foreach ($collection->fields as $fieldName => $field) {
+		foreach ($collection->getFields() as $fieldName => $field) {
 			if ($field->isPrimaryKey()) {
 				continue;
 			}
@@ -710,7 +710,7 @@ class GraphQLRegistryGenerator
 		$nestedInput = [];
 
 		$relationNames = [];
-		foreach ($collection->relations as $name => $relation) {
+		foreach ($collection->getRelations() as $name => $relation) {
 			$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
 			if ($targetCollection !== null && $targetCollection->isHidden()) {
 				continue;
@@ -754,11 +754,11 @@ class GraphQLRegistryGenerator
 		$allErrors = [];
 
 		foreach ($nestedInput as $relationName => $relationData) {
-			if (! $collection->relations->has($relationName)) {
+			if (! $collection->getRelations()->has($relationName)) {
 				continue;
 			}
 
-			$relation = $collection->relations->get($relationName);
+			$relation = $collection->getRelations()->get($relationName);
 			$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
 
 			if (! $targetCollection instanceof Collection || $targetCollection->isHidden()) {

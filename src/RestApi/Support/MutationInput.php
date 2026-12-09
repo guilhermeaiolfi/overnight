@@ -17,7 +17,7 @@ final class MutationInput
 		$relations = [];
 
 		foreach ($input as $key => $value) {
-			if ($collection->relations->has((string) $key)) {
+			if ($collection->getRelations()->has((string) $key)) {
 				$relations[(string) $key] = $value;
 
 				continue;

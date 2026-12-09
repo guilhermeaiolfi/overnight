@@ -635,7 +635,7 @@ final class DirectusQueryParser implements QueryParserInterface
 		$stringTypes = ['string', 'text', 'varchar', 'char', 'longtext', 'mediumtext', 'tinytext'];
 		$fields = [];
 
-		foreach ($collection->fields as $name => $field) {
+		foreach ($collection->getFields() as $name => $field) {
 			if ($field->isHidden() || $field->isPrimaryKey() || ! $field->isFilterable()) {
 				continue;
 			}
