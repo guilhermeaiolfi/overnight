@@ -766,7 +766,7 @@ trait RestApiTestFixtures
 						$this->config,
 						$fileUploads,
 					),
-					DeleteAction::class => new DeleteAction($this->registry, $this->mutations(), $this->items, $this->config),
+					DeleteAction::class => new DeleteAction($this->registry, $this->mutations(), $this->items),
 					BatchDeleteAction::class => new BatchDeleteAction(
 						$this->registry,
 						$this->mutations(),

@@ -37,28 +37,10 @@ parameters:
 			path: src/RestApi/Action/Directus/DeleteAction.php
 
 		-
-			message: '#^Property ON\\RestApi\\Action\\Directus\\DeleteAction\:\:\$config is never read, only written\.$#'
-			identifier: property.onlyWritten
-			count: 1
-			path: src/RestApi/Action/Directus/DeleteAction.php
-
-		-
 			message: '#^Parameter \#1 \.\.\.\$arguments of method ON\\Data\\Mapper\\MapBuilder\:\:args\(\) expects list\<mixed\>, ON\\Data\\Definition\\Collection\\CollectionInterface given\.$#'
 			identifier: argument.type
 			count: 1
 			path: src/RestApi/Action/Directus/GetAction.php
-
-		-
-			message: '#^Offset ''data'' on array\{data\: list\<array\<string, mixed\>\>, meta\: array\<string, int\>\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 2
-			path: src/RestApi/Action/Directus/ListAction.php
-
-		-
-			message: '#^Offset ''meta'' on array\{data\: mixed, meta\: array\<string, int\>\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: src/RestApi/Action/Directus/ListAction.php
 
 		-
 			message: '#^Parameter \#1 \.\.\.\$arguments of method ON\\Data\\Mapper\\MapBuilder\:\:args\(\) expects list\<mixed\>, ON\\Data\\Definition\\Collection\\CollectionInterface given\.$#'
@@ -73,51 +55,15 @@ parameters:
 			path: src/RestApi/Action/Directus/UpdateAction.php
 
 		-
-			message: '#^WeakMap\<ON\\Data\\Definition\\Collection\\CollectionInterface, array\<string, array\{source\: array\<int\|string, mixed\>, sorted\: list\<array\{handler\: mixed, priority\: int\}\>\}\>\> does not accept array\<string, array\<string, mixed\>\>\.$#'
-			identifier: offsetAssign.valueType
-			count: 1
-			path: src/RestApi/Hook/RestHookDispatcher.php
-
-		-
-			message: '#^Call to function is_object\(\) with object will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: src/RestApi/Hook/RestHookTransaction.php
-
-		-
 			message: '#^Parameter \#1 \.\.\.\$arguments of method ON\\Data\\Mapper\\MapBuilder\:\:args\(\) expects list\<mixed\>, ON\\Data\\Definition\\Collection\\CollectionInterface given\.$#'
 			identifier: argument.type
 			count: 1
 			path: src/RestApi/Mutation/DirectusMutationBinder.php
 
 		-
-			message: '#^Match expression does not handle remaining value\: string$#'
-			identifier: match.unhandled
-			count: 1
-			path: src/RestApi/Mutation/MutationCoordinator.php
-
-		-
 			message: '#^Parameter \#1 \.\.\.\$arguments of method ON\\Data\\Mapper\\MapBuilder\:\:args\(\) expects list\<mixed\>, ON\\Data\\Definition\\Collection\\CollectionInterface given\.$#'
 			identifier: argument.type
 			count: 2
-			path: src/RestApi/Mutation/MutationCoordinator.php
-
-		-
-			message: '#^Parameter \#4 \$state of method ON\\RestApi\\Mutation\\DirectusMutationBinder\:\:bindCreate\(\) expects ON\\RestApi\\Mutation\\BoundItemState\|null, ON\\RestApi\\Mutation\\MutationStateInterface\|null given\.$#'
-			identifier: argument.type
-			count: 1
-			path: src/RestApi/Mutation/MutationCoordinator.php
-
-		-
-			message: '#^Parameter \#4 \$state of method ON\\RestApi\\Mutation\\DirectusMutationBinder\:\:bindDelete\(\) expects ON\\RestApi\\Mutation\\BoundItemState\|null, ON\\RestApi\\Mutation\\MutationStateInterface\|null given\.$#'
-			identifier: argument.type
-			count: 1
-			path: src/RestApi/Mutation/MutationCoordinator.php
-
-		-
-			message: '#^Parameter \#5 \$state of method ON\\RestApi\\Mutation\\DirectusMutationBinder\:\:bindUpdate\(\) expects ON\\RestApi\\Mutation\\BoundItemState\|null, ON\\RestApi\\Mutation\\MutationStateInterface\|null given\.$#'
-			identifier: argument.type
-			count: 1
 			path: src/RestApi/Mutation/MutationCoordinator.php
 
 		-
@@ -125,36 +71,6 @@ parameters:
 			identifier: argument.type
 			count: 2
 			path: src/RestApi/Mutation/MutationSchemaFactory.php
-
-		-
-			message: '#^Call to function is_array\(\) with null will always evaluate to false\.$#'
-			identifier: function.impossibleType
-			count: 2
-			path: src/RestApi/Payload/MutationInputMerger.php
-
-		-
-			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: src/RestApi/Payload/MutationInputMerger.php
-
-		-
-			message: '#^Offset 0 on array\{list\<string\>\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: src/RestApi/Payload/MutationInputMerger.php
-
-		-
-			message: '#^Offset int on array\<string, mixed\> on left side of \?\? does not exist\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: src/RestApi/Payload/MutationInputMerger.php
-
-		-
-			message: '#^Offset int\<0, max\> on array\<string, mixed\> on left side of \?\? does not exist\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: src/RestApi/Payload/MutationInputMerger.php
 
 		-
 			message: '#^Call to an undefined method ON\\Data\\Query\\Expression\\ValueExpressionInterface\:\:as\(\)\.$#'
@@ -173,30 +89,6 @@ parameters:
 			identifier: method.notFound
 			count: 1
 			path: src/RestApi/Query/Parser/DirectusQueryParser.php
-
-		-
-			message: '#^Strict comparison using \=\=\= between non\-empty\-list\<ON\\Data\\Query\\Sort\\Sort\> and array\{\} will always evaluate to false\.$#'
-			identifier: identical.alwaysFalse
-			count: 1
-			path: src/RestApi/Query/Parser/DirectusQueryParser.php
-
-		-
-			message: '#^Parameter \#1 \$array \(list\<array\{function\: string, field\: string, alias\: string\}\>\) of array_values is already a list, call has no effect\.$#'
-			identifier: arrayValues.list
-			count: 1
-			path: src/RestApi/Query/QueryContext.php
-
-		-
-			message: '#^Parameter \#1 \$array \(list\<array\{responseName\: string, alias\: string\}\>\) of array_values is already a list, call has no effect\.$#'
-			identifier: arrayValues.list
-			count: 1
-			path: src/RestApi/Query/QueryContext.php
-
-		-
-			message: '#^Parameter \#1 \$array \(list\<string\>\) of array_values is already a list, call has no effect\.$#'
-			identifier: arrayValues.list
-			count: 1
-			path: src/RestApi/Query/QueryContext.php
 
 		-
 			message: '#^Parameter \#1 \.\.\.\$arguments of method ON\\Data\\Mapper\\MapBuilder\:\:args\(\) expects list\<mixed\>, ON\\Data\\Definition\\Collection\\CollectionInterface given\.$#'

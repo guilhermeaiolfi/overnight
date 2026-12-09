@@ -101,11 +101,11 @@ final class ListAction implements RestActionInterface
 
 		$result = $this->list($query, $context);
 		if (isset($event)) {
-			$event->setResult($result['data'] ?? [], $result['meta']['filter_count'] ?? null);
+			$event->setResult($result['data'], $result['meta']['filter_count'] ?? null);
 		}
 
 		$output = ($responseOptions ?? $options)['output'];
-		$rows = $result['data'] ?? [];
+		$rows = $result['data'];
 		if ($context->hasNativeRelationAliases() && $output !== PhpRepresentation::class) {
 			$schema = $query->getFetchSchema();
 			$rows = array_map(static fn (array $row): array => RelationAliases::mapNative($row, $schema, $output), $rows);
@@ -121,7 +121,7 @@ final class ListAction implements RestActionInterface
 			$result['data'] = array_map(static fn (array $row): array => RelationAliases::apply($row, $aliases), $result['data']);
 		}
 
-		if (($result['meta'] ?? []) === []) {
+		if ($result['meta'] === []) {
 			unset($result['meta']);
 		}
 
