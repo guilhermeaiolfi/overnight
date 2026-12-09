@@ -218,7 +218,11 @@ class PipelineExtension extends AbstractExtension
 			? path($path, $this->prepareMiddleware($middleware))
 			: $this->prepareMiddleware($middleware);
 
-		$this->pipeline->pipe($middleware, $priority);
+		if ($this->pipeline instanceof MiddlewarePriorityPipe) {
+			$this->pipeline->pipe($middleware, (int) $priority);
+		} else {
+			$this->pipeline->pipe($middleware);
+		}
 	}
 
 	public function handle(ServerRequestInterface $request): ResponseInterface

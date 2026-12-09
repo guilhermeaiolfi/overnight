@@ -58,7 +58,7 @@ class NativeSession implements SessionInterface
 		if (is_string($savePath) && $savePath !== '' && $saveHandler === 'files') {
 			$parts = explode(';', $savePath);
 			$directory = end($parts);
-			if ($directory === false || $directory === '' || ! is_dir($directory)) {
+			if ($directory === '' || ! is_dir($directory)) {
 				throw new RuntimeException(
 					sprintf('Session save path "%s" does not exist.', $savePath)
 				);
@@ -77,22 +77,19 @@ class NativeSession implements SessionInterface
 		}
 
 		$name = session_name();
-		if ($name === false || $name === '') {
+		if ($name === false) {
 			return;
 		}
 
 		$params = session_get_cookie_params();
 		$cookieOptions = [
 			'expires' => time() - 42000,
-			'path' => $params['path'] ?? '/',
-			'domain' => $params['domain'] ?? '',
-			'secure' => (bool) ($params['secure'] ?? false),
-			'httponly' => (bool) ($params['httponly'] ?? false),
+			'path' => $params['path'],
+			'domain' => $params['domain'],
+			'secure' => $params['secure'],
+			'httponly' => $params['httponly'],
+			'samesite' => $params['samesite'],
 		];
-
-		if (isset($params['samesite']) && $params['samesite'] !== '') {
-			$cookieOptions['samesite'] = $params['samesite'];
-		}
 
 		setcookie($name, '', $cookieOptions);
 	}

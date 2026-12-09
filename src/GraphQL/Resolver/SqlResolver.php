@@ -5,8 +5,7 @@ declare(strict_types=1);
 namespace ON\GraphQL\Resolver;
 
 use LogicException;
-use ON\Data\Definition\Collection\Collection;
-use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\DB\DatabaseInterface;
@@ -29,7 +28,7 @@ class SqlResolver implements GraphQLResolverInterface
 		$this->dataLoader = new GenericDataLoader($ormRegistry);
 	}
 
-	public function resolveCollection(Collection $collection, array $args = []): array
+	public function resolveCollection(CollectionInterface $collection, array $args = []): array
 	{
 		$table = $collection->getTable();
 		$where = $this->buildWhereClause($collection, $args);
@@ -58,7 +57,7 @@ class SqlResolver implements GraphQLResolverInterface
 		];
 	}
 
-	public function resolveById(Collection $collection, string $id): ?object
+	public function resolveById(CollectionInterface $collection, string $id): ?object
 	{
 		$table = $collection->getTable();
 		$pkColumn = $this->getPrimaryKeyColumn($collection);
@@ -74,7 +73,7 @@ class SqlResolver implements GraphQLResolverInterface
 		return $stmt->fetch(PDO::FETCH_OBJ) ?: null;
 	}
 
-	public function resolveCreate(Collection $collection, array $input): ?object
+	public function resolveCreate(CollectionInterface $collection, array $input): ?object
 	{
 		$object = $this->insertRecord($collection, $input);
 		$this->dataLoader->clearResults();
@@ -82,7 +81,7 @@ class SqlResolver implements GraphQLResolverInterface
 		return $object;
 	}
 
-	public function resolveUpdate(Collection $collection, string $id, array $input): ?object
+	public function resolveUpdate(CollectionInterface $collection, string $id, array $input): ?object
 	{
 		$columnData = $this->filterWritableInput($collection, $input);
 
@@ -123,7 +122,7 @@ class SqlResolver implements GraphQLResolverInterface
 		}
 	}
 
-	public function resolveDelete(Collection $collection, string $id): ?object
+	public function resolveDelete(CollectionInterface $collection, string $id): ?object
 	{
 		try {
 			// Fetch the object before deleting
@@ -155,13 +154,13 @@ class SqlResolver implements GraphQLResolverInterface
 		}
 	}
 
-	public function resolveNestedCreate(Collection $collection, array $input, array $nestedInput): ?object
+	public function resolveNestedCreate(CollectionInterface $collection, array $input, array $nestedInput): ?object
 	{
 		return $this->createNestedRecords($collection, $input, $nestedInput, null);
 	}
 
 	public function resolveNestedCreateWithChildPreparation(
-		Collection $collection,
+		CollectionInterface $collection,
 		array $input,
 		array $nestedInput,
 		callable $prepareChild,
@@ -170,11 +169,11 @@ class SqlResolver implements GraphQLResolverInterface
 	}
 
 	private function createNestedRecords(
-		Collection $collection,
+		CollectionInterface $collection,
 		array $input,
 		array $nestedInput,
 		?callable $prepareChild,
-	): ?object {
+	): object {
 		$relations = NestedCreateRelations::resolve($collection, $nestedInput);
 		$connection = $this->database->getConnection();
 		$savepoint = null;
@@ -333,7 +332,7 @@ class SqlResolver implements GraphQLResolverInterface
 	/**
 	 * @param array<string, mixed> $forcedColumns Column name => value enforced internally (e.g. parent FK on nested create)
 	 */
-	protected function insertRecord(Collection $collection, array $input, array $forcedColumns = []): ?object
+	protected function insertRecord(CollectionInterface $collection, array $input, array $forcedColumns = []): ?object
 	{
 		$id = $this->insertRecordId($collection, $input, $forcedColumns);
 
@@ -344,7 +343,7 @@ class SqlResolver implements GraphQLResolverInterface
 		}
 	}
 
-	private function insertRecordId(Collection $collection, array $input, array $forcedColumns = []): string
+	private function insertRecordId(CollectionInterface $collection, array $input, array $forcedColumns = []): string
 	{
 		$columnData = $this->filterWritableInput($collection, $input);
 
@@ -386,7 +385,7 @@ class SqlResolver implements GraphQLResolverInterface
 	 *
 	 * @return array<string, mixed>
 	 */
-	protected function filterWritableInput(Collection $collection, array $input): array
+	protected function filterWritableInput(CollectionInterface $collection, array $input): array
 	{
 		$columnData = [];
 
@@ -412,7 +411,7 @@ class SqlResolver implements GraphQLResolverInterface
 	 *
 	 * @param list<string> $extraColumns
 	 */
-	protected function buildSelectColumns(Collection $collection, array $extraColumns = []): string
+	protected function buildSelectColumns(CollectionInterface $collection, array $extraColumns = []): string
 	{
 		$columns = [];
 
@@ -503,7 +502,7 @@ class SqlResolver implements GraphQLResolverInterface
 		return "`{$sanitized}`";
 	}
 
-	protected function getFilterableFields(Collection $collection): array
+	protected function getFilterableFields(CollectionInterface $collection): array
 	{
 		$fields = [];
 		foreach ($collection->getFields() as $name => $field) {
@@ -515,7 +514,7 @@ class SqlResolver implements GraphQLResolverInterface
 		return $fields;
 	}
 
-	protected function buildWhereClause(Collection $collection, array $args): string
+	protected function buildWhereClause(CollectionInterface $collection, array $args): string
 	{
 		if (empty($args)) {
 			return '';
@@ -535,7 +534,7 @@ class SqlResolver implements GraphQLResolverInterface
 		return empty($conditions) ? '' : 'WHERE ' . implode(' AND ', $conditions);
 	}
 
-	protected function buildOrderBy(Collection $collection, array $args): string
+	protected function buildOrderBy(CollectionInterface $collection, array $args): string
 	{
 		$sort = $args['sort'] ?? null;
 		$order = $args['order'] ?? 'ASC';
@@ -562,7 +561,7 @@ class SqlResolver implements GraphQLResolverInterface
 		return 'ORDER BY ' . $this->quoteIdentifier($column) . " {$order}";
 	}
 
-	protected function extractFilterValues(Collection $collection, array $args): array
+	protected function extractFilterValues(CollectionInterface $collection, array $args): array
 	{
 		$filterableFields = $this->getFilterableFields($collection);
 		$values = [];
@@ -575,22 +574,12 @@ class SqlResolver implements GraphQLResolverInterface
 		return $values;
 	}
 
-	protected function getPrimaryKeyColumn(Collection $collection): string
+	protected function getPrimaryKeyColumn(CollectionInterface $collection): string
 	{
-		$pk = $collection->getPrimaryKeyFields();
-
-		if ($pk instanceof FieldInterface) {
-			return $pk->getColumn();
-		}
-
-		if (is_array($pk) && ! empty($pk)) {
-			return $pk[0]->getColumn();
-		}
-
-		return 'id';
+		return $collection->getPrimaryKeyFields()[0]->getColumn();
 	}
 
-	protected function convertDatabaseError(PDOException $e, Collection $collection): GraphQLUserError
+	protected function convertDatabaseError(PDOException $e, CollectionInterface $collection): GraphQLUserError
 	{
 		$message = $e->getMessage();
 

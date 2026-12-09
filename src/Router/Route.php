@@ -9,7 +9,6 @@ use function array_reduce;
 use function implode;
 use function in_array;
 use function is_array;
-use function is_string;
 use function preg_match;
 use Psr\Http\Server\MiddlewareInterface;
 use function strtoupper;
@@ -186,10 +185,6 @@ class Route
 		if (
 			false === array_reduce($methods, function ($valid, $method) {
 				if (false === $valid) {
-					return false;
-				}
-
-				if (! is_string($method)) {
 					return false;
 				}
 

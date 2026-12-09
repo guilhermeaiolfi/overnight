@@ -16,7 +16,7 @@ use WeakMap;
 
 final class RestHookDispatcher
 {
-	/** @var WeakMap<CollectionInterface, array<string, array{source: array<int|string, mixed>, sorted: list<array{handler: mixed, priority: int}>}>> */
+	/** @var WeakMap<CollectionInterface, array<string, array{source: mixed, sorted: mixed}>> */
 	private WeakMap $sortedCache;
 
 	public function __construct(

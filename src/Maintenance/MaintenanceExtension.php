@@ -84,7 +84,5 @@ class MaintenanceExtension extends AbstractExtension implements MaintenanceModeI
 
 			throw $e;
 		}
-
-		return "";
 	}
 }
