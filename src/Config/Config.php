@@ -9,8 +9,6 @@ declare(strict_types=1);
 
 namespace ON\Config;
 
-use ArrayAccess;
-use IteratorAggregate;
 use Laminas\Stdlib\ArrayUtils;
 
 /**
@@ -21,8 +19,7 @@ use Laminas\Stdlib\ArrayUtils;
  * @template TKey of array-key
  * @template TValue mixed
  *
- * @implements ArrayAccess<TKey, TValue>
- * @implements IteratorAggregate<TKey, TValue>
+ * @extends Dot<TKey, TValue>
  */
 class Config extends Dot
 {

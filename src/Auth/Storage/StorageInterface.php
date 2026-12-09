@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Auth\Storage;
 
+use ON\Auth\Exception\ExceptionInterface;
+
 interface StorageInterface
 {
 	/**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\DB\Container;
 
+use DI\Container;
 use Exception;
 use ON\DB\DatabaseConfig;
 use ON\DB\DatabaseManager;
@@ -23,6 +24,9 @@ class DatabaseManagerFactory
 		$store = $container->has(DatabaseStoreInterface::class)
 			? $container->get(DatabaseStoreInterface::class)
 			: new DatabaseStore();
+		if (! $container instanceof Container) {
+			throw new Exception('DatabaseManager requires ' . Container::class . '.');
+		}
 		$manager = new DatabaseManager($config, $container, $store);
 
 		$manager->setEventDispatcher($container->get(EventDispatcherInterface::class));

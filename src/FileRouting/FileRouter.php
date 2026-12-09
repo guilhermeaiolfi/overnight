@@ -36,7 +36,7 @@ class FileRouter
 		}
 
 		$decoded = rawurldecode($segment);
-		if ($decoded === '' || $decoded === '.' || $decoded === '..') {
+		if ($decoded === '.' || $decoded === '..') {
 			return false;
 		}
 

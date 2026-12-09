@@ -43,7 +43,7 @@ class AuthenticationService implements AuthenticationServiceInterface
 	 * Sets the authentication adapter
 	 *
 	 */
-	public function setAuthenticator(authenticatorInterface $authenticator): self
+	public function setAuthenticator(AuthenticatorInterface $authenticator): self
 	{
 		$this->authenticator = $authenticator;
 

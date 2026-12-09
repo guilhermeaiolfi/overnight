@@ -11,3 +11,5 @@ parameters:
 			# These optional integrations need dependencies absent from the default install.
 			- src/Image
 			- src/Swoole
+			# Public trait with no internal consumers yet.
+			- src/Common/AttributesTrait.php

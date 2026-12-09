@@ -192,6 +192,8 @@ class ClassCollector extends NodeVisitorAbstract
 	{
 		$this->resolver->initialize();
 		$this->collected = [];
+
+		return null;
 	}
 
 	public function enterNode(Node $node)
@@ -209,6 +211,8 @@ class ClassCollector extends NodeVisitorAbstract
 
 			return NodeVisitor::DONT_TRAVERSE_CHILDREN;
 		}
+
+		return null;
 	}
 
 	private function collect(TypeDefinition $definition): int

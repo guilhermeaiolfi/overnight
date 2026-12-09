@@ -66,7 +66,7 @@ class NameResolver
 	/**
 	 * Adds aliases to the current name context.
 	 * @param Node\Stmt\UseUse[] $uses The uses from use or group use statement
-	 * @param int $type The type of the alias from the use node
+	 * @param Node\Stmt\Use_::TYPE_* $type The type of the alias from the use node
 	 * @param string $prefix The prefix for the group use statement
 	 */
 	private function addAliases(array $uses, int $type, string $prefix): void
@@ -75,7 +75,7 @@ class NameResolver
 			$this->context->addAlias(
 				$prefix ? Node\Name::concat($prefix, $use->name) : $use->name,
 				$use->getAlias()->toString(),
-				$use->type | $type,
+				$use->type !== Node\Stmt\Use_::TYPE_UNKNOWN ? $use->type : $type,
 				$use->getAttributes()
 			);
 		}

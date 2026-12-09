@@ -7,6 +7,7 @@ namespace ON\Config\Scanner;
 use Attribute;
 use Exception;
 use ON\Config\Dot;
+use ReflectionAttribute;
 use ReflectionClass;
 use ReflectionClassConstant;
 use ReflectionMethod;
@@ -122,7 +123,7 @@ class AttributeReader
 			if ($instance instanceof ReflectionAnalyzableInterface) {
 				$instance->__analyzeReflection([$class, $attr]);
 			}
-			$this->cacheAttribute($className, $attr, $instance);
+			$this->cacheAttribute($className, $attr->getName(), $instance);
 		}
 		// Parse properties annotations
 		foreach ($class->getProperties() as $property) {
@@ -131,7 +132,7 @@ class AttributeReader
 				if ($instance instanceof ReflectionAnalyzableInterface) {
 					$instance->__analyzeReflection([$class, $property, $attr]);
 				}
-				$this->cachePropertyAttribute($className, $property->getName(), $attr, $instance);
+				$this->cachePropertyAttribute($className, $property->getName(), $attr->getName(), $instance);
 			}
 		}
 		// Parse methods annotations
@@ -141,7 +142,7 @@ class AttributeReader
 				if ($instance instanceof ReflectionAnalyzableInterface) {
 					$instance->__analyzeReflection([$class, $method, $attr]);
 				}
-				$this->cacheMethodAttribute($className, $method->getName(), $attr, $instance);
+				$this->cacheMethodAttribute($className, $method->getName(), $attr->getName(), $instance);
 			}
 		}
 		// Parse class constants annotations
@@ -151,7 +152,7 @@ class AttributeReader
 				if ($instance instanceof ReflectionAnalyzableInterface) {
 					$instance->__analyzeReflection([$class, $classConstant, $attr]);
 				}
-				$this->cacheClassConstantAttribute($className, $classConstant->getName(), $attr, $instance);
+				$this->cacheClassConstantAttribute($className, $classConstant->getName(), $attr->getName(), $instance);
 			}
 		}
 	}
@@ -175,8 +176,8 @@ class AttributeReader
 				continue;
 			}
 
-			if ($target == "c") {
-				foreach ($places[$target] as $attrClassName => $attrInstance) {
+			if ($targetIndex === "c") {
+				foreach ($places[$targetIndex] as $attrClassName => $attrInstance) {
 					if (empty($attrClassNames) || in_array($attrClassName, $attrClassNames)) {
 						$result[] = [ $className, $attrInstance ];
 					}
@@ -201,6 +202,10 @@ class AttributeReader
 		return $result;
 	}
 
+	/**
+	 * @param array<int, string> $filter
+	 * @return list<ReflectionAttribute<object>>
+	 */
 	public function getAttributesFrom(Reflector $reflection, $filter = []): array
 	{
 		$result = [];

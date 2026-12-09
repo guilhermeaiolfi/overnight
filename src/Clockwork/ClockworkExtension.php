@@ -46,7 +46,7 @@ class ClockworkExtension extends AbstractExtension implements EventSubscriberInt
 		}
 		$settings['api'] = rtrim(Router::detectBaseUrl(), '/') . '/__clockwork/';
 		$this->clockwork = Clockwork::init($settings);
-		$this->clockwork->event('Booting')->begin();
+		$this->clockwork->getClockwork()->event('Booting')->begin();
 		$this->app->extensionProfiler()->setEnabled(true);
 	}
 
@@ -89,15 +89,17 @@ class ClockworkExtension extends AbstractExtension implements EventSubscriberInt
 		}
 
 		$container = $this->container = $event->container;
-		$container->set(Clockwork::class, $this->clockwork);
+		if (method_exists($container, 'set')) {
+			$container->set(Clockwork::class, $this->clockwork);
+		}
 		if ($container->has(LoggerInterface::class)) {
 			$logger = $container->get(LoggerInterface::class);
 			if ($logger instanceof Logger) {
 				$loggerDataSource = new PsrLoggerDataSource($logger);
-				$this->clockwork->addDataSource($loggerDataSource);
+				$this->clockwork->getClockwork()->addDataSource($loggerDataSource);
 			}
 		}
-		$this->clockwork->addDataSource(new ExtensionProfilerDataSource($this->app->extensionProfiler()));
+		$this->clockwork->getClockwork()->addDataSource(new ExtensionProfilerDataSource($this->app->extensionProfiler()));
 	}
 
 	/*public function onInit($event)
@@ -112,8 +114,8 @@ class ClockworkExtension extends AbstractExtension implements EventSubscriberInt
 			return;
 		}
 
-		$this->clockwork->event('Booting')->end();
-		$this->clockwork->event('Run')->begin();
+		$this->clockwork->getClockwork()->event('Booting')->end();
+		$this->clockwork->getClockwork()->event('Run')->begin();
 		$this->showBenchmarkTable();
 	}
 
@@ -123,7 +125,7 @@ class ClockworkExtension extends AbstractExtension implements EventSubscriberInt
 			return;
 		}
 
-		$this->clockwork->event('Run')->end();
+		$this->clockwork->getClockwork()->event('Run')->end();
 	}
 
 	public static function getSubscribedEvents(): array
@@ -145,8 +147,8 @@ class ClockworkExtension extends AbstractExtension implements EventSubscriberInt
 			return;
 		}
 
-		$benchmark = $this->clockwork->userData('benchmark')
-		->title('Benchmark');
+		$benchmark = $this->clockwork->getClockwork()->request()->userData('benchmark')
+			->title('Benchmark');
 
 		$values = [];
 		$all = Benchmark::all();

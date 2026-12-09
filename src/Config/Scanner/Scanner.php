@@ -151,8 +151,6 @@ class Scanner
 	public function scanFinder(Finder $finder): self
 	{
 		return $this->scan($finder);
-
-		return $this;
 	}
 
 	/**

@@ -6,6 +6,7 @@ namespace ON\DB;
 
 use Exception;
 use ON\DB\DebugPDO\DebugPDO;
+use ON\DB\DebugPDO\LoggingPDOStatement;
 use PDO;
 use Throwable;
 
@@ -44,7 +45,7 @@ class PdoDatabase implements ClosableDatabaseInterface
 			if (! empty($parameters["debug"]) && ! $this->connection instanceof DebugPDO) {
 				$this->connection->setAttribute(
 					PDO::ATTR_STATEMENT_CLASS,
-					[DebugPDO\LoggingPDOStatement::class, []]
+					[LoggingPDOStatement::class, []]
 				);
 			}
 

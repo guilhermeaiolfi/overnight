@@ -51,6 +51,7 @@ class DebugPDOStatement extends PDOStatement
 		$trace->start();
 
 		$ex = null;
+		$result = false;
 
 		try {
 			$result = parent::execute($input_parameters);

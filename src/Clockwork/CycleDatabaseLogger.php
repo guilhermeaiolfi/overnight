@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Clockwork;
 
-use function clock;
 use Clockwork\Support\Vanilla\Clockwork;
 use Psr\Log\InvalidArgumentException;
 use Psr\Log\LoggerInterface;
@@ -96,7 +95,7 @@ class CycleDatabaseLogger implements LoggerInterface
 	 */
 	public function info(string|Stringable $message, array $context = []): void
 	{
-		$clockwork = function_exists('clock') ? clock() : $this->clockwork;
+		$clockwork = Clockwork::instance() ?? $this->clockwork;
 		if (! $clockwork instanceof Clockwork) {
 			return;
 		}
