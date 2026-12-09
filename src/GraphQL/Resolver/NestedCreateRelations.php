@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace ON\GraphQL\Resolver;
 
 use LogicException;
-use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
@@ -36,7 +36,7 @@ final class NestedCreateRelations
 	 * @param array<string, mixed> $input
 	 * @return array<string, RelationInterface>
 	 */
-	public static function resolve(Collection $collection, array $input): array
+	public static function resolve(CollectionInterface $collection, array $input): array
 	{
 		$relations = [];
 		foreach (array_keys($input) as $name) {

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Logging\Command;
 
+use Monolog\Handler\StreamHandler;
+use Monolog\Logger;
 use ON\Application;
 use ON\Config\ConfigExtension;
 use ON\Console\TailReader;
@@ -42,15 +44,20 @@ class MonitorLogsCommand extends Command
 		if ($logCfg->get("type")) {
 
 		}
+		if (! $this->logger instanceof Logger) {
+			$output->writeln("No file found");
+
+			return Command::SUCCESS;
+		}
 		$handlers = $this->logger->getHandlers();
-		if (empty($handlers)) {
+		if (empty($handlers) || ! $handlers[0] instanceof StreamHandler) {
 			$output->writeln("No file found");
 
 			return Command::SUCCESS;
 		}
 		$path = $handlers[0]->getUrl();
 
-		if (! file_exists($path)) {
+		if ($path === null || ! file_exists($path)) {
 			$output->writeln("Resource/file does NOT exist");
 
 			return Command::SUCCESS;

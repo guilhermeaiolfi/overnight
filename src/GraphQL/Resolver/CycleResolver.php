@@ -12,7 +12,6 @@ use Cycle\ORM\Reference\ReferenceInterface;
 use Cycle\ORM\Select;
 use Cycle\ORM\Select\Repository;
 use Cycle\ORM\Transaction\Runner;
-use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
@@ -30,7 +29,7 @@ class CycleResolver implements GraphQLResolverInterface
 	) {
 	}
 
-	public function resolveCollection(Collection $collection, array $args = []): array
+	public function resolveCollection(CollectionInterface $collection, array $args = []): array
 	{
 		$role = $collection->getName();
 		$repo = $this->orm->getRepository($role);
@@ -104,14 +103,14 @@ class CycleResolver implements GraphQLResolverInterface
 		];
 	}
 
-	public function resolveById(Collection $collection, string $id): ?object
+	public function resolveById(CollectionInterface $collection, string $id): ?object
 	{
 		$role = $collection->getName();
 
 		return $this->orm->getRepository($role)->findByPK($id);
 	}
 
-	public function resolveCreate(Collection $collection, array $input): ?object
+	public function resolveCreate(CollectionInterface $collection, array $input): ?object
 	{
 		try {
 			$entity = $this->makeEntity($collection, $input);
@@ -127,7 +126,7 @@ class CycleResolver implements GraphQLResolverInterface
 		}
 	}
 
-	public function resolveUpdate(Collection $collection, string $id, array $input): ?object
+	public function resolveUpdate(CollectionInterface $collection, string $id, array $input): ?object
 	{
 		try {
 			$entity = $this->resolveById($collection, $id);
@@ -154,7 +153,7 @@ class CycleResolver implements GraphQLResolverInterface
 		}
 	}
 
-	public function resolveDelete(Collection $collection, string $id): ?object
+	public function resolveDelete(CollectionInterface $collection, string $id): ?object
 	{
 		try {
 			$entity = $this->resolveById($collection, $id);
@@ -175,13 +174,13 @@ class CycleResolver implements GraphQLResolverInterface
 		}
 	}
 
-	public function resolveNestedCreate(Collection $collection, array $input, array $nestedInput): ?object
+	public function resolveNestedCreate(CollectionInterface $collection, array $input, array $nestedInput): ?object
 	{
 		return $this->createNested($collection, $input, $nestedInput, null);
 	}
 
 	public function resolveNestedCreateWithChildPreparation(
-		Collection $collection,
+		CollectionInterface $collection,
 		array $input,
 		array $nestedInput,
 		callable $prepareChild,
@@ -190,11 +189,11 @@ class CycleResolver implements GraphQLResolverInterface
 	}
 
 	private function createNested(
-		Collection $collection,
+		CollectionInterface $collection,
 		array $input,
 		array $nestedInput,
 		?callable $prepareChild,
-	): ?object {
+	): object {
 		$relations = NestedCreateRelations::resolve($collection, $nestedInput);
 		$created = [];
 
@@ -357,7 +356,7 @@ class CycleResolver implements GraphQLResolverInterface
 		return $fields;
 	}
 
-	protected function buildScope(Collection $collection, array $args): array
+	protected function buildScope(CollectionInterface $collection, array $args): array
 	{
 		$scope = [];
 
@@ -390,7 +389,7 @@ class CycleResolver implements GraphQLResolverInterface
 	/**
 	 * @return array<string, 'ASC'|'DESC'>
 	 */
-	protected function buildOrderBy(Collection $collection, array $args): array
+	protected function buildOrderBy(CollectionInterface $collection, array $args): array
 	{
 		$sort = $args['sort'] ?? null;
 		$order = $args['order'] ?? 'ASC';

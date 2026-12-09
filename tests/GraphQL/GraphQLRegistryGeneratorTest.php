@@ -8,6 +8,7 @@ use GraphQL\GraphQL;
 use GraphQL\Type\Definition\EnumType;
 use GraphQL\Type\Schema;
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -479,32 +480,32 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 
 		// Create a mock resolver that returns a stdClass
 		$mockResolver = new class () implements GraphQLResolverInterface {
-			public function resolveCollection(Collection $c, array $a = []): array
+			public function resolveCollection(CollectionInterface $c, array $a = []): array
 			{
 				return ['items' => [], 'totalCount' => 0];
 			}
 
-			public function resolveById(Collection $c, string $id): ?object
+			public function resolveById(CollectionInterface $c, string $id): ?object
 			{
 				return null;
 			}
 
-			public function resolveCreate(Collection $c, array $input): ?object
+			public function resolveCreate(CollectionInterface $c, array $input): ?object
 			{
 				return (object) $input;
 			}
 
-			public function resolveUpdate(Collection $c, string $id, array $input): ?object
+			public function resolveUpdate(CollectionInterface $c, string $id, array $input): ?object
 			{
 				return null;
 			}
 
-			public function resolveDelete(Collection $c, string $id): ?object
+			public function resolveDelete(CollectionInterface $c, string $id): ?object
 			{
 				return null;
 			}
 
-			public function resolveNestedCreate(Collection $c, array $input, array $nested): ?object
+			public function resolveNestedCreate(CollectionInterface $c, array $input, array $nested): ?object
 			{
 				return null;
 			}

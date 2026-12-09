@@ -12,8 +12,8 @@ use GraphQL\Type\Definition\ObjectType;
 use GraphQL\Type\Definition\Type;
 use GraphQL\Type\Schema;
 use LogicException;
-use ON\Data\Definition\Collection\Collection;
-use ON\Data\Definition\Field\Field;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\GraphQL\Error\GraphQLUserError;
@@ -104,7 +104,7 @@ class GraphQLRegistryGenerator
 		}
 	}
 
-	protected function buildFieldsForCollection(Collection $collection): array
+	protected function buildFieldsForCollection(CollectionInterface $collection): array
 	{
 		$fields = [];
 
@@ -131,16 +131,16 @@ class GraphQLRegistryGenerator
 		return ucfirst($collectionName);
 	}
 
-	protected function convertField(Field $field): array
+	protected function convertField(FieldInterface $field): array
 	{
 		$graphqlType = $this->mapOrmTypeToGraphQL($field);
 
-		$overrideType = $field->metadata('gql::type');
+		$overrideType = method_exists($field, 'metadata') ? $field->metadata('gql::type') : null;
 		if ($overrideType !== null) {
 			$graphqlType = $overrideType;
 		}
 
-		$resolver = $field->metadata('gql::resolver');
+		$resolver = method_exists($field, 'metadata') ? $field->metadata('gql::resolver') : null;
 
 		return [
 			'type' => $graphqlType,
@@ -176,7 +176,7 @@ class GraphQLRegistryGenerator
 			'type' => $type,
 			'resolve' => function ($source, array $args = [], mixed $context = null) use ($relation, $customResolver) {
 				$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
-				if ($targetCollection instanceof Collection) {
+				if ($targetCollection !== null) {
 					$this->authorize($targetCollection, 'relation', $args, $context);
 				}
 
@@ -223,13 +223,13 @@ class GraphQLRegistryGenerator
 		};
 	}
 
-	protected function mapOrmTypeToGraphQL(Field $field): Type|string
+	protected function mapOrmTypeToGraphQL(FieldInterface $field): Type|string
 	{
 		$type = $field->getType();
 		$isNonNull = ! $field->isNullable();
 
 		// Check for enum values via metadata
-		$enumValues = $field->metadata('enum');
+		$enumValues = method_exists($field, 'metadata') ? $field->metadata('enum') : null;
 		if (is_array($enumValues)) {
 			$graphqlType = $this->buildEnumType($field, $enumValues);
 		} else {
@@ -312,7 +312,7 @@ class GraphQLRegistryGenerator
 		return $names;
 	}
 
-	protected function buildEnumType(Field $field, array $values): EnumType
+	protected function buildEnumType(FieldInterface $field, array $values): EnumType
 	{
 		$fieldName = $field->getName();
 		$collectionName = $field->getParent()->getName();
@@ -417,7 +417,7 @@ class GraphQLRegistryGenerator
 		return $fields;
 	}
 
-	protected function buildInputType(Collection $collection, bool $forUpdate = false): InputObjectType
+	protected function buildInputType(CollectionInterface $collection, bool $forUpdate = false): InputObjectType
 	{
 		$suffix = $forUpdate ? 'UpdateInput' : 'Input';
 		$typeName = $this->getTypeName($collection->getName()) . $suffix;
@@ -453,7 +453,7 @@ class GraphQLRegistryGenerator
 
 				$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
 
-				if (! $targetCollection instanceof Collection || $targetCollection->isHidden()) {
+				if ($targetCollection === null || $targetCollection->isHidden()) {
 					continue;
 				}
 
@@ -482,7 +482,7 @@ class GraphQLRegistryGenerator
 		return $inputType;
 	}
 
-	protected function usesBuiltInNestedCreate(Collection $collection): bool
+	protected function usesBuiltInNestedCreate(CollectionInterface $collection): bool
 	{
 		return $collection->metadata('gql::resolver::create') === null
 			&& ($this->resolver === null || $this->builtInNestedCreateResolver() !== null);
@@ -630,7 +630,7 @@ class GraphQLRegistryGenerator
 		return $fields;
 	}
 
-	protected function buildQueryArgs(Collection $collection): array
+	protected function buildQueryArgs(CollectionInterface $collection): array
 	{
 		$args = [];
 		foreach ($this->getFilterableFields($collection) as $name => $field) {
@@ -654,7 +654,7 @@ class GraphQLRegistryGenerator
 		return $args;
 	}
 
-	protected function getFilterableFields(Collection $collection): array
+	protected function getFilterableFields(CollectionInterface $collection): array
 	{
 		$fields = [];
 		foreach ($collection->getFields() as $name => $field) {
@@ -666,7 +666,7 @@ class GraphQLRegistryGenerator
 		return $fields;
 	}
 
-	protected function buildNestedInputType(Collection $collection): InputObjectType
+	protected function buildNestedInputType(CollectionInterface $collection): InputObjectType
 	{
 		$typeName = $this->getTypeName($collection->getName()) . 'NestedInput';
 
@@ -704,7 +704,7 @@ class GraphQLRegistryGenerator
 		return $inputType;
 	}
 
-	protected function separateNestedInput(Collection $collection, array $input): array
+	protected function separateNestedInput(CollectionInterface $collection, array $input): array
 	{
 		$scalarInput = [];
 		$nestedInput = [];
@@ -733,7 +733,7 @@ class GraphQLRegistryGenerator
 	 * Validate input against field validation rules defined on the collection.
 	 * Throws GraphQLUserError if validation fails.
 	 */
-	protected function validateInput(Collection $collection, array $input, bool $partial = false): void
+	protected function validateInput(CollectionInterface $collection, array $input, bool $partial = false): void
 	{
 		try {
 			$this->validator->validate($collection, $input, partial: $partial, skipPrimaryKey: true);
@@ -746,7 +746,7 @@ class GraphQLRegistryGenerator
 	 * Validate nested child inputs against each target collection's validation rules.
 	 */
 	protected function validateNestedInput(
-		Collection $collection,
+		CollectionInterface $collection,
 		array $nestedInput,
 		mixed $context,
 		bool $validate = true,
@@ -761,7 +761,7 @@ class GraphQLRegistryGenerator
 			$relation = $collection->getRelations()->get($relationName);
 			$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
 
-			if (! $targetCollection instanceof Collection || $targetCollection->isHidden()) {
+			if ($targetCollection === null || $targetCollection->isHidden()) {
 				continue;
 			}
 
@@ -803,7 +803,7 @@ class GraphQLRegistryGenerator
 		mixed $context,
 	): void {
 		$target = $this->ormRegistry->getCollection($relation->getCollectionName());
-		if (! $target instanceof Collection || $target->isHidden()) {
+		if ($target === null || $target->isHidden()) {
 			throw new GraphQLUserError('Nested create is not supported for this relation.', 'INVALID_INPUT', $relationName);
 		}
 
@@ -818,10 +818,10 @@ class GraphQLRegistryGenerator
 	}
 
 	/**
-	 * @param array<string, array<int, string>> $allErrors
+	 * @param array<string, array<int, string>|string> $allErrors
 	 */
 	protected function collectNestedValidationErrors(
-		Collection $targetCollection,
+		CollectionInterface $targetCollection,
 		array $childInput,
 		array $outerFieldNames,
 		string $prefix,
@@ -840,7 +840,7 @@ class GraphQLRegistryGenerator
 		}
 	}
 
-	protected function wrapCollectionResolver(Collection $collection, string $operation, callable $resolver): callable
+	protected function wrapCollectionResolver(CollectionInterface $collection, string $operation, callable $resolver): callable
 	{
 		return function ($source, array $args = [], mixed $context = null) use ($collection, $operation, $resolver) {
 			$this->authorize($collection, $operation, $args, $context);
@@ -854,7 +854,7 @@ class GraphQLRegistryGenerator
 		};
 	}
 
-	protected function authorize(Collection $collection, string $operation, array $args, mixed $context): void
+	protected function authorize(CollectionInterface $collection, string $operation, array $args, mixed $context): void
 	{
 		if ($this->authorizer !== null && ($this->authorizer)($collection, $operation, $args, $context) !== true) {
 			throw new GraphQLUserError('Access denied.', 'FORBIDDEN');
