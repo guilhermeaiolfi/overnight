@@ -1,10 +1,18 @@
 # Testing
 
-## Running Tests
+## Running Checks & Tests
 
 ```bash
-# Run all tests
-./vendor/bin/phpunit
+# Run full local CI check (composer validation, PHPUnit, PHPStan, and code style)
+composer check
+
+# Run individual checks
+composer test
+composer analyse
+composer check-style
+
+# Fix code style issues automatically
+composer fix-style
 
 # Run specific test file
 ./vendor/bin/phpunit tests/Router/ActionMiddlewareDecoratorTest.php
@@ -15,9 +23,18 @@
 
 ## Static analysis
 
-Run `composer analyse` after installing development dependencies with Composer.
-For a fresh checkout, place `overnight-data` at `../ondata` and check out the
-revision recorded in `composer.lock`, as CI does.
+Run `composer analyse` (or `composer check`) after installing development
+dependencies with Composer. By default, `composer install` and CI use the locked
+`guilhermeaiolfi/overnight-data` revision recorded in `composer.lock`. For local
+co-development against a sibling `ondata` checkout, opt in via `ON_DATA_PATH`:
+
+```bash
+# POSIX
+ON_DATA_PATH=../ondata composer dump-autoload
+
+# PowerShell
+$env:ON_DATA_PATH='../ondata'; composer dump-autoload
+```
 
 PHPStan checks `src/` at level 5 against PHP 8.3, the minimum supported version.
 The optional Image and Swoole integrations are excluded because they require

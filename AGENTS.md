@@ -3,8 +3,11 @@
 ## Quick Commands
 
 ```bash
+# Run full local CI check (validate-composer, test, analyse, check-style)
+composer check
+
 # Run all tests
-php vendor/bin/phpunit
+composer test
 
 # Run specific test file
 php vendor/bin/phpunit tests/GraphQL/GraphQLSQLResolverTest.php
@@ -15,8 +18,14 @@ php vendor/bin/phpunit --filter=testExecuteGraphQLQueryWithRelations
 # Run tests for a module
 php vendor/bin/phpunit tests/GraphQL/
 
-# Run linter (PSR12 + custom rules)
-vendor/bin/php-cs-fixer fix
+# Run static analysis
+composer analyse
+
+# Check code style (PSR12 + custom rules)
+composer check-style
+
+# Fix code style
+composer fix-style
 
 # Run with coverage
 php vendor/bin/phpunit --coverage-text
