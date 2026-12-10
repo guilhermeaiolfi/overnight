@@ -4,63 +4,23 @@ declare(strict_types=1);
 
 namespace Tests\ON\Middleware;
 
-use Invoker\ParameterResolver\AssociativeArrayResolver;
-use Invoker\ParameterResolver\DefaultValueResolver;
-use Invoker\ParameterResolver\NumericArrayResolver;
-use Invoker\ParameterResolver\ResolverChain;
-use Invoker\ParameterResolver\TypeHintResolver;
 use Laminas\Diactoros\Response\HtmlResponse;
 use Laminas\Diactoros\Response\JsonResponse;
-use Laminas\Diactoros\ServerRequest;
-use ON\Application;
-use ON\Auth\AuthenticationServiceInterface;
-use ON\Auth\Middleware\AuthorizationMiddleware;
-use ON\Auth\Middleware\SecurityMiddleware;
+use ON\Auth\User\StandardUser;
 use ON\Config\AppConfig;
-use ON\Container\Executor\Executor;
-use ON\Container\Executor\TypeHintContainerResolver;
-use ON\Middleware\ExecutionMiddleware;
-use ON\Middleware\PipelineExtension;
-use ON\Middleware\ValidationMiddleware;
-use ON\RequestStack;
-use ON\Router\Middleware\RouteMiddleware;
-use ON\Router\Route;
-use ON\Router\RouteResult;
-use ON\Router\RouterInterface;
-use ON\View\ViewConfig;
+use ON\Config\ConfigExtension;
+use ON\Router\RouterExtension;
+use ON\Testing\TestApplicationBuilder;
+use ON\Testing\TestCase;
 use ON\View\ViewInterface;
-use ON\View\ViewManager;
 use ON\View\ViewResult;
-use PHPUnit\Framework\TestCase;
-use Psr\Container\ContainerInterface;
-use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
-use Psr\Http\Server\RequestHandlerInterface;
 
 /**
- * Proves that a plain class (no base class, no interface) works as a page
- * through ExecutionMiddleware and ValidationMiddleware.
+ * Exercises plain pages through routing, authentication, authorization, validation, and execution.
  */
 final class PlainPageIntegrationTest extends TestCase
 {
-	private ContainerInterface $container;
-	private Executor $executor;
-
-	protected function setUp(): void
-	{
-		$this->container = $this->createMock(ContainerInterface::class);
-
-		$parameterResolver = new ResolverChain([
-			new TypeHintResolver(),
-			new NumericArrayResolver(),
-			new AssociativeArrayResolver(),
-			new DefaultValueResolver(),
-			new TypeHintContainerResolver($this->container),
-		]);
-
-		$this->executor = new Executor($parameterResolver, $this->container);
-	}
-
 	public function testPlainPageReturnsJsonResponse(): void
 	{
 		$page = new class () {
@@ -70,15 +30,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-
-		$middleware = $this->createExecutionMiddleware();
-		$response = $middleware->process($request, $handler);
-
-		$this->assertInstanceOf(JsonResponse::class, $response);
-		$this->assertStringContainsString('ok', (string) $response->getBody());
+		$this->bootPage($page);
+		$response = $this->get('/test')->assertOk()->assertExactJson(['status' => 'ok']);
+		$this->assertInstanceOf(JsonResponse::class, $response->raw());
 	}
 
 	public function testPlainPageWithViewResult(): void
@@ -95,15 +49,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-
-		$middleware = $this->createExecutionMiddleware();
-		$response = $middleware->process($request, $handler);
-
-		$this->assertInstanceOf(HtmlResponse::class, $response);
-		$this->assertStringContainsString('Hello', (string) $response->getBody());
+		$this->bootPage($page);
+		$response = $this->get('/test')->assertOk()->assertSee('<h1>Hello</h1>');
+		$this->assertInstanceOf(HtmlResponse::class, $response->raw());
 	}
 
 	public function testPlainPageWithRouteParams(): void
@@ -119,13 +67,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$routeResult = $this->createRouteResult($page, 'show', ['id' => '42']);
-		$request = $this->prepareMatchedRequest($routeResult);
-		$handler = $this->createMock(RequestHandlerInterface::class);
+		$this->bootPage($page, action: 'show', path: '/test/{id}');
 
-		$middleware = $this->createExecutionMiddleware();
-		$middleware->process($request, $handler);
-
+		$this->get('/test/42')->assertOk()->assertExactJson(['id' => 42]);
 		$this->assertSame(42, $page->receivedId);
 	}
 
@@ -145,21 +89,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		// Valid request — validation passes, action runs
-		$routeResult = $this->createRouteResult($page, 'create');
-		$request = (new ServerRequest())
-			->withAttribute(RouteResult::class, $routeResult)
-			->withParsedBody(['title' => 'My Post']);
+		$this->bootPage($page, action: 'create', method: 'POST');
 
-		$actionResponse = new JsonResponse(['created' => true]);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-		$handler->method('handle')->willReturn($actionResponse);
-
-		$validationMiddleware = $this->createValidationMiddleware();
-		$response = $validationMiddleware->process($request, $handler);
-
-		// Validation passed → handler was called → action response returned
-		$this->assertSame($actionResponse, $response);
+		$this->postJson('/test', ['title' => 'My Post'])->assertOk()->assertExactJson(['created' => true]);
 	}
 
 	public function testPlainPageValidationFailsWithoutErrorHandler(): void
@@ -176,19 +108,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$routeResult = $this->createRouteResult($page, 'create');
-		$request = (new ServerRequest())
-			->withAttribute(RouteResult::class, $routeResult)
-			->withParsedBody([]);
+		$this->bootPage($page, action: 'create', method: 'POST');
 
-		$handler = $this->createMock(RequestHandlerInterface::class);
-		$handler->expects($this->never())->method('handle');
-
-		$validationMiddleware = $this->createValidationMiddleware();
-		$response = $validationMiddleware->process($request, $handler);
-
-		// No error handler → fails closed with 422
-		$this->assertSame(422, $response->getStatusCode());
+		$this->postJson('/test', [])->assertUnprocessable()->assertExactJson(['error' => 'Unprocessable Entity']);
 	}
 
 	public function testPlainPageWithStringReturn(): void
@@ -205,14 +127,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-		$handler = $this->createMock(RequestHandlerInterface::class);
+		$this->bootPage($page);
 
-		$middleware = $this->createExecutionMiddleware();
-		$response = $middleware->process($request, $handler);
-
-		$this->assertStringContainsString('rendered success', (string) $response->getBody());
+		$this->get('/test')->assertOk()->assertSee('rendered success');
 	}
 
 	public function testPlainPageWithViewInterface(): void
@@ -236,88 +153,10 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-		$handler = $this->createMock(RequestHandlerInterface::class);
+		$this->bootPage($page);
 
-		$middleware = $this->createExecutionMiddleware();
-		$response = $middleware->process($request, $handler);
-
-		$this->assertStringContainsString('rendered', (string) $response->getBody());
+		$this->get('/test')->assertOk()->assertSee('<html>rendered</html>');
 	}
-
-	protected function createRouteResult(object $page, string $method, array $params = []): RouteResult
-	{
-		$route = new Route('/test', 'Page::' . $method);
-		$routeResult = RouteResult::fromRoute($route, $params);
-		$routeResult->setTargetInstance($page);
-		$routeResult->setMethod($method);
-
-		return $routeResult;
-	}
-
-	protected function createExecutionMiddleware(): ExecutionMiddleware
-	{
-		return new ExecutionMiddleware(
-			$this->createMock(RouterInterface::class),
-			$this->executor,
-			$this->createViewManager()
-		);
-	}
-
-	protected function createValidationMiddleware(): ValidationMiddleware
-	{
-		return new ValidationMiddleware($this->executor, $this->createViewManager());
-	}
-
-	protected function prepareMatchedRequest(RouteResult $routeResult): ServerRequestInterface
-	{
-		$app = $this->getMockBuilder(Application::class)->disableOriginalConstructor()->getMock();
-		$router = $this->createMock(RouterInterface::class);
-		$router->method('match')->willReturn($routeResult);
-		$page = $routeResult->getTargetInstance();
-		$method = $routeResult->getMethod();
-
-		if ($page) {
-			$routeResult->getMatchedRoute()?->setMiddleware(get_class($page) . '::' . $method);
-		}
-
-		$container = $this->createMock(ContainerInterface::class);
-		$container->method('has')
-			->willReturnCallback(fn (string $class): bool => $page !== null && $class === get_class($page));
-		$container->method('get')
-			->willReturnCallback(fn (string $class): mixed => $page !== null && $class === get_class($page) ? $page : null);
-
-		$middleware = new RouteMiddleware($router, $app, $container);
-		$capture = new class () implements RequestHandlerInterface {
-			public ?ServerRequestInterface $request = null;
-
-			public function handle(ServerRequestInterface $request): ResponseInterface
-			{
-				$this->request = $request;
-
-				return new JsonResponse(['ok' => true]);
-			}
-		};
-
-		$middleware->process(new ServerRequest(), $capture);
-
-		return $capture->request ?? new ServerRequest();
-	}
-
-	protected function createViewManager(): ViewManager
-	{
-		$router = $this->createMock(RouterInterface::class);
-		$container = $this->createMock(ContainerInterface::class);
-		$container->method('has')
-			->willReturnCallback(fn (string $class): bool => $class === RouterInterface::class);
-		$container->method('get')
-			->willReturnCallback(fn (string $class): mixed => $class === RouterInterface::class ? $router : null);
-
-		return new ViewManager(new ViewConfig(), $container, new RequestStack());
-	}
-
-	// --- isSecure (SecurityMiddleware) ---
 
 	public function testSecurePageBlocksUnauthenticatedUser(): void
 	{
@@ -333,26 +172,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$auth = $this->createMock(AuthenticationServiceInterface::class);
-		$auth->method('hasIdentity')->willReturn(false);
+		$this->bootPage($page, login: true);
 
-		$forwardResponse = new HtmlResponse('login page');
-		$pipeline = $this->createStub(PipelineExtension::class);
-		$pipeline->method('processForward')->willReturn($forwardResponse);
-
-		$config = new AppConfig();
-		$config->set('controllers.login', '/login');
-
-		$middleware = new SecurityMiddleware($auth, $pipeline, $config);
-
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-		$handler->expects($this->never())->method('handle');
-
-		$response = $middleware->process($request, $handler);
-
-		$this->assertStringContainsString('login page', (string) $response->getBody());
+		$this->get('/test')->assertOk()->assertSee('login page');
 	}
 
 	public function testSecurePageAllowsAuthenticatedUser(): void
@@ -369,27 +191,13 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$auth = $this->createMock(AuthenticationServiceInterface::class);
-		$auth->method('hasIdentity')->willReturn(true);
+		$this->bootPage($page);
+		$this->actingAs(new StandardUser(['id' => 1]));
 
-		$pipeline = $this->createStub(PipelineExtension::class);
-		$config = new AppConfig();
-
-		$middleware = new SecurityMiddleware($auth, $pipeline, $config);
-
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-
-		$expectedResponse = new JsonResponse(['ok']);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-		$handler->method('handle')->willReturn($expectedResponse);
-
-		$response = $middleware->process($request, $handler);
-
-		$this->assertSame($expectedResponse, $response);
+		$this->get('/test')->assertOk()->assertExactJson(['ok']);
 	}
 
-	public function testNonSecurePagePassesThrough(): void
+	public function testPublicPageWithoutPermissionHooksPassesThrough(): void
 	{
 		$page = new class () {
 			public function index(): JsonResponse
@@ -398,25 +206,10 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$auth = $this->createMock(AuthenticationServiceInterface::class);
-		$pipeline = $this->createStub(PipelineExtension::class);
-		$config = new AppConfig();
+		$this->bootPage($page);
 
-		$middleware = new SecurityMiddleware($auth, $pipeline, $config);
-
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-
-		$expectedResponse = new JsonResponse(['ok']);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-		$handler->method('handle')->willReturn($expectedResponse);
-
-		$response = $middleware->process($request, $handler);
-
-		$this->assertSame($expectedResponse, $response);
+		$this->get('/test')->assertOk()->assertExactJson(['ok']);
 	}
-
-	// --- checkPermissions (AuthorizationMiddleware) ---
 
 	public function testCheckPermissionsBlocksDeniedUser(): void
 	{
@@ -432,19 +225,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$pipeline = $this->createStub(PipelineExtension::class);
-		$config = new AppConfig();
+		$this->bootPage($page);
 
-		$middleware = new AuthorizationMiddleware($this->executor, $pipeline, $config);
-
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-		$handler->expects($this->never())->method('handle');
-
-		$response = $middleware->process($request, $handler);
-
-		$this->assertSame(403, $response->getStatusCode());
+		$this->get('/test')->assertForbidden();
 	}
 
 	public function testCheckPermissionsAllowsAuthorizedUser(): void
@@ -461,21 +244,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$pipeline = $this->createStub(PipelineExtension::class);
-		$config = new AppConfig();
+		$this->bootPage($page);
 
-		$middleware = new AuthorizationMiddleware($this->executor, $pipeline, $config);
-
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-
-		$expectedResponse = new JsonResponse(['ok']);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-		$handler->method('handle')->willReturn($expectedResponse);
-
-		$response = $middleware->process($request, $handler);
-
-		$this->assertSame($expectedResponse, $response);
+		$this->get('/test')->assertOk()->assertExactJson(['ok']);
 	}
 
 	public function testActionSpecificCheckPermissions(): void
@@ -497,47 +268,10 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$pipeline = $this->createStub(PipelineExtension::class);
-		$config = new AppConfig();
+		$this->bootPage($page, action: 'create', method: 'POST');
 
-		$middleware = new AuthorizationMiddleware($this->executor, $pipeline, $config);
-
-		$routeResult = $this->createRouteResult($page, 'create');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-
-		$response = $middleware->process($request, $handler);
-
-		$this->assertSame(403, $response->getStatusCode());
+		$this->postJson('/test')->assertForbidden();
 	}
-
-	public function testNoCheckPermissionsPassesThrough(): void
-	{
-		$page = new class () {
-			public function index(): JsonResponse
-			{
-				return new JsonResponse(['ok']);
-			}
-		};
-
-		$pipeline = $this->createStub(PipelineExtension::class);
-		$config = new AppConfig();
-
-		$middleware = new AuthorizationMiddleware($this->executor, $pipeline, $config);
-
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-
-		$expectedResponse = new JsonResponse(['ok']);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-		$handler->method('handle')->willReturn($expectedResponse);
-
-		$response = $middleware->process($request, $handler);
-
-		$this->assertSame($expectedResponse, $response);
-	}
-
-	// --- validate (ValidationMiddleware) ---
 
 	public function testValidatePassesOnPlainPage(): void
 	{
@@ -553,18 +287,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$middleware = $this->createValidationMiddleware();
+		$this->bootPage($page);
 
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-
-		$expectedResponse = new JsonResponse(['ok']);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-		$handler->method('handle')->willReturn($expectedResponse);
-
-		$response = $middleware->process($request, $handler);
-
-		$this->assertSame($expectedResponse, $response);
+		$this->get('/test')->assertOk()->assertExactJson(['ok']);
 	}
 
 	public function testValidateFailsWithErrorHandlerOnPlainPage(): void
@@ -586,15 +311,9 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$middleware = $this->createValidationMiddleware();
+		$this->bootPage($page);
 
-		$routeResult = $this->createRouteResult($page, 'index');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-
-		$response = $middleware->process($request, $handler);
-
-		$this->assertStringContainsString('Error: bad', (string) $response->getBody());
+		$this->get('/test')->assertOk()->assertSee('Error: bad');
 	}
 
 	public function testActionSpecificValidateOnPlainPage(): void
@@ -616,17 +335,33 @@ final class PlainPageIntegrationTest extends TestCase
 			}
 		};
 
-		$middleware = $this->createValidationMiddleware();
+		$this->bootPage($page, action: 'create', method: 'POST');
 
-		$routeResult = $this->createRouteResult($page, 'create');
-		$request = (new ServerRequest())->withAttribute(RouteResult::class, $routeResult);
+		$this->postJson('/test')->assertOk()->assertExactJson(['created']);
+	}
 
-		$expectedResponse = new JsonResponse(['created']);
-		$handler = $this->createMock(RequestHandlerInterface::class);
-		$handler->method('handle')->willReturn($expectedResponse);
+	/** @param non-empty-string $path */
+	private function bootPage(
+		object $page,
+		string $action = 'index',
+		string $path = '/test',
+		string $method = 'GET',
+		bool $login = false,
+	): void {
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($page, $action, $path, $method, $login): void {
+			$builder->fake($page::class, $page)
+				->withRoutes(static function (RouterExtension $router) use ($page, $action, $path, $method, $login): void {
+					$router->route($path, $page::class . '::' . $action, [$method]);
+					if ($login) {
+						$router->get('/login', static fn (): HtmlResponse => new HtmlResponse('login page'));
+					}
+				});
 
-		$response = $middleware->process($request, $handler);
-
-		$this->assertSame($expectedResponse, $response);
+			if ($login) {
+				$builder->withConfig(static function (ConfigExtension $config): void {
+					$config->get(AppConfig::class)->set('controllers.login', '/login');
+				});
+			}
+		});
 	}
 }
