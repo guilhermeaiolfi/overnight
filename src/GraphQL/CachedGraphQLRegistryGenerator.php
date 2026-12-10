@@ -60,9 +60,9 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 			$parts[] = $usesBuiltInNestedCreate ? 'default-create' : 'custom-create';
 
 			foreach ($collection->getFields() as $name => $field) {
-				$enumMetadata = method_exists($field, 'metadata') ? $field->metadata('enum') : null;
+				$enumMetadata = $field->metadata('enum');
 				$enumPart = is_array($enumMetadata) ? json_encode($enumMetadata) : '';
-				$overrideType = $this->typeOverrideFingerprint(method_exists($field, 'metadata') ? $field->metadata('gql::type') : null);
+				$overrideType = $this->typeOverrideFingerprint($field->metadata('gql::type'));
 
 				$parts[] = [
 					$name,

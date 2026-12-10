@@ -95,13 +95,13 @@ Key rules:
 - `getCardinality()` returns `RelationCardinality::SINGLE` or `RelationCardinality::MANY` (`isSingle()` / `isMany()`); `isJunction()` for M2M
 - `validation('rules')` — pipe-delimited rules using `somnambulist/validation`
 - Access fields, relations, and M2M through metadata via getters: `$collection->getFields()`, `$collection->getField('name')`, `$collection->hasField('name')`, `$collection->getRelations()`, `$collection->getRelation('name')`, `$collection->hasRelation('name')`, and `M2MRelation::getThrough()`
-- Field `->type()` for Cycle schema: string Cycle types (`int`, `string`, `datetime`, …) or `FieldTypeInterface::class` (uses `storageType()`). Unknown types fail in `CycleRegistryGenerator`.
+- Field `->type()` for Cycle schema: string Cycle types (`int`, `string`, `datetime`, …), built-in `FieldTypeInterface::class` handlers (mapped automatically via `ON\Data\Mapper\StorageType`), or custom `FieldTypeInterface` handlers implementing `ON\Data\Mapper\StorageTypeProviderInterface`. Unknown types fail in `CycleRegistryGenerator`.
 
 ## Mapper (`ON\Data\Mapper`)
 
 - Entry point: `ON\Data\Mapper\map()`, hub: `ON\Data\Mapper\ConversionGateway`
 - Representations: `StorageRepresentation`, `PhpRepresentation`, `WireRepresentation` (class constants, not strings)
-- Field handlers: `FieldTypeInterface` with `getNames()`, `getStorageType()`, `toPhp()`, `fromPhp()`; register via `DataMapperConfig` / `MapperManager::register()`
+- Field handlers: `FieldTypeInterface` with `getNames()`, `toPhp()`, `fromPhp()`; register via `DataMapperConfig` / `MapperManager::register()` (implement `ON\Data\Mapper\StorageTypeProviderInterface` when a custom handler needs to declare a `StorageType`)
 - ORM rows: `map($row)->args($collection)->from(...)->as(...)->to([])` (lists: `->collection()->to([])`)
 - RestApi uses DataIntegration's gateway (`Mapping::setDefaultGateway`); tests set the gateway the same way
 - Overnight no longer ships `ON\Mapper` / `MapperExtension`

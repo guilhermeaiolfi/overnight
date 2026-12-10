@@ -11,10 +11,13 @@ use FilesystemIterator;
 use ON\Application;
 use ON\Config\ConfigExtension;
 use ON\Container\ContainerExtension;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\FieldTypeInterface;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeProviderInterface;
 use ON\DB\Container\CycleDatabaseFactory;
 use ON\DB\Cycle\CycleDatabase;
 use ON\DB\DatabaseConfig;
@@ -235,16 +238,16 @@ final class CycleDatabaseFactoryTest extends TestCase
 	}
 }
 
-final class CustomCycleTextFieldType implements FieldTypeInterface
+final class CustomCycleTextFieldType implements FieldTypeInterface, StorageTypeProviderInterface
 {
 	public static function getNames(): array
 	{
 		return ['custom_cycle_text'];
 	}
 
-	public static function getStorageType(): string
+	public static function getStorageType(FieldInterface $field): StorageType
 	{
-		return 'text';
+		return StorageType::text();
 	}
 
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed

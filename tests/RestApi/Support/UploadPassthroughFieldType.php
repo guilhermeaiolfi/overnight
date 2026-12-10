@@ -14,11 +14,6 @@ final class UploadPassthroughFieldType implements FieldTypeInterface
 		return ['upload'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'int';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return $value;

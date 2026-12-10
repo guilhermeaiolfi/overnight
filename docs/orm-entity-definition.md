@@ -224,7 +224,7 @@ A field is marked Cycle `GeneratedField::ON_INSERT` only when `autoIncrement(tru
 
 ### Field type handler classes
 
-You can set `->type()` to a class implementing `ON\Data\Mapper\FieldTypeInterface`. The generator reads `getStorageType()` for the Cycle column type:
+You can set `->type()` to a class implementing `ON\Data\Mapper\FieldTypeInterface`. Built-in `ON\Data\Mapper\Field\*` handlers and custom handlers can implement `ON\Data\Mapper\StorageTypeProviderInterface` (`getStorageType()`) to declare their canonical `ON\Data\Mapper\StorageType` column type:
 
 ```php
 use ON\Data\Mapper\Field\DateTimeFieldType;
@@ -246,7 +246,7 @@ use ON\Data\Mapper\Field\StringFieldType;
 // Cycle column type: string(64)
 ```
 
-`getStorageType()` describes **DB encoding only** (`'string'`, `'int'`, `'datetime'`). Register handlers via DataIntegration `DataMapperConfig` / `MapperManager::register()`.
+`StorageTypeProviderInterface::getStorageType()` describes **DB encoding only** (returning canonical `StorageType` instances such as `StorageType::string()`, `StorageType::int()`, `StorageType::datetime()`). Register handlers via DataIntegration `DataMapperConfig` / `MapperManager::register()`.
 
 ### Enums and custom PHP types
 
@@ -260,16 +260,19 @@ For backed enums and custom PHP classes, keep the ORM `->type()` as a Cycle colu
 ->register(StatusEnumFieldType::class)
 ```
 
-Do not use the enum class name as `->type()` unless it is also a `FieldTypeInterface` handler class — otherwise schema compilation fails.
+Do not use the enum class name as `->type()` unless it is a PHP `BackedEnum` or also a `FieldTypeInterface` handler class implementing `StorageTypeProviderInterface` (or exposing a known Cycle column name via `getNames()`) — otherwise schema compilation fails.
 
 ### Cycle schema conversion
 
 `CycleRegistryGenerator` resolves each field type as follows:
 
-1. If `getType()` is a `FieldTypeInterface` class → use `getStorageType()`.
-2. If the type contains parameters (`string(32)`, `datetime(6)`) → validate the base type and pass through unchanged.
-3. If the type is a known Cycle column name → use it (`string` becomes `string(maxLength)`).
-4. Otherwise → throw `FieldException`.
+1. If `dataType()` is explicitly set to a Cycle column string → use it directly.
+2. If the type is a `DateTimeInterface` class → map to `'datetime'`.
+3. If the type contains parameters (`string(32)`, `datetime(6)`) → validate the base type and pass through unchanged.
+4. If the type is a known Cycle column name → use it (`string` becomes `string(maxLength)`).
+5. If `ConversionGateway::resolveStorageType($field)` returns a `StorageType` (from `StorageTypeProviderInterface`, built-in handlers, or `BackedEnum`) → map it to its Cycle column type.
+6. If the resolved `FieldTypeInterface` handler exposes a known Cycle column name in `getNames()` → use it (`string` becomes `string(maxLength)`).
+7. Otherwise → throw `FieldException`.
 
 See [Converting to Other Schemas](#converting-to-other-schemas) for running the generator.
 

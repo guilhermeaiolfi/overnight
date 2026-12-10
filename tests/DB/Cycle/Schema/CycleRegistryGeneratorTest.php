@@ -19,13 +19,19 @@ use ON\Application;
 use ON\Config\ConfigExtension;
 use ON\Container\ContainerExtension;
 use ON\Data\Definition\Exception\FieldException;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Plugin\CycleCollectionPlugin;
 use ON\Data\Definition\Registry as DataRegistry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Field\BigIntFieldType;
 use ON\Data\Mapper\Field\DateTimeFieldType;
 use ON\Data\Mapper\Field\StringFieldType;
+use ON\Data\Mapper\FieldTypeInterface;
+use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeProviderInterface;
 use ON\DataIntegration\DataExtension;
 use ON\DB\Cycle\Schema\CycleRegistryGenerator;
 use ON\DB\DatabaseExtension;
@@ -413,6 +419,9 @@ final class CycleRegistryGeneratorTest extends TestCase
 			->table('event')
 			->field('starts_at', DateTimeFieldType::class)->end()
 			->field('code', StringFieldType::class)->maxLength(12)->end()
+			->field('website', 'url')->end()
+			->field('views', 'bigint')->end()
+			->field('total', BigIntFieldType::class)->end()
 			->field('legacy', 'string(32)')->maxLength(255)->end()
 			->end();
 
@@ -420,7 +429,45 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 		$this->assertSame('datetime', $entity->getFields()->get('starts_at')->getType());
 		$this->assertSame('string(12)', $entity->getFields()->get('code')->getType());
+		$this->assertSame('string(255)', $entity->getFields()->get('website')->getType());
+		$this->assertSame('biginteger', $entity->getFields()->get('views')->getType());
+		$this->assertSame('biginteger', $entity->getFields()->get('total')->getType());
 		$this->assertSame('string(32)', $entity->getFields()->get('legacy')->getType());
+	}
+
+	public function testCustomFieldTypeWithCycleStorageTypeResolvesByAliasAndClass(): void
+	{
+		$gateway = ConversionGateway::createDefault();
+		$gateway->getMapperManager()->register(CustomStorageFieldType::class);
+
+		$registry = new DataRegistry();
+		$registry->collection('note')
+			->table('note')
+			->field('body_by_alias', 'custom_note_body')->end()
+			->field('body_by_class', CustomStorageFieldType::class)->end()
+			->end();
+
+		$entity = $this->compile($registry, $gateway)->getEntity('note');
+
+		$this->assertSame('text', $entity->getFields()->get('body_by_alias')->getType());
+		$this->assertSame('text', $entity->getFields()->get('body_by_class')->getType());
+	}
+
+	public function testCustomFieldTypeWithoutCycleStorageTypeOrKnownNameThrows(): void
+	{
+		$gateway = ConversionGateway::createDefault();
+		$gateway->getMapperManager()->register(NoStorageFieldType::class);
+
+		$registry = new DataRegistry();
+		$registry->collection('note')
+			->table('note')
+			->field('payload', 'custom_no_storage')->end()
+			->end();
+
+		$this->expectException(FieldException::class);
+		$this->expectExceptionMessage('Field(payload) type "custom_no_storage" is not a known Cycle column type');
+
+		$this->compile($registry, $gateway);
 	}
 
 	public function testStringFieldDefaultsToMaxLength255(): void
@@ -542,7 +589,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 		}
 	}
 
-	private function compile(DataRegistry $registry): CycleRegistry
+	private function compile(DataRegistry $registry, ?ConversionGateway $gateway = null): CycleRegistry
 	{
 		$manager = new DatabaseManager(new DatabaseConfig([
 			'default' => 'default',
@@ -558,7 +605,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 		]));
 
 		$cycleRegistry = new CycleRegistry($manager);
-		(new CycleRegistryGenerator($registry))->run($cycleRegistry);
+		(new CycleRegistryGenerator($registry, $gateway))->run($cycleRegistry);
 
 		return $cycleRegistry;
 	}
@@ -664,4 +711,45 @@ final class UserRepository
 
 final class UserScope
 {
+}
+
+final class CustomStorageFieldType implements FieldTypeInterface, StorageTypeProviderInterface
+{
+	public static function getNames(): array
+	{
+		return ['custom_note_body'];
+	}
+
+	public static function getStorageType(FieldInterface $field): StorageType
+	{
+		return StorageType::text();
+	}
+
+	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
+	{
+		return (string) $value;
+	}
+
+	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
+	{
+		return (string) $value;
+	}
+}
+
+final class NoStorageFieldType implements FieldTypeInterface
+{
+	public static function getNames(): array
+	{
+		return ['custom_no_storage'];
+	}
+
+	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
+	{
+		return (string) $value;
+	}
+
+	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
+	{
+		return (string) $value;
+	}
 }

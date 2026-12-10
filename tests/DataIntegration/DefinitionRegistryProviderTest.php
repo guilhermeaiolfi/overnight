@@ -436,11 +436,6 @@ final class ConfiguredDataFieldType implements FieldTypeInterface
 		return ['configured-data'];
 	}
 
-	public static function getStorageType(): string
-	{
-		return 'string';
-	}
-
 	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return 'configured:' . (string) $value;

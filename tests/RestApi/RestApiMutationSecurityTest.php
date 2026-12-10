@@ -352,6 +352,108 @@ final class RestApiMutationSecurityTest extends TestCase
 		$this->assertSame($articles, $this->bodyOf($single)['data']['articles']);
 	}
 
+	public function testListTotalCountPreservesInPlaceHookScope(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$database = $this->createFullDatabase();
+		RestHooks::for($registry->getCollection('user'))
+			->on('list', static function (ItemList $event): void {
+				$query = $event->getQuery();
+				$query->where(x()->lte($query->field('id'), 2));
+				$event->allow();
+			});
+		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
+			'filter' => ['id' => ['_eq' => 1]],
+			'meta' => 'total_count,filter_count',
+		]);
+
+		$response = $this->respond($middleware, $request);
+		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+		$body = $this->bodyOf($response);
+		$this->assertSame(['total_count' => 2, 'filter_count' => 1], $body['meta']);
+		$this->assertSame([1], array_column($body['data'], 'id'));
+	}
+
+	public function testListTotalCountPreservesCopiedQueryHookWithRelationExistsFilter(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$database = $this->createFullDatabase();
+		RestHooks::for($registry->getCollection('user'))
+			->on('list', static function (ItemList $event): void {
+				$query = $event->getQuery()->copy();
+				$query->where(x()->lte($query->field('id'), 2));
+				$event->setQuery($query);
+				$event->allow();
+			});
+		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
+			'filter' => ['posts.tags.name' => ['_eq' => 'PHP']],
+			'meta' => 'total_count,filter_count',
+		]);
+
+		$response = $this->respond($middleware, $request);
+		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+		$body = $this->bodyOf($response);
+		$this->assertSame(['total_count' => 2, 'filter_count' => 1], $body['meta']);
+		$this->assertSame([1], array_column($body['data'], 'id'));
+	}
+
+	public function testListTotalCountPreservesBrandNewHookQueryConditions(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$database = $this->createFullDatabase();
+		$items = $this->createItems($registry, $database);
+		$runtime = $this->runtimeForItems($items);
+		$collection = $registry->getCollection('user');
+		RestHooks::for($collection)
+			->on('list', static function (ItemList $event) use ($runtime, $collection): void {
+				$replacement = $runtime->query($collection);
+				$replacement->where(x()->lte($replacement->field('id'), 2));
+				$event->setQuery($replacement);
+				$event->allow();
+			});
+		$middleware = $this->createRestMiddleware($registry, $items);
+		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
+			'filter' => ['id' => ['_eq' => 3]],
+			'meta' => 'total_count,filter_count',
+		]);
+
+		$response = $this->respond($middleware, $request);
+		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+		$body = $this->bodyOf($response);
+		$this->assertSame(['total_count' => 2, 'filter_count' => 2], $body['meta']);
+		$this->assertSame([1, 2], array_column($body['data'], 'id'));
+	}
+
+	public function testListTotalCountPreservesHookPredicateIdenticalToRequestFilter(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$database = $this->createFullDatabase();
+		RestHooks::for($registry->getCollection('user'))
+			->on('list', static function (ItemList $event): void {
+				$query = $event->getQuery()->copy();
+				$query->where(x()->eq($query->field('id'), 1));
+				$event->setQuery($query);
+				$event->allow();
+			});
+		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
+			'filter' => ['id' => ['_eq' => 1]],
+			'meta' => 'total_count,filter_count',
+		]);
+
+		$response = $this->respond($middleware, $request);
+		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+		$body = $this->bodyOf($response);
+		$this->assertSame(['total_count' => 1, 'filter_count' => 1], $body['meta']);
+		$this->assertSame([1], array_column($body['data'], 'id'));
+	}
+
 	private function assetFixtures(): array
 	{
 		$registry = new Registry();
