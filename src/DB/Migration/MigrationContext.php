@@ -6,14 +6,22 @@ namespace ON\DB\Migration;
 
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\Schema\Blueprint\SchemaBuilder;
 use PDO;
 use RuntimeException;
 
 final class MigrationContext
 {
+	private ?SchemaBuilder $schema = null;
+
 	public function __construct(
 		private readonly ConnectionInterface $connection,
 	) {
+	}
+
+	public function schema(): SchemaBuilder
+	{
+		return $this->schema ??= new SchemaBuilder($this->connection);
 	}
 
 	/**

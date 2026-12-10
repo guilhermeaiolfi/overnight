@@ -17,6 +17,7 @@ use ON\Container\Init\Event\ContainerConfigureEvent;
 use ON\DB\Command\MigrateDownCommand;
 use ON\DB\Command\MigrateStatusCommand;
 use ON\DB\Command\MigrateUpCommand;
+use ON\DB\Command\MigrateValidateCommand;
 use ON\DB\Command\SchemaDiffCommand;
 use ON\DB\Command\SchemaPushCommand;
 use ON\DB\Container\CycleDatabaseFactory;
@@ -116,6 +117,7 @@ class DatabaseExtension extends AbstractExtension
 		$event->console->addCommand(MigrateUpCommand::class);
 		$event->console->addCommand(MigrateDownCommand::class);
 		$event->console->addCommand(MigrateStatusCommand::class);
+		$event->console->addCommand(MigrateValidateCommand::class);
 		if ($this->app->hasExtension('data')) {
 			$event->console->addCommand(SchemaPushCommand::class);
 			$event->console->addCommand(SchemaDiffCommand::class);

@@ -243,12 +243,23 @@ try {
 
 ### Generate Migration
 
+By default, `schema:diff` compares `ON\Data\Definition\Registry` offline against `.snapshot.json` in your migrations directory and generates a forward-only portable PHP migration using `$ctx->schema()` blueprints:
+
 ```bash
-# Diff ON\Data\Definition\Registry against the live database and write a migration file
+# Generate a forward-only portable migration offline and update .snapshot.json
 php bin/console schema:diff create_users_table
 
-# Preview generated PHP without writing to disk
+# Preview generated PHP without writing migration files or updating .snapshot.json
 php bin/console schema:diff create_users_table --dry-run
+
+# Opt in to generating a down() rollback method (ReversibleMigrationInterface)
+php bin/console schema:diff create_users_table --reversible
+
+# Diff against the live database instead of .snapshot.json
+php bin/console schema:diff sync_live --from-db
+
+# Emit dialect-specific raw SQL statements (offline with --dialect or inferred from connection)
+php bin/console schema:diff create_users_table --sql --dialect=pgsql
 
 # Create a blank migration for custom SQL or PHP data backfills
 php bin/console schema:diff backfill_user_roles --empty
@@ -256,13 +267,14 @@ php bin/console schema:diff backfill_user_roles --empty
 
 ### Migration File
 
-Generated and custom migrations are anonymous PHP classes in `YYYYMMDD_HHMMSS_<slug>.php` extending `ON\DB\Migration\AbstractMigration`:
+Generated and custom migrations are anonymous PHP classes in `YYYYMMDD_HHMMSS_<slug>.php` extending `ON\DB\Migration\AbstractMigration`. Forward-only is the default (`MigrationInterface` only requires `up()`), keeping migrations focused and avoiding lossy or broken automatic rollbacks. To support `db:migrate:down`, implement `ON\DB\Migration\ReversibleMigrationInterface`:
 
 ```php
 <?php
 
 declare(strict_types=1);
 
+use ON\Data\Database\Schema\Blueprint\TableBlueprint;
 use ON\DB\Migration\AbstractMigration;
 use ON\DB\Migration\MigrationContext;
 
@@ -274,34 +286,40 @@ return new class () extends AbstractMigration {
 
     public function up(MigrationContext $ctx): void
     {
-        $ctx->sql('CREATE TABLE "users" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "name" VARCHAR(255) NOT NULL, "email" VARCHAR(255) NOT NULL)');
-    }
-
-    public function down(MigrationContext $ctx): void
-    {
-        $ctx->sql('DROP TABLE "users"');
+        $ctx->schema()->createTable('users', static function (TableBlueprint $table): void {
+            $table->id();
+            $table->string('name');
+            $table->string('email')->unique();
+        });
     }
 };
 ```
 
-`MigrationContext` provides `$ctx->sql($sql, $params)`, `$ctx->fetchAll(...)`, `$ctx->fetchOne(...)`, `$ctx->pdo()`, `$ctx->connection()`, `$ctx->family()`, and `$ctx->tablePrefix()`. Migrations requiring SQLite table rebuilds automatically override `requiresForeignKeysDisabled(): bool` to `true`, so `MigrationRunner` disables `PRAGMA foreign_keys` outside the transaction, executes the rebuild, verifies `PRAGMA foreign_key_check`, and restores `PRAGMA foreign_keys = ON`.
+`MigrationContext` provides `$ctx->schema()` (`ON\Data\Database\Schema\Blueprint\SchemaBuilder` with `createTable()`, `alterTable()`, `dropTable()`, and `hasTable()`), `$ctx->sql($sql, $params)`, `$ctx->fetchAll(...)`, `$ctx->fetchOne(...)`, `$ctx->pdo()`, `$ctx->connection()`, `$ctx->family()`, and `$ctx->tablePrefix()`. Migrations requiring SQLite table rebuilds automatically override `requiresForeignKeysDisabled(): bool` to `true`, so `MigrationRunner` disables `PRAGMA foreign_keys` outside the transaction, executes the rebuild, verifies `PRAGMA foreign_key_check`, and restores `PRAGMA foreign_keys = ON`.
 
-### Run Migrations
+### Run & Validate Migrations
+
+`MigrationRunner` records a comment- and whitespace-normalized SHA-256 checksum for every executed migration and validates previously executed files before running pending ones:
 
 ```bash
-# Run all pending migrations (auto-creates tracking table)
+# Validate executed migrations and run pending ones (auto-creates tracking table)
 php bin/console db:migrate:up
 php bin/console migrate
 php bin/console db:migrate:all
 
-# Limit number of migrations executed
+# Limit number of migrations executed, or bypass checksum validation for one run
 php bin/console db:migrate:up --step=1
+php bin/console db:migrate:up --no-validate
 
-# Rollback last migration (or --step=N / entire latest --batch)
+# Explicitly verify checksums or update stored hashes after an intentional edit
+php bin/console db:migrate:validate
+php bin/console db:migrate:validate --rehash
+
+# Rollback last reversible migration (or --step=N / entire latest --batch)
 php bin/console db:migrate:down
 php bin/console db:migrate:down --batch
 
-# Show executed/pending migrations and Registry schema drift
+# Show executed/pending migrations, checksum warnings, and Registry schema drift
 php bin/console db:migrate:status
 ```
 

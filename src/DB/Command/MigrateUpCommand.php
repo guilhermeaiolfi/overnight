@@ -31,7 +31,8 @@ class MigrateUpCommand extends Command
 			->setAliases(['migrate', 'db:migrate:all'])
 			->setDescription('Run pending database migrations. Aliases: migrate, db:migrate:all')
 			->addOption('step', null, InputOption::VALUE_REQUIRED, 'Maximum number of pending migrations to execute.')
-			->addOption('database', null, InputOption::VALUE_REQUIRED, 'Target database connection name from DatabaseConfig.');
+			->addOption('database', null, InputOption::VALUE_REQUIRED, 'Target database connection name from DatabaseConfig.')
+			->addOption('no-validate', null, InputOption::VALUE_NONE, 'Skip migration integrity checksum validation before executing.');
 	}
 
 	protected function execute(InputInterface $input, OutputInterface $output): int
@@ -52,6 +53,7 @@ class MigrateUpCommand extends Command
 
 		$requestedDb = $input->getOption('database');
 		$requestedDb = is_string($requestedDb) ? $requestedDb : null;
+		$validate = ! (bool) $input->getOption('no-validate');
 
 		['connection' => $connection] = DatabaseCommandHelper::resolveConnection(
 			$this->databaseManager,
@@ -61,7 +63,7 @@ class MigrateUpCommand extends Command
 		);
 		$migrationConfig = DatabaseCommandHelper::resolveMigrationConfig($this->dbCfg);
 		$runner = new MigrationRunner($connection, $migrationConfig);
-		$applied = $runner->migrateUp($step);
+		$applied = $runner->migrateUp($step, validate: $validate);
 
 		if ($applied === []) {
 			$io->success('Database migrations are already up to date.');

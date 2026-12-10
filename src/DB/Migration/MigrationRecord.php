@@ -12,6 +12,7 @@ final readonly class MigrationRecord
 		public int $batch,
 		public string $executedAt,
 		public int $executionTimeMs,
+		public string $checksum = '',
 	) {
 	}
 }

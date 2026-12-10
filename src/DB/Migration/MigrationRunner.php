@@ -64,12 +64,98 @@ final class MigrationRunner
 	}
 
 	/**
+	 * @return list<MigrationValidationIssue>
+	 */
+	public function validate(): array
+	{
+		if (! $this->repository->tableExists()) {
+			return [];
+		}
+
+		$executed = $this->repository->getExecutedRecords();
+		$filesByVersion = [];
+		foreach ($this->repository->discoverFiles() as $file) {
+			$filesByVersion[$file->version] = $file;
+		}
+
+		$issues = [];
+		foreach ($executed as $record) {
+			if ($record->checksum === '') {
+				continue;
+			}
+
+			$file = $filesByVersion[$record->version] ?? null;
+			if ($file === null) {
+				$issues[] = new MigrationValidationIssue(
+					version: $record->version,
+					reason: MigrationValidationIssue::REASON_MISSING_FILE,
+					expectedChecksum: $record->checksum,
+				);
+
+				continue;
+			}
+
+			$actualChecksum = $file->checksum();
+			if (! hash_equals($record->checksum, $actualChecksum)) {
+				$issues[] = new MigrationValidationIssue(
+					version: $record->version,
+					reason: MigrationValidationIssue::REASON_MODIFIED,
+					expectedChecksum: $record->checksum,
+					actualChecksum: $actualChecksum,
+				);
+			}
+		}
+
+		return $issues;
+	}
+
+	public function rehash(): int
+	{
+		if (! $this->repository->tableExists()) {
+			return 0;
+		}
+
+		$filesByVersion = [];
+		foreach ($this->repository->discoverFiles() as $file) {
+			$filesByVersion[$file->version] = $file;
+		}
+
+		$updated = 0;
+		foreach ($this->repository->getExecutedRecords() as $record) {
+			$file = $filesByVersion[$record->version] ?? null;
+			if ($file === null) {
+				continue;
+			}
+
+			$actualChecksum = $file->checksum();
+			if ($record->checksum === '' || ! hash_equals($record->checksum, $actualChecksum)) {
+				$this->repository->updateChecksum($record->version, $actualChecksum);
+				$updated++;
+			}
+		}
+
+		return $updated;
+	}
+
+	/**
 	 * @return list<MigrationRecord>
 	 */
-	public function migrateUp(?int $step = null): array
+	public function migrateUp(?int $step = null, bool $validate = true): array
 	{
 		if ($step !== null && $step < 1) {
 			throw new InvalidArgumentException('Migration step count must be at least 1.');
+		}
+
+		if ($validate) {
+			$issues = $this->validate();
+			if ($issues !== []) {
+				$versions = implode(', ', array_map(static fn (MigrationValidationIssue $i): string => $i->version, $issues));
+
+				throw new RuntimeException(sprintf(
+					'Migration integrity validation failed for: %s. Run "db:migrate:validate --rehash" to accept intentional changes or pass --no-validate.',
+					$versions,
+				));
+			}
 		}
 
 		$this->repository->ensureTable();
@@ -87,6 +173,7 @@ final class MigrationRunner
 
 		foreach ($pending as $file) {
 			$migration = $file->load();
+			$checksum = $file->checksum();
 			$start = hrtime(true);
 			$this->executeMigration($migration, 'up');
 			$elapsedMs = (int) max(0, intdiv(hrtime(true) - $start, 1_000_000));
@@ -97,6 +184,7 @@ final class MigrationRunner
 				batch: $batch,
 				executedAt: gmdate('Y-m-d H:i:s'),
 				executionTimeMs: $elapsedMs,
+				checksum: $checksum,
 			);
 			$this->repository->recordExecuted($record);
 			$applied[] = $record;
@@ -151,6 +239,14 @@ final class MigrationRunner
 			}
 
 			$migration = $file->load();
+			if (! $migration instanceof ReversibleMigrationInterface) {
+				throw new RuntimeException(sprintf(
+					'Cannot roll back forward-only migration "%s" (must implement %s).',
+					$record->version,
+					ReversibleMigrationInterface::class,
+				));
+			}
+
 			$this->executeMigration($migration, 'down');
 			$this->repository->deleteExecuted($record->version);
 			$rolledBack[] = $record;
@@ -169,7 +265,9 @@ final class MigrationRunner
 				return;
 			}
 
-			$migration->down($ctx);
+			if ($migration instanceof ReversibleMigrationInterface) {
+				$migration->down($ctx);
+			}
 		};
 
 		$family = $this->connection->family();

@@ -119,5 +119,6 @@ Key rules:
 
 - `PdoDatabase` — default PDO wrapper (`prefix`, `insert_returning`) backing `ON\Data` (`DataRuntime`, `SchemaSynchronizer`) and native migrations (`ON\DB\Migration\*`)
 - `CycleDatabase` — optional Cycle ORM wrapper (`composer require cycle/orm cycle/schema-builder`)
-- CLI commands: `schema:push`, `schema:diff`, `db:migrate:up` (aliases `migrate`, `db:migrate:all`), `db:migrate:down`, `db:migrate:status`
+- Native migrations: forward-only by default (`MigrationInterface` / `AbstractMigration`, opt-in `ReversibleMigrationInterface`), portable `$ctx->schema()` blueprints, offline `.snapshot.json` diffing, and token-normalized checksum validation
+- CLI commands: `schema:push`, `schema:diff`, `db:migrate:up` (aliases `migrate`, `db:migrate:all`), `db:migrate:down`, `db:migrate:status`, `db:migrate:validate`
 - Access: `$this->app->container->get(DatabaseManager::class)->getDatabase()`

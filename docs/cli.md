@@ -61,26 +61,36 @@ php bin/console schema:push
 php bin/console schema:push --dry-run
 php bin/console schema:push --accept-data-loss --force --database=default
 
-# Generate a PHP migration file from ON\Data Registry diff (or blank via --empty)
+# Generate a forward-only portable PHP migration offline against .snapshot.json
 php bin/console schema:diff create_users_table
 php bin/console schema:diff create_users_table --dry-run
+php bin/console schema:diff create_users_table --reversible
 php bin/console schema:diff backfill_roles --empty
 
-# Run all pending migrations (or limit with --step)
+# Diff against a live database or emit dialect-specific raw SQL
+php bin/console schema:diff sync_prod --from-db
+php bin/console schema:diff create_users_table --sql --dialect=pgsql
+
+# Run pending migrations (validates executed migration checksums first unless --no-validate)
 php bin/console db:migrate:up
 php bin/console migrate --step=1
+php bin/console db:migrate:up --no-validate
 php bin/console db:migrate:all
 
-# Rollback last migration or last batch
+# Verify executed migration checksums (or rehash after intentional edits)
+php bin/console db:migrate:validate
+php bin/console db:migrate:validate --rehash
+
+# Rollback last reversible migration or latest batch
 php bin/console db:migrate:down
 php bin/console db:migrate:down --step=2
 php bin/console db:migrate:down --batch
 
-# Show executed/pending migrations and schema drift against ON\Data Registry
+# Show executed/pending migrations, checksum warnings, and schema drift against ON\Data Registry
 php bin/console db:migrate:status
 ```
 
-The `db:migrate:up` command (with aliases `migrate` and `db:migrate:all`) runs all pending migrations by default and auto-creates the tracking table (`migrations` by default, prefix-aware) when needed.
+The `db:migrate:up` command (with aliases `migrate` and `db:migrate:all`) validates executed migration checksums, runs pending migrations, and auto-creates the tracking table (`migrations` by default, prefix-aware) when needed.
 
 ## Creating Commands
 

@@ -6,9 +6,11 @@ namespace ON\DB\Migration;
 
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
+use ON\Data\Database\Schema\DatabaseSchema;
 use ON\Data\Database\Schema\Exception\UnsupportedDialectException;
 use ON\Data\Database\Schema\SchemaNaming;
 use ON\Data\Database\Sql\Dialect\DialectFactory;
+use RuntimeException;
 
 final class MigrationRepository
 {
@@ -28,6 +30,68 @@ final class MigrationRepository
 	public function quotedTableName(): string
 	{
 		return DialectFactory::forConnection($this->connection)->quoteIdentifier($this->tableName());
+	}
+
+	public function snapshotPath(): string
+	{
+		return self::snapshotPathFor($this->config->getDirectory());
+	}
+
+	public function hasSnapshot(): bool
+	{
+		return is_file($this->snapshotPath());
+	}
+
+	public function loadSnapshot(): ?DatabaseSchema
+	{
+		return self::readSnapshot($this->config->getDirectory());
+	}
+
+	public function saveSnapshot(DatabaseSchema $schema): void
+	{
+		self::writeSnapshot($this->config->getDirectory(), $schema);
+	}
+
+	public static function readSnapshot(string $directory): ?DatabaseSchema
+	{
+		$path = self::snapshotPathFor($directory);
+		if (! is_file($path)) {
+			return null;
+		}
+
+		$contents = @file_get_contents($path);
+		if ($contents === false) {
+			throw new RuntimeException(sprintf('Unable to read schema snapshot "%s".', $path));
+		}
+
+		$decoded = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
+		if (! is_array($decoded)) {
+			throw new RuntimeException(sprintf('Invalid schema snapshot format in "%s".', $path));
+		}
+
+		return DatabaseSchema::fromArray($decoded);
+	}
+
+	public static function writeSnapshot(string $directory, DatabaseSchema $schema): string
+	{
+		if (! is_dir($directory) && ! @mkdir($directory, 0755, true) && ! is_dir($directory)) {
+			throw new RuntimeException(sprintf('Unable to create migration directory "%s".', $directory));
+		}
+
+		$json = json_encode($schema->toArray(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+		$json = str_replace("\r\n", "\n", $json);
+		$path = self::snapshotPathFor($directory);
+
+		if (file_put_contents($path, $json) !== strlen($json)) {
+			throw new RuntimeException(sprintf('Unable to write schema snapshot "%s".', $path));
+		}
+
+		return $path;
+	}
+
+	private static function snapshotPathFor(string $directory): string
+	{
+		return rtrim($directory, '/\\') . DIRECTORY_SEPARATOR . '.snapshot.json';
 	}
 
 	public function tableExists(): bool
@@ -66,7 +130,7 @@ final class MigrationRepository
 
 		$table = $this->quotedTableName();
 		$this->connection->execute(sprintf(
-			"CREATE TABLE IF NOT EXISTS %s (version VARCHAR(255) NOT NULL PRIMARY KEY, description VARCHAR(255) NOT NULL DEFAULT '', batch INTEGER NOT NULL, executed_at VARCHAR(32) NOT NULL, execution_time_ms INTEGER NOT NULL DEFAULT 0)",
+			"CREATE TABLE IF NOT EXISTS %s (version VARCHAR(255) NOT NULL PRIMARY KEY, description VARCHAR(255) NOT NULL DEFAULT '', batch INTEGER NOT NULL, executed_at VARCHAR(32) NOT NULL, execution_time_ms INTEGER NOT NULL DEFAULT 0, checksum VARCHAR(64) NOT NULL DEFAULT '')",
 			$table,
 		));
 	}
@@ -122,7 +186,7 @@ final class MigrationRepository
 		}
 
 		$rows = $this->connection->fetchAll(sprintf(
-			'SELECT version, description, batch, executed_at, execution_time_ms FROM %s ORDER BY batch ASC, version ASC',
+			'SELECT version, description, batch, executed_at, execution_time_ms, checksum FROM %s ORDER BY batch ASC, version ASC',
 			$this->quotedTableName(),
 		));
 
@@ -135,6 +199,7 @@ final class MigrationRepository
 				batch: (int) ($folded['batch'] ?? 0),
 				executedAt: (string) ($folded['executed_at'] ?? ''),
 				executionTimeMs: (int) ($folded['execution_time_ms'] ?? 0),
+				checksum: (string) ($folded['checksum'] ?? ''),
 			);
 		}
 
@@ -168,7 +233,7 @@ final class MigrationRepository
 
 		$this->connection->execute(
 			sprintf(
-				'INSERT INTO %s (version, description, batch, executed_at, execution_time_ms) VALUES (?, ?, ?, ?, ?)',
+				'INSERT INTO %s (version, description, batch, executed_at, execution_time_ms, checksum) VALUES (?, ?, ?, ?, ?, ?)',
 				$this->quotedTableName(),
 			),
 			[
@@ -177,7 +242,16 @@ final class MigrationRepository
 				$record->batch,
 				$record->executedAt,
 				$record->executionTimeMs,
+				$record->checksum,
 			],
+		);
+	}
+
+	public function updateChecksum(string $version, string $checksum): void
+	{
+		$this->connection->execute(
+			sprintf('UPDATE %s SET checksum = ? WHERE version = ?', $this->quotedTableName()),
+			[$checksum, $version],
 		);
 	}
 

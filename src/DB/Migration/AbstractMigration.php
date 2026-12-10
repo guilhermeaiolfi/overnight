@@ -22,6 +22,4 @@ abstract class AbstractMigration implements MigrationInterface
 	}
 
 	abstract public function up(MigrationContext $ctx): void;
-
-	abstract public function down(MigrationContext $ctx): void;
 }

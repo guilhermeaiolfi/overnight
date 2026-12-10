@@ -12,6 +12,7 @@ use ON\Data\Database\Pdo\PdoConnection;
 use ON\DB\Migration\MigrationConfig;
 use ON\DB\Migration\MigrationRecord;
 use ON\DB\Migration\MigrationRunner;
+use ON\DB\Migration\MigrationValidationIssue;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -70,8 +71,9 @@ declare(strict_types=1);
 
 use ON\DB\Migration\AbstractMigration;
 use ON\DB\Migration\MigrationContext;
+use ON\DB\Migration\ReversibleMigrationInterface;
 
-return new class () extends AbstractMigration {
+return new class () extends AbstractMigration implements ReversibleMigrationInterface {
 	public function description(): string
 	{
 		return 'Create users table';
@@ -102,8 +104,9 @@ declare(strict_types=1);
 
 use ON\DB\Migration\AbstractMigration;
 use ON\DB\Migration\MigrationContext;
+use ON\DB\Migration\ReversibleMigrationInterface;
 
-return new class () extends AbstractMigration {
+return new class () extends AbstractMigration implements ReversibleMigrationInterface {
 	public function description(): string
 	{
 		return 'Backfill user role via PHP';
@@ -170,8 +173,9 @@ declare(strict_types=1);
 
 use ON\DB\Migration\AbstractMigration;
 use ON\DB\Migration\MigrationContext;
+use ON\DB\Migration\ReversibleMigrationInterface;
 
-return new class () extends AbstractMigration {
+return new class () extends AbstractMigration implements ReversibleMigrationInterface {
 	public function up(MigrationContext $ctx): void
 	{
 		$ctx->sql('CREATE INDEX idx_users_name ON ' . $ctx->tablePrefix() . 'users (name)');
@@ -217,10 +221,6 @@ return new class () extends AbstractMigration {
 	{
 		$ctx->sql('CREATE TABLE tmp_items (id INTEGER PRIMARY KEY)');
 		throw new RuntimeException('Simulated migration failure');
-	}
-
-	public function down(MigrationContext $ctx): void
-	{
 	}
 };
 PHP,
@@ -277,10 +277,6 @@ return new class () extends AbstractMigration {
 		$ctx->sql('DROP TABLE authors');
 		$ctx->sql('ALTER TABLE authors_new RENAME TO authors');
 	}
-
-	public function down(MigrationContext $ctx): void
-	{
-	}
 };
 PHP,
 		);
@@ -309,10 +305,6 @@ return new class () extends AbstractMigration {
 	public function up(MigrationContext $ctx): void
 	{
 		$ctx->sql('DELETE FROM authors WHERE id = 1');
-	}
-
-	public function down(MigrationContext $ctx): void
-	{
 	}
 };
 PHP,
@@ -474,11 +466,6 @@ return new class () extends AbstractMigration {
 	{
 		$ctx->sql('ALTER TABLE users ADD COLUMN bio TEXT NULL');
 	}
-
-	public function down(MigrationContext $ctx): void
-	{
-		$ctx->sql('ALTER TABLE users DROP COLUMN bio');
-	}
 };
 PHP,
 		);
@@ -514,6 +501,217 @@ PHP,
 		$this->expectException(RuntimeException::class);
 		$this->expectExceptionMessage('migration file was not found');
 		$runner->migrateDown(1);
+	}
+
+	public function testMigrateDownRejectsForwardOnlyMigration(): void
+	{
+		$connection = new PdoConnection(new PDO('sqlite::memory:'));
+		$runner = new MigrationRunner($connection, new MigrationConfig($this->tempDir));
+
+		$this->writeMigration(
+			'20260101_000001_forward_only',
+			<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+	public function up(MigrationContext $ctx): void
+	{
+		$ctx->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY)');
+	}
+};
+PHP,
+		);
+
+		$applied = $runner->migrateUp();
+		$this->assertCount(1, $applied);
+		$this->assertNotSame('', $applied[0]->checksum);
+
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage('forward-only');
+		$runner->migrateDown(1);
+	}
+
+	public function testChecksumValidationIgnoresFormattingDetectsEditsBlocksUpAndRehashes(): void
+	{
+		$connection = new PdoConnection(new PDO('sqlite::memory:'));
+		$runner = new MigrationRunner($connection, new MigrationConfig($this->tempDir));
+
+		$path = $this->writeMigration(
+			'20260101_000001_create_items',
+			<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+	public function up(MigrationContext $ctx): void
+	{
+		$ctx->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)');
+	}
+};
+PHP,
+		);
+
+		$runner->migrateUp();
+		$this->assertSame([], $runner->validate());
+
+		// Editing only comments/whitespace keeps the normalized token checksum unchanged.
+		file_put_contents(
+			$path,
+			<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+	public function up(MigrationContext $ctx): void
+	{
+		// Explanatory comment should not trigger drift
+		$ctx->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)');
+	}
+};
+PHP,
+		);
+		$this->assertSame([], $runner->validate());
+
+		// Modifying actual SQL changes the checksum and blocks further migrateUp() unless --no-validate or --rehash.
+		file_put_contents(
+			$path,
+			<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+	public function up(MigrationContext $ctx): void
+	{
+		$ctx->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT)');
+	}
+};
+PHP,
+		);
+
+		$issues = $runner->validate();
+		$this->assertCount(1, $issues);
+		$this->assertSame('20260101_000001_create_items', $issues[0]->version);
+		$this->assertSame(MigrationValidationIssue::REASON_MODIFIED, $issues[0]->reason);
+		$this->assertNotSame($issues[0]->expectedChecksum, $issues[0]->actualChecksum);
+
+		$this->writeMigration(
+			'20260101_000002_second',
+			<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+	public function up(MigrationContext $ctx): void
+	{
+		$ctx->sql('CREATE TABLE second_items (id INTEGER PRIMARY KEY)');
+	}
+};
+PHP,
+		);
+
+		try {
+			$runner->migrateUp();
+			$this->fail('Expected validation failure before running second migration.');
+		} catch (RuntimeException $e) {
+			$this->assertStringContainsString('validation failed', $e->getMessage());
+		}
+
+		// Explicitly skipping validation allows pending migrations to run.
+		$applied = $runner->migrateUp(validate: false);
+		$this->assertCount(1, $applied);
+		$this->assertSame('20260101_000002_second', $applied[0]->version);
+
+		// Rehash updates stored checksum and clears validation errors.
+		$this->assertSame(1, $runner->rehash());
+		$this->assertSame([], $runner->validate());
+	}
+
+	public function testContextSchemaBuilderExecutesPortableCreateAndSqliteRebuildInsideForeignKeyTransaction(): void
+	{
+		$pdo = new PDO('sqlite::memory:');
+		$pdo->exec('PRAGMA foreign_keys = ON');
+		$connection = new PdoConnection($pdo, tablePrefix: 'app_');
+		$runner = new MigrationRunner($connection, new MigrationConfig($this->tempDir));
+
+		$this->writeMigration(
+			'20260101_000001_create_posts',
+			<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+	public function up(MigrationContext $ctx): void
+	{
+		$ctx->schema()->createTable('posts', function ($table): void {
+			$table->id();
+			$table->string('title', 150);
+			$table->string('slug', 150)->unique();
+		});
+	}
+};
+PHP,
+		);
+
+		$this->writeMigration(
+			'20260101_000002_alter_posts_rebuild',
+			<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use ON\Data\Mapper\StorageType;
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+	public function requiresForeignKeysDisabled(): bool
+	{
+		return true;
+	}
+
+	public function up(MigrationContext $ctx): void
+	{
+		$ctx->schema()->alterTable('posts', function ($table): void {
+			$table->alterColumn('title', StorageType::string(255))->nullable();
+			$table->addColumn('body', StorageType::text())->nullable();
+		});
+	}
+};
+PHP,
+		);
+
+		$applied = $runner->migrateUp();
+		$this->assertCount(2, $applied);
+		$this->assertSame(1, (int) ($connection->fetchOne('PRAGMA foreign_keys')['foreign_keys'] ?? 0));
+
+		$connection->execute("INSERT INTO app_posts (id, title, slug, body) VALUES (1, NULL, 'hello', 'world')");
+		$row = $connection->fetchOne('SELECT title, slug, body FROM app_posts WHERE id = 1');
+		$this->assertSame(['title' => null, 'slug' => 'hello', 'body' => 'world'], $row);
 	}
 
 	private function writeMigration(string $version, string $content): string

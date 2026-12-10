@@ -18,6 +18,7 @@ use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\DB\Command\MigrateDownCommand;
 use ON\DB\Command\MigrateStatusCommand;
 use ON\DB\Command\MigrateUpCommand;
+use ON\DB\Command\MigrateValidateCommand;
 use ON\DB\Command\SchemaDiffCommand;
 use ON\DB\Command\SchemaPushCommand;
 use ON\DB\DatabaseConfig;
@@ -161,20 +162,26 @@ final class SchemaCommandsTest extends TestCase
 
 		$gateway = ConversionGateway::createDefault();
 
-		// --dry-run and --empty on schema:diff.
+		// --dry-run and --empty on schema:diff (does not write migration or .snapshot.json).
 		$diffCommand = new SchemaDiffCommand($manager, $dbConfig, $registry, $gateway, $app);
 		$diffTester = new CommandTester($diffCommand);
 
 		$this->assertSame(Command::SUCCESS, $diffTester->execute(['name' => 'dry', '--dry-run' => true]));
-		$this->assertStringContainsString('extends AbstractMigration', $diffTester->getDisplay());
+		$this->assertStringContainsString('$ctx->schema()->createTable(', $diffTester->getDisplay());
+		$this->assertStringNotContainsString('ReversibleMigrationInterface', $diffTester->getDisplay());
 		$this->assertDirectoryDoesNotExist($migrationsDir);
 
-		// Generate real migration file.
-		$this->assertSame(Command::SUCCESS, $diffTester->execute(['name' => 'create_post']));
+		// Generate real reversible migration file + .snapshot.json.
+		$this->assertSame(Command::SUCCESS, $diffTester->execute(['name' => 'create_post', '--reversible' => true]));
 		$files = glob($migrationsDir . '/*_create_post.php') ?: [];
 		$this->assertCount(1, $files);
+		$this->assertFileExists($migrationsDir . '/.snapshot.json');
 
-		// Re-running schema:diff? Wait: DB hasn't migrated yet, so diff still exists. Test empty template too.
+		// Immediate re-run compares against .snapshot.json -> no changes even before db:migrate:up!
+		$this->assertSame(Command::SUCCESS, $diffTester->execute([]));
+		$this->assertStringContainsString('No schema changes detected', $diffTester->getDisplay());
+
+		// Empty template test.
 		$this->assertSame(Command::SUCCESS, $diffTester->execute(['name' => 'seed_data', '--empty' => true, '--dry-run' => true]));
 		$this->assertStringContainsString('Add forward migration statements here', $diffTester->getDisplay());
 
@@ -189,28 +196,26 @@ final class SchemaCommandsTest extends TestCase
 		$console = new ConsoleApplication();
 		$upCommand = new MigrateUpCommand($manager, $dbConfig, $app);
 		$downCommand = new MigrateDownCommand($manager, $dbConfig, $app);
-		$console->addCommands([$upCommand, $downCommand, $statusCommand]);
+		$validateCommand = new MigrateValidateCommand($manager, $dbConfig, $app);
+		$console->addCommands([$upCommand, $downCommand, $statusCommand, $validateCommand]);
 
 		$this->assertTrue($console->has('migrate'));
 		$this->assertTrue($console->has('db:migrate:all'));
 		$this->assertTrue($console->has('db:migrate:up'));
+		$this->assertTrue($console->has('db:migrate:validate'));
 
 		$upTester = new CommandTester($upCommand);
 		$this->assertSame(Command::SUCCESS, $upTester->execute([]));
 		$this->assertStringContainsString('Executed 1 migration', $upTester->getDisplay());
 
-		// Running schema:diff again reports no changes.
-		$this->assertSame(Command::SUCCESS, $diffTester->execute([]));
-		$this->assertStringContainsString('No schema changes detected', $diffTester->getDisplay());
-
 		// Status now reports database is in sync.
 		$this->assertSame(Command::SUCCESS, $statusTester->execute([]));
 		$this->assertStringContainsString('database is in sync', $statusTester->getDisplay());
 
-		// Mutate registry (change column maxLength -> triggers SQLite 12-step rebuild) and generate second migration.
+		// Mutate registry (change column maxLength -> triggers SQLite 12-step rebuild) and generate second reversible migration.
 		$registry->getCollection('post')->getField('title')->maxLength(255)->nullable(true);
 		// Ensure second file gets a distinct timestamp/name and runs as batch 2.
-		$this->assertSame(Command::SUCCESS, $diffTester->execute(['name' => 'alter_post']));
+		$this->assertSame(Command::SUCCESS, $diffTester->execute(['name' => 'alter_post', '--reversible' => true]));
 		$alterFiles = glob($migrationsDir . '/*_alter_post.php') ?: [];
 		$this->assertCount(1, $alterFiles);
 
@@ -234,6 +239,168 @@ final class SchemaCommandsTest extends TestCase
 
 		$this->assertSame(Command::SUCCESS, $statusTester->execute([]));
 		$this->assertStringContainsString('Schema drift:', $statusTester->getDisplay());
+	}
+
+	public function testSchemaDiffWorksOfflineWithoutConfiguredDatabasesAndSupportsSqlDialectAndFromDb(): void
+	{
+		$migrationsDir = $this->tempDir . '/offline-migrations';
+		$emptyDbConfig = new DatabaseConfig();
+		$emptyDbConfig->setMigrationConfig(new MigrationConfig($migrationsDir, 'migrations'));
+
+		$emptyContainer = new Container();
+		$emptyContainer->set(DatabaseConfig::class, $emptyDbConfig);
+		$emptyManager = new DatabaseManager($emptyDbConfig, $emptyContainer, new DatabaseStore());
+
+		$registry = new Registry();
+		$registry->collection('article')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('title', 'string')->maxLength(120)->end()
+			->end();
+
+		$app = $this->createMock(Application::class);
+		$app->method('isDebug')->willReturn(true);
+		$app->method('hasExtension')->willReturn(false);
+		$gateway = ConversionGateway::createDefault();
+
+		$offlineDiff = new SchemaDiffCommand($emptyManager, $emptyDbConfig, $registry, $gateway, $app);
+		$offlineTester = new CommandTester($offlineDiff);
+
+		// --dialect without --sql is rejected cleanly.
+		$this->assertSame(Command::FAILURE, $offlineTester->execute(['--dialect' => 'pgsql']));
+		$this->assertStringContainsString('only be used together with --sql', $offlineTester->getDisplay());
+
+		// --sql --dialect=pgsql generates offline SQL without any DB configured.
+		$this->assertSame(Command::SUCCESS, $offlineTester->execute([
+			'name' => 'pg_init',
+			'--sql' => true,
+			'--dialect' => 'pgsql',
+			'--dry-run' => true,
+		]));
+		$this->assertStringContainsString('CREATE TABLE "article"', $offlineTester->getDisplay());
+
+		// Default portable schema:diff succeeds offline and saves .snapshot.json.
+		$this->assertSame(Command::SUCCESS, $offlineTester->execute(['name' => 'init_article']));
+		$this->assertFileExists($migrationsDir . '/.snapshot.json');
+		$this->assertCount(1, glob($migrationsDir . '/*_init_article.php') ?: []);
+
+		// With an empty live SQLite DB, --from-db still sees the diff even though .snapshot.json already matches.
+		$liveDbConfig = new DatabaseConfig();
+		$liveDbConfig->setMigrationConfig(new MigrationConfig($migrationsDir, 'migrations'));
+		$liveDbConfig->addDatabase('main', 'sqlite:' . $this->tempDir . '/live.sqlite');
+
+		$liveContainer = new Container();
+		$liveContainer->set(DatabaseConfig::class, $liveDbConfig);
+		$liveManager = new DatabaseManager($liveDbConfig, $liveContainer, new DatabaseStore());
+
+		$liveDiff = new SchemaDiffCommand($liveManager, $liveDbConfig, $registry, $gateway, $app);
+		$liveTester = new CommandTester($liveDiff);
+
+		$this->assertSame(Command::SUCCESS, $liveTester->execute([]));
+		$this->assertStringContainsString('No schema changes detected', $liveTester->getDisplay());
+
+		$this->assertSame(Command::SUCCESS, $liveTester->execute([
+			'name' => 'from_db',
+			'--from-db' => true,
+			'--dry-run' => true,
+		]));
+		$this->assertStringContainsString('$ctx->schema()->createTable(\'article\'', $liveTester->getDisplay());
+	}
+
+	public function testMigrateValidateCommandDetectsEditsWarnsInStatusBypassViaNoValidateAndRehashes(): void
+	{
+		$migrationsDir = $this->tempDir . '/validate-migrations';
+		$dbConfig = new DatabaseConfig();
+		$dbConfig->setMigrationConfig(new MigrationConfig($migrationsDir, 'migrations'));
+		$dbConfig->addDatabase('main', 'sqlite:' . $this->tempDir . '/validate.sqlite');
+
+		$container = new Container();
+		$container->set(DatabaseConfig::class, $dbConfig);
+		$manager = new DatabaseManager($dbConfig, $container, new DatabaseStore());
+
+		$app = $this->createMock(Application::class);
+		$app->method('isDebug')->willReturn(true);
+		$app->method('hasExtension')->willReturn(false);
+
+		mkdir($migrationsDir, 0777, true);
+		$firstPath = $migrationsDir . '/20260101_000001_init.php';
+		file_put_contents(
+			$firstPath,
+			<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+	public function up(MigrationContext $ctx): void
+	{
+		$ctx->sql('CREATE TABLE items (id INTEGER PRIMARY KEY)');
+	}
+};
+PHP,
+		);
+
+		$upTester = new CommandTester(new MigrateUpCommand($manager, $dbConfig, $app));
+		$validateTester = new CommandTester(new MigrateValidateCommand($manager, $dbConfig, $app));
+		$statusTester = new CommandTester(new MigrateStatusCommand($manager, $dbConfig, $app, $container));
+
+		$this->assertSame(Command::SUCCESS, $upTester->execute([]));
+		$this->assertSame(Command::SUCCESS, $validateTester->execute([]));
+		$this->assertStringContainsString('All executed migrations match their recorded checksums', $validateTester->getDisplay());
+
+		// Modify executed migration on disk.
+		file_put_contents(
+			$firstPath,
+			<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+	public function up(MigrationContext $ctx): void
+	{
+		$ctx->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, note TEXT)');
+	}
+};
+PHP,
+		);
+
+		$this->assertSame(Command::FAILURE, $validateTester->execute([]));
+		$this->assertStringContainsString('20260101_000001_init (modified after execution)', $validateTester->getDisplay());
+
+		$this->assertSame(Command::SUCCESS, $statusTester->execute([]));
+		$this->assertStringContainsString('modified checksums', $statusTester->getDisplay());
+
+		// Add second pending migration; running with --no-validate succeeds, then --rehash clears validation issues.
+		file_put_contents(
+			$migrationsDir . '/20260101_000002_more.php',
+			<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+	public function up(MigrationContext $ctx): void
+	{
+		$ctx->sql('CREATE TABLE more_items (id INTEGER PRIMARY KEY)');
+	}
+};
+PHP,
+		);
+
+		$this->assertSame(Command::SUCCESS, $upTester->execute(['--no-validate' => true]));
+		$this->assertSame(Command::SUCCESS, $validateTester->execute(['--rehash' => true]));
+		$this->assertStringContainsString('Updated checksum for 1 migration(s)', $validateTester->getDisplay());
+		$this->assertSame(Command::SUCCESS, $validateTester->execute([]));
 	}
 
 	public function testFullApplicationBootsWithPdoOnlyAndRegistersNativeSchemaCommands(): void
@@ -277,6 +444,7 @@ PHP,
 		$this->assertTrue($console->has('db:migrate:all'));
 		$this->assertTrue($console->has('db:migrate:down'));
 		$this->assertTrue($console->has('db:migrate:status'));
+		$this->assertTrue($console->has('db:migrate:validate'));
 
 		$statusTester = new CommandTester($console->find('db:migrate:status'));
 		$this->assertSame(Command::SUCCESS, $statusTester->execute([]));

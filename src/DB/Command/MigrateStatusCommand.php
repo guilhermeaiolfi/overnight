@@ -11,6 +11,7 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\DB\DatabaseConfig;
 use ON\DB\DatabaseManager;
 use ON\DB\Migration\MigrationRunner;
+use ON\DB\Migration\MigrationValidationIssue;
 use Psr\Container\ContainerInterface;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Helper\Table;
@@ -112,6 +113,18 @@ class MigrateStatusCommand extends Command
 				'%d executed migration(s) are missing their PHP files on disk: %s',
 				count($status->missingFiles),
 				implode(', ', array_map(static fn ($r): string => $r->version, $status->missingFiles)),
+			));
+		}
+
+		$modified = array_values(array_filter(
+			$runner->validate(),
+			static fn ($issue): bool => $issue->reason === MigrationValidationIssue::REASON_MODIFIED,
+		));
+		if ($modified !== []) {
+			$io->warning(sprintf(
+				'%d executed migration(s) have modified checksums: %s (run db:migrate:validate --rehash to accept).',
+				count($modified),
+				implode(', ', array_map(static fn ($i): string => $i->version, $modified)),
 			));
 		}
 
