@@ -6,8 +6,8 @@ namespace ON\DB\Migration;
 
 use DateTimeImmutable;
 use DateTimeZone;
-use ON\Data\Database\Schema\Blueprint\TableAlterBlueprint;
-use ON\Data\Database\Schema\Blueprint\TableBlueprint;
+use ON\Data\Database\Schema\Builder\AlterTableBuilder;
+use ON\Data\Database\Schema\Builder\TableBuilder;
 use ON\Data\Database\Schema\ColumnSchema;
 use ON\Data\Database\Schema\Ddl\DdlCompilerFactory;
 use ON\Data\Database\Schema\Ddl\DdlPlan;
@@ -314,10 +314,10 @@ PHP;
 		}
 
 		foreach ($orderedCreates as $create) {
-			$imports[TableBlueprint::class] = true;
+			$imports[TableBuilder::class] = true;
 			$table = $create->table;
 			$lines[] = sprintf(
-				"\t\t\$ctx->schema()->createTable(%s, static function (TableBlueprint \$table): void {",
+				"\t\t\$ctx->schema()->createTable(%s, static function (TableBuilder \$table): void {",
 				var_export($table->name, true),
 			);
 			foreach ($this->renderTableCreateStatements($table, $deferredByTable[$table->name] ?? [], $imports) as $stmtLine) {
@@ -344,9 +344,9 @@ PHP;
 	 */
 	private function appendAlterTableBlock(string $tableName, array $ops, array &$imports, array &$lines): void
 	{
-		$imports[TableAlterBlueprint::class] = true;
+		$imports[AlterTableBuilder::class] = true;
 		$lines[] = sprintf(
-			"\t\t\$ctx->schema()->alterTable(%s, static function (TableAlterBlueprint \$table): void {",
+			"\t\t\$ctx->schema()->alterTable(%s, static function (AlterTableBuilder \$table): void {",
 			var_export($tableName, true),
 		);
 		foreach ($this->renderTableAlterStatements($ops, $imports) as $stmtLine) {

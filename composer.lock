@@ -68,12 +68,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/guilhermeaiolfi/overnight-data.git",
-                "reference": "129b56fe4bb158266b77051a7e6688a861712572"
+                "reference": "233f29679f58b6166cb2bd3ff0372d087d4bdd96"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/129b56fe4bb158266b77051a7e6688a861712572",
-                "reference": "129b56fe4bb158266b77051a7e6688a861712572",
+                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/233f29679f58b6166cb2bd3ff0372d087d4bdd96",
+                "reference": "233f29679f58b6166cb2bd3ff0372d087d4bdd96",
                 "shasum": ""
             },
             "require": {
@@ -157,7 +157,7 @@
                 "source": "https://github.com/guilhermeaiolfi/overnight-data/tree/feat/schema-introspection-diff-ddl",
                 "issues": "https://github.com/guilhermeaiolfi/overnight-data/issues"
             },
-            "time": "2026-12-10T14:17:44+00:00"
+            "time": "2026-12-10T14:28:58+00:00"
         },
         {
             "name": "illuminate/collections",

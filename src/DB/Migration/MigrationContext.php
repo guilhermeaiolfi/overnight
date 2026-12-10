@@ -6,7 +6,7 @@ namespace ON\DB\Migration;
 
 use ON\Data\Database\ConnectionInterface;
 use ON\Data\Database\DatabaseFamily;
-use ON\Data\Database\Schema\Blueprint\SchemaBuilder;
+use ON\Data\Database\Schema\Builder\SchemaBuilder;
 use PDO;
 use RuntimeException;
 

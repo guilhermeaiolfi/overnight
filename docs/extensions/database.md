@@ -243,7 +243,7 @@ try {
 
 ### Generate Migration
 
-By default, `schema:diff` compares `ON\Data\Definition\Registry` offline against `.snapshot.json` in your migrations directory and generates a forward-only portable PHP migration using `$ctx->schema()` blueprints:
+By default, `schema:diff` compares `ON\Data\Definition\Registry` offline against `.snapshot.json` in your migrations directory and generates a forward-only portable PHP migration using `$ctx->schema()` builders:
 
 ```bash
 # Generate a forward-only portable migration offline and update .snapshot.json
@@ -274,7 +274,7 @@ Generated and custom migrations are anonymous PHP classes in `YYYYMMDD_HHMMSS_<s
 
 declare(strict_types=1);
 
-use ON\Data\Database\Schema\Blueprint\TableBlueprint;
+use ON\Data\Database\Schema\Builder\TableBuilder;
 use ON\DB\Migration\AbstractMigration;
 use ON\DB\Migration\MigrationContext;
 
@@ -286,7 +286,7 @@ return new class () extends AbstractMigration {
 
     public function up(MigrationContext $ctx): void
     {
-        $ctx->schema()->createTable('users', static function (TableBlueprint $table): void {
+        $ctx->schema()->createTable('users', static function (TableBuilder $table): void {
             $table->id();
             $table->string('name');
             $table->string('email')->unique();
@@ -295,7 +295,7 @@ return new class () extends AbstractMigration {
 };
 ```
 
-`MigrationContext` provides `$ctx->schema()` (`ON\Data\Database\Schema\Blueprint\SchemaBuilder` with `createTable()`, `alterTable()`, `dropTable()`, and `hasTable()`), `$ctx->sql($sql, $params)`, `$ctx->fetchAll(...)`, `$ctx->fetchOne(...)`, `$ctx->pdo()`, `$ctx->connection()`, `$ctx->family()`, and `$ctx->tablePrefix()`. Migrations requiring SQLite table rebuilds automatically override `requiresForeignKeysDisabled(): bool` to `true`, so `MigrationRunner` disables `PRAGMA foreign_keys` outside the transaction, executes the rebuild, verifies `PRAGMA foreign_key_check`, and restores `PRAGMA foreign_keys = ON`.
+`MigrationContext` provides `$ctx->schema()` (`ON\Data\Database\Schema\Builder\SchemaBuilder` with `createTable()`, `alterTable()`, `dropTable()`, and `hasTable()`), `$ctx->sql($sql, $params)`, `$ctx->fetchAll(...)`, `$ctx->fetchOne(...)`, `$ctx->pdo()`, `$ctx->connection()`, `$ctx->family()`, and `$ctx->tablePrefix()`. Migrations requiring SQLite table rebuilds automatically override `requiresForeignKeysDisabled(): bool` to `true`, so `MigrationRunner` disables `PRAGMA foreign_keys` outside the transaction, executes the rebuild, verifies `PRAGMA foreign_key_check`, and restores `PRAGMA foreign_keys = ON`.
 
 ### Run & Validate Migrations
 

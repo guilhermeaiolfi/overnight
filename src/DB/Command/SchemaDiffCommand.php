@@ -52,7 +52,7 @@ class SchemaDiffCommand extends Command
 			->addOption('dry-run', null, InputOption::VALUE_NONE, 'Output the generated migration PHP to stdout without writing files.')
 			->addOption('empty', null, InputOption::VALUE_NONE, 'Generate a blank migration template without diffing.')
 			->addOption('from-db', null, InputOption::VALUE_NONE, 'Diff ON\Data definitions against the live database instead of .snapshot.json.')
-			->addOption('sql', null, InputOption::VALUE_NONE, 'Emit dialect-specific raw SQL statements instead of portable schema blueprints.')
+			->addOption('sql', null, InputOption::VALUE_NONE, 'Emit dialect-specific raw SQL statements instead of portable schema builders.')
 			->addOption('dialect', null, InputOption::VALUE_REQUIRED, 'SQL dialect for --sql offline generation (sqlite, mysql, mariadb, pgsql).')
 			->addOption('reversible', null, InputOption::VALUE_NONE, 'Implement ReversibleMigrationInterface with a down() method.');
 	}
