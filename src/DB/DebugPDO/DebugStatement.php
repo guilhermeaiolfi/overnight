@@ -179,6 +179,16 @@ class DebugStatement
 	}
 
 	/**
+	 * Returns the raw bound parameters recorded for this statement.
+	 *
+	 * @return array<int|string, mixed>
+	 */
+	public function getRawParameters(): array
+	{
+		return $this->parameters;
+	}
+
+	/**
 	 * Returns the prepared statement id
 	 *
 	 * @return null|string
