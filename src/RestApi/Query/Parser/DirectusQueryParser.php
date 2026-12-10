@@ -22,6 +22,7 @@ use ON\RestApi\Query\Directus\DirectusParameterParser;
 use ON\RestApi\Query\Directus\LiteralLike;
 use ON\RestApi\Query\Directus\ParsedField;
 use ON\RestApi\Query\QueryContext;
+use ON\RestApi\Query\RestConditionTag;
 use Throwable;
 
 final class DirectusQueryParser implements QueryParserInterface
@@ -275,7 +276,7 @@ final class DirectusQueryParser implements QueryParserInterface
 	): void {
 		$conditions = $this->buildConditions($source, $filters, $aliases, $scope, $context, $depth);
 		if ($conditions !== []) {
-			$source->where(...$conditions);
+			$source->whereTagged(RestConditionTag::FILTER, ...$conditions);
 		}
 	}
 
@@ -487,7 +488,10 @@ final class DirectusQueryParser implements QueryParserInterface
 			$conditions[] = $this->textCondition($source->field($fieldName), $term, '_contains');
 		}
 
-		$source->where(count($conditions) === 1 ? $conditions[0] : x()->or(...$conditions));
+		$source->whereTagged(
+			RestConditionTag::SEARCH,
+			count($conditions) === 1 ? $conditions[0] : x()->or(...$conditions),
+		);
 	}
 
 	/**
