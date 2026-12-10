@@ -56,23 +56,41 @@ php bin/console cache:clear --templates
 ### Database Commands
 
 ```bash
-# Run next pending migration
-php bin/console db:migrate:up
+# Push ON\Data Registry schema directly to database (debug mode or --force; destructive changes require --accept-data-loss)
+php bin/console schema:push
+php bin/console schema:push --dry-run
+php bin/console schema:push --accept-data-loss --force --database=default
 
-# Run all pending migrations at once
+# Generate a forward-only portable PHP migration offline against .snapshot.json
+php bin/console schema:diff create_users_table
+php bin/console schema:diff create_users_table --dry-run
+php bin/console schema:diff create_users_table --reversible
+php bin/console schema:diff backfill_roles --empty
+
+# Diff against a live database or emit dialect-specific raw SQL
+php bin/console schema:diff sync_prod --from-db
+php bin/console schema:diff create_users_table --sql --dialect=pgsql
+
+# Run pending migrations (validates executed migration checksums first unless --no-validate)
+php bin/console db:migrate:up
+php bin/console migrate --step=1
+php bin/console db:migrate:up --no-validate
 php bin/console db:migrate:all
 
-# Rollback last migration
+# Verify executed migration checksums (or rehash after intentional edits)
+php bin/console db:migrate:validate
+php bin/console db:migrate:validate --rehash
+
+# Rollback last reversible migration or latest batch
 php bin/console db:migrate:down
+php bin/console db:migrate:down --step=2
+php bin/console db:migrate:down --batch
 
-# Initialize migration tracking
-php bin/console db:migrate:init
-
-# Show migration status
+# Show executed/pending migrations, checksum warnings, and schema drift against ON\Data Registry
 php bin/console db:migrate:status
 ```
 
-The `db:migrate:all` command runs all pending migrations in a loop until the database is up to date. It auto-initializes the migration table if not yet configured.
+The `db:migrate:up` command (with aliases `migrate` and `db:migrate:all`) validates executed migration checksums, runs pending migrations, and auto-creates the tracking table (`migrations` by default, prefix-aware) when needed.
 
 ## Creating Commands
 

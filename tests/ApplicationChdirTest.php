@@ -6,7 +6,6 @@ namespace Tests\ON;
 
 use Cycle\Database\Config\SQLite\FileConnectionConfig;
 use Cycle\Database\Config\SQLiteDriverConfig;
-use Cycle\Migrations\FileRepository;
 use DI\Container;
 use function DI\factory;
 use FilesystemIterator;
@@ -23,6 +22,8 @@ use ON\Console\Command\ServeCommand;
 use ON\Container\ContainerExtension;
 use ON\DB\DatabaseConfig;
 use ON\DB\DatabaseExtension;
+use ON\DB\Migration\MigrationConfig;
+use ON\DB\Migration\MigrationGenerator;
 use ON\Discovery\CacheAdapter\AggressiveCacheAdapter;
 use ON\Discovery\CacheAdapter\NeverCacheAdapter;
 use ON\Discovery\CacheAdapter\TimestampCacheAdapter;
@@ -351,23 +352,21 @@ final class ApplicationChdirTest extends TestCase
 		$this->write('config/database.all.php', <<<'PHP'
 			<?php
 			$config = new ON\DB\DatabaseConfig();
-			$config->set('migration', new Cycle\Migrations\Config\MigrationConfig([
-				'directory' => 'data/migrations/',
-				'vendorDirectories' => ['vendor/migrations/'],
-				'table' => 'migration_history',
-				'safe' => true,
-				'namespace' => 'ProjectMigration',
-			]));
+			$config->setMigrationConfig(new ON\DB\Migration\MigrationConfig(
+				directory: 'data/migrations/',
+				table: 'migration_history',
+			));
 			$config->addDatabase('pdo', 'sqlite:data/app.sqlite');
-			$config->addDatabase('cycle', class: ON\DB\Cycle\CycleDatabase::class, options: [
-				'connections' => ['sqlite' => new Cycle\Database\Config\SQLiteDriverConfig(
-					new Cycle\Database\Config\SQLite\FileConnectionConfig('data/cycle.sqlite'),
-				)],
-			]);
+			if (class_exists(Cycle\Database\Config\SQLiteDriverConfig::class)) {
+				$config->addDatabase('cycle', class: ON\DB\Cycle\CycleDatabase::class, options: [
+					'connections' => ['sqlite' => new Cycle\Database\Config\SQLiteDriverConfig(
+						new Cycle\Database\Config\SQLite\FileConnectionConfig('data/cycle.sqlite'),
+					)],
+				]);
+			}
 			return $config;
 			PHP);
 		mkdir($this->path('data/migrations'), 0755, true);
-		mkdir($this->path('vendor/migrations'), 0755, true);
 		$app = $this->boot([
 			ConfigExtension::class => [],
 			ContainerExtension::class => [],
@@ -375,19 +374,24 @@ final class ApplicationChdirTest extends TestCase
 		]);
 		$config = $app->ext('container')->getContainer()->get(DatabaseConfig::class);
 		$migration = $config->get('migration');
+		$this->assertInstanceOf(MigrationConfig::class, $migration);
 		$this->assertSame($this->path('data/migrations'), $migration->getDirectory());
-		$this->assertSame([$this->path('vendor/migrations')], $migration->getVendorDirectories());
 		$this->assertSame('migration_history', $migration->getTable());
-		$this->assertSame('ProjectMigration', $migration->getNamespace());
-		$this->assertTrue($migration->isSafe());
-		$file = (new FileRepository($migration))->registerMigration('Create Table', 'ProjectMigration\CreateTable', '<?php // migration');
+		$generator = new MigrationGenerator();
+		$file = $generator->write(
+			$migration->getDirectory(),
+			'20260101_000000_create_table',
+			$generator->renderEmpty('Create Table'),
+		);
 		$this->assertSame(realpath($this->path('data/migrations')), realpath(dirname($file)));
 		$this->assertFileExists($file);
 		$this->assertSame('sqlite:' . $this->path('data/app.sqlite'), $config->getDatabase('pdo')['dsn']);
-		$driver = $config->getDatabase('cycle')['options']['connections']['sqlite'];
-		$this->assertInstanceOf(SQLiteDriverConfig::class, $driver);
-		$this->assertInstanceOf(FileConnectionConfig::class, $driver->connection);
-		$this->assertSame($this->path('data/cycle.sqlite'), $driver->connection->database);
+		if (class_exists(SQLiteDriverConfig::class)) {
+			$driver = $config->getDatabase('cycle')['options']['connections']['sqlite'];
+			$this->assertInstanceOf(SQLiteDriverConfig::class, $driver);
+			$this->assertInstanceOf(FileConnectionConfig::class, $driver->connection);
+			$this->assertSame($this->path('data/cycle.sqlite'), $driver->connection->database);
+		}
 	}
 
 	private function boot(array $extensions): Application

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ON\RestApi;
 
 use BadMethodCallException;
-use Cycle\Database\DatabaseInterface;
 use DateTimeImmutable;
 use Laminas\Diactoros\Response\JsonResponse;
 use Laminas\Diactoros\ServerRequest;
@@ -14,7 +13,6 @@ use ON\Data\Database\Sql\SqlQueryExecutor;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
-use ON\DataIntegration\Container\DataRuntimeFactory;
 use ON\RestApi\Event\FileUpload;
 use ON\RestApi\Event\ItemCreating;
 use ON\RestApi\Event\ItemUpdating;
@@ -28,8 +26,8 @@ use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UploadedFileInterface;
 use Psr\Http\Server\RequestHandlerInterface;
-use Tests\ON\RestApi\Support\CycleSqliteTestDatabase;
 use Tests\ON\RestApi\Support\DelegatingRecordingCommandExecutor;
+use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -417,7 +415,7 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 	}
 
 	/**
-	 * @return array{0: Registry, 1: ItemRepository, 2: RestMiddleware, 3: CycleSqliteTestDatabase, 4: ?DelegatingRecordingCommandExecutor}
+	 * @return array{0: Registry, 1: ItemRepository, 2: RestMiddleware, 3: PdoSqliteTestDatabase, 4: ?DelegatingRecordingCommandExecutor}
 	 */
 	private function createNewsArticleFixture(bool $recordCommands = false): array
 	{
@@ -444,7 +442,7 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 			->field('createdon', 'datetime')->type('datetime')->nullable(false)->end()
 			->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'news_article' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -481,7 +479,7 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 			$recorder = new DelegatingRecordingCommandExecutor($runtime->getCommandExecutor());
 			$runtime = new DataRuntime(
 				new SqlQueryExecutor(
-					DataRuntimeFactory::connectionFromCycleDatabase($db->database()),
+					$db->connection(),
 					$this->conversionGateway,
 				),
 				$recorder,
@@ -489,13 +487,13 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 			);
 		}
 
-		$resolver = new class ($registry, $runtime, $db->database()) extends ItemRepository {
+		$resolver = new class ($registry, $runtime) extends ItemRepository {
 			/** @var list<array{collection: string, input: array<string, mixed>}> */
 			public array $createCalls = [];
 
-			public function __construct(Registry $registry, DataRuntime $runtime, DatabaseInterface $database)
+			public function __construct(Registry $registry, DataRuntime $runtime)
 			{
-				parent::__construct($registry, $runtime, $database);
+				parent::__construct($registry, $runtime);
 			}
 
 			public function create(CollectionInterface $collection, array $input): ?array

@@ -290,7 +290,7 @@ class RevisionAddon implements RestApiAddonInterface
 				$values[$this->parentColumn] = null;
 			}
 
-			if ($connection instanceof CycleDatabaseManager) {
+			if (class_exists(CycleDatabaseManager::class) && $connection instanceof CycleDatabaseManager) {
 				$id = $connection->database($this->config?->get('cycleDatabase', 'default'))
 					->insert($this->table)
 					->values($values)
@@ -298,6 +298,8 @@ class RevisionAddon implements RestApiAddonInterface
 
 				return $this->normalizeInsertId($id);
 			}
+
+			/** @var PDO $connection */
 
 			$table = $this->quoteIdentifier($connection, $this->table);
 			$columns = implode(', ', array_map(fn (string $column): string => $this->quoteIdentifier($connection, $column), array_keys($values)));
@@ -327,7 +329,7 @@ class RevisionAddon implements RestApiAddonInterface
 
 		try {
 			$connection = $this->revisionConnection();
-			if ($connection instanceof CycleDatabaseManager) {
+			if (class_exists(CycleDatabaseManager::class) && $connection instanceof CycleDatabaseManager) {
 				$connection->database($this->config?->get('cycleDatabase', 'default'))
 					->update($this->table, [$this->parentColumn => $parentId])
 					->where('id', 'in', new Parameter($childIds))
@@ -335,6 +337,8 @@ class RevisionAddon implements RestApiAddonInterface
 
 				return;
 			}
+
+			/** @var PDO $connection */
 
 			$table = $this->quoteIdentifier($connection, $this->table);
 			$parentColumn = $this->quoteIdentifier($connection, $this->parentColumn);
@@ -350,10 +354,19 @@ class RevisionAddon implements RestApiAddonInterface
 		}
 	}
 
-	private function revisionConnection(): CycleDatabaseManager|PDO
+	/**
+	 * @return CycleDatabaseManager|PDO
+	 */
+	private function revisionConnection(): object
 	{
-		$connection = $this->databaseManager->getDatabaseConnection($this->config?->get('database', 'cycle'));
-		if (! $connection instanceof CycleDatabaseManager && ! $connection instanceof PDO) {
+		$databaseName = $this->config?->get('database');
+		if (! is_string($databaseName) || $databaseName === '') {
+			$databaseName = null;
+		}
+
+		$connection = $this->databaseManager->getDatabaseConnection($databaseName);
+		$isCycle = class_exists(CycleDatabaseManager::class) && $connection instanceof CycleDatabaseManager;
+		if (! $isCycle && ! $connection instanceof PDO) {
 			throw new RuntimeException('The revision database has no supported connection.');
 		}
 

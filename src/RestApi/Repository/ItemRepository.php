@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Repository;
 
-use Cycle\Database\DatabaseInterface;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
@@ -12,7 +11,9 @@ use ON\Data\Key;
 use ON\Data\Mapper\Exception\ConversionException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
-use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\ORM\Persistence\DeleteCommand;
+use ON\Data\ORM\Persistence\TransactionalCommandExecutorInterface;
+use ON\Data\ORM\Persistence\UpdateCommand;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\Query\SelectQuery;
@@ -29,7 +30,6 @@ class ItemRepository implements ItemRepositoryInterface
 	public function __construct(
 		private Registry $registry,
 		private DataRuntime $runtime,
-		private DatabaseInterface $database,
 	) {
 	}
 
@@ -122,24 +122,68 @@ class ItemRepository implements ItemRepositoryInterface
 	public function update(CollectionInterface $collection, array $criteria, array $input): ?array
 	{
 		try {
-			$storageInput = $input;
-
-			if ($storageInput === []) {
-				$row = $this->firstByCriteria($collection, $criteria);
-
-				return $row === null ? null : $row;
+			if ($input === []) {
+				return $this->firstByCriteria($collection, $criteria);
 			}
 
-			$query = $this->database->update($collection->getTable())
-				->values($this->mapInputToColumns($collection, $storageInput));
-			$this->applyCriteriaWhere($query, $collection, $criteria);
-			$query->run();
+			$fields = $collection->getFields();
+			foreach ($input as $fieldName => $value) {
+				$fieldName = (string) $fieldName;
+				if (! $fields->has($fieldName)) {
+					throw RestApiError::invalidField($fieldName);
+				}
+			}
 
-			$row = $this->firstByCriteria($collection, $criteria);
+			if (! $collection->hasPrimaryKey()) {
+				throw RestApiError::validationFailed([
+					'_root' => [sprintf("Collection '%s' has no primary key.", $collection->getName())],
+				]);
+			}
 
-			return $row === null ? null : $row;
+			$pkFields = $collection->getPrimaryKey();
+			$pkQuery = $this->select($collection, $pkFields);
+			$this->applyReadCriteria($pkQuery, $criteria);
+			$rows = $this->fetchAll($pkQuery);
+			if ($rows === []) {
+				return null;
+			}
+
+			$executor = $this->runtime->getCommandExecutor();
+			$apply = static function () use ($rows, $pkFields, $input, $collection, $executor): void {
+				foreach ($rows as $row) {
+					$identity = [];
+					$changes = $input;
+					foreach ($pkFields as $pkField) {
+						$identity[$pkField] = $row[$pkField];
+						if (array_key_exists($pkField, $changes)) {
+							if ($changes[$pkField] != $identity[$pkField]) {
+								throw RestApiError::identityMutationNotAllowed($pkField);
+							}
+							unset($changes[$pkField]);
+						}
+					}
+
+					if ($changes === []) {
+						continue;
+					}
+
+					$executor->execute(new UpdateCommand($collection, $identity, $changes));
+				}
+			};
+
+			if ($executor instanceof TransactionalCommandExecutorInterface && $executor->isInTransaction() !== true) {
+				$executor->transaction($apply);
+			} else {
+				$apply();
+			}
+
+			return $this->firstByCriteria($collection, $criteria);
 		} catch (RestApiError $e) {
 			throw $e;
+		} catch (ConversionException $e) {
+			throw RestApiError::validationFailed([
+				'_root' => [$e->getMessage()],
+			]);
 		} catch (Throwable $e) {
 			throw $this->convertDatabaseError($e, $collection);
 		}
@@ -148,69 +192,43 @@ class ItemRepository implements ItemRepositoryInterface
 	public function delete(CollectionInterface $collection, array $criteria): bool
 	{
 		try {
-			$query = $this->database->delete($collection->getTable());
-			$this->applyCriteriaWhere($query, $collection, $criteria);
+			if (! $collection->hasPrimaryKey()) {
+				throw RestApiError::validationFailed([
+					'_root' => [sprintf("Collection '%s' has no primary key.", $collection->getName())],
+				]);
+			}
 
-			return $query->run() > 0;
+			$pkFields = $collection->getPrimaryKey();
+			$pkQuery = $this->select($collection, $pkFields);
+			$this->applyReadCriteria($pkQuery, $criteria);
+			$rows = $this->fetchAll($pkQuery);
+			if ($rows === []) {
+				return false;
+			}
+
+			$executor = $this->runtime->getCommandExecutor();
+			$apply = static function () use ($rows, $pkFields, $collection, $executor): int {
+				$affected = 0;
+				foreach ($rows as $row) {
+					$identity = [];
+					foreach ($pkFields as $pkField) {
+						$identity[$pkField] = $row[$pkField];
+					}
+					$affected += $executor->execute(new DeleteCommand($collection, $identity))->getAffectedRows();
+				}
+
+				return $affected;
+			};
+
+			$affected = $executor instanceof TransactionalCommandExecutorInterface && $executor->isInTransaction() !== true
+				? $executor->transaction($apply)
+				: $apply();
+
+			return $affected > 0;
+		} catch (RestApiError $e) {
+			throw $e;
 		} catch (Throwable $e) {
 			throw $this->convertDatabaseError($e, $collection);
-		}
-	}
-
-	protected function buildSelectColumnNames(CollectionInterface $collection, ?array $fieldNames): ?array
-	{
-		if ($fieldNames === null || $fieldNames === []) {
-			return null;
-		}
-
-		$columnNames = [];
-		foreach ($fieldNames as $fieldName) {
-			if ($collection->getFields()->has($fieldName)) {
-				$columnNames[] = $collection->getFields()->get($fieldName)->getColumn();
-			}
-		}
-
-		return $columnNames === [] ? null : $columnNames;
-	}
-
-	protected function mapInputToColumns(CollectionInterface $collection, array $input): array
-	{
-		try {
-			$dehydrated = map($input)
-				->args($collection)
-				->from(PhpRepresentation::class)
-				->as(StorageRepresentation::class)
-				->to([]);
-		} catch (ConversionException $e) {
-			throw RestApiError::validationFailed([
-				'_root' => [$e->getMessage()],
-			]);
-		}
-
-		$mapped = [];
-		foreach ($dehydrated as $fieldName => $value) {
-			$fieldName = (string) $fieldName;
-			if (! $collection->getFields()->has($fieldName)) {
-				throw RestApiError::invalidField($fieldName);
-			}
-
-			$mapped[$collection->getFields()->get($fieldName)->getColumn()] = $value;
-		}
-
-		return $mapped;
-	}
-
-	protected function applyCriteriaWhere(object $query, CollectionInterface $collection, array $criteria): void
-	{
-		foreach ($criteria as $fieldName => $value) {
-			$column = $collection->getFields()->get((string) $fieldName)->getColumn();
-			if (is_array($value)) {
-				$query->where($column, 'in', $value);
-
-				continue;
-			}
-
-			$query->where($column, $value);
 		}
 	}
 

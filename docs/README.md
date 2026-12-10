@@ -9,10 +9,10 @@ A modern PHP framework with PSR-7/PSR-15 compliance, dependency injection, and p
 - **Powerful Routing** - FastRoute integration with route groups and file-based routing
 - **Template Engines** - Support for Plates and Latte
 - **Authentication** - Built-in auth with session storage
-- **ORM** - Cycle ORM with migrations
+- **Data & Schema** - `ON\Data` schema diff, `schema:push`, native PHP migrations (`db:migrate:*`), and optional Cycle ORM support
 - **Events** - Typed event object system with auto-ordered lifecycle
 - **i18n** - Full translation support
-- **CLI** - Symfony Console integration with `db:migrate:all` command
+- **CLI** - Symfony Console integration (`schema:push`, `schema:diff`, `db:migrate:up` / `migrate`, `db:migrate:down`, `db:migrate:status`)
 - **Debugging** - Clockwork profiling, Whoops error pages
 - **REST API** - Auto-generated Directus-style REST endpoints from entity definitions
 - **GraphQL** - Auto-generated GraphQL API from entity definitions
@@ -142,7 +142,7 @@ class HelloPage
 - [Dependency Injection](extensions/di-container.md) - Container and parameter resolution
 - [Views](extensions/views.md) - Template rendering with Plates/Latte
 - [Authentication](extensions/auth.md) - Auth service, authenticators, guards
-- [Database](extensions/database.md) - ORM, migrations, queries
+- [Database](extensions/database.md) - `PdoDatabase`, native schema diff, migrations, optional Cycle ORM
 - [Events](extensions/events.md) - Event dispatcher system
 - [Sessions](extensions/sessions.md) - Session management
 - [Translation](extensions/translation.md) - i18n support
@@ -154,8 +154,8 @@ class HelloPage
 - [Maintenance](extensions/maintenance.md) - Maintenance mode
 - [Discovery](extensions/discovery.md) - Class discovery via attributes
 
-### ORM / Entity Reference
-- [ORM Entity Definition](orm-entity-definition.md) - Field types, relations, metadata, Cycle schema mapping
+### Data & Entity Reference
+- [ORM Entity Definition](orm-entity-definition.md) - Field types, relations, metadata, native & optional Cycle schema mapping
 - [ON\Data Definition Architecture](ondata-cycle-schema-migration.md) - `ON\Data\Definition\Registry`, definition cache, Cycle schema & `ON\Data\Mapper` wiring
 - [Action Middleware Decorator](action-middleware-decorator.md) - Dependency resolution in controllers
 - [CRUD Module Guide](crud-module.md) - Building full-stack CRUD with GraphQL or REST
@@ -174,7 +174,7 @@ src/
 ├── Console/                 # CLI commands (Symfony Console)
 ├── Container/               # DI container and executors (PHP-DI)
 ├── DataIntegration/         # ON\Data registry provider, definition cache & mapper wiring
-├── DB/                      # Database abstraction (Cycle ORM, PDO)
+├── DB/                      # Database abstraction (PDO default, native migrations, optional Cycle ORM)
 ├── Discovery/               # Attribute-based class discovery
 ├── Event/                   # Event dispatcher (League Event)
 ├── Exception/               # Framework exceptions

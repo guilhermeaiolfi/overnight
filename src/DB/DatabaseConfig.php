@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\DB;
 
 use ON\Config\Config;
+use ON\DB\Migration\MigrationConfig;
 
 class DatabaseConfig extends Config
 {
@@ -18,7 +19,9 @@ class DatabaseConfig extends Config
 		?string $wrapper_class = null,
 		?array $options = [],
 		bool $persistent = false,
-		bool $debug = false
+		bool $debug = false,
+		string $prefix = '',
+		?bool $insert_returning = null,
 	) {
 		$this->set("databases.{$name}", [
 			"dsn" => $dsn,
@@ -30,6 +33,8 @@ class DatabaseConfig extends Config
 			"options" => $options,
 			"persistent" => $persistent,
 			"debug" => $debug,
+			"prefix" => $prefix,
+			"insert_returning" => $insert_returning,
 		]);
 
 		if (! $this->get('default')) {
@@ -37,6 +42,30 @@ class DatabaseConfig extends Config
 		}
 
 		return $this;
+	}
+
+	/**
+	 * @param MigrationConfig|array<string, mixed> $config
+	 */
+	public function setMigrationConfig(MigrationConfig|array $config): self
+	{
+		$migration = is_array($config) ? MigrationConfig::fromArray($config) : $config;
+		$this->set('migration', $migration);
+
+		return $this;
+	}
+
+	public function getMigrationConfig(): MigrationConfig
+	{
+		$migration = $this->get('migration');
+		if ($migration instanceof MigrationConfig) {
+			return $migration;
+		}
+		if (is_array($migration)) {
+			return MigrationConfig::fromArray($migration);
+		}
+
+		return new MigrationConfig();
 	}
 
 	public function hasDefault(): bool

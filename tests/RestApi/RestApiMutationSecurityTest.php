@@ -27,7 +27,7 @@ use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
-use Tests\ON\RestApi\Support\CycleSqliteTestDatabase;
+use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -311,7 +311,7 @@ final class RestApiMutationSecurityTest extends TestCase
 			->field('account_id', 'int')->end()
 			->field('id', 'int')->end()
 			->end();
-		$database = new CycleSqliteTestDatabase();
+		$database = new PdoSqliteTestDatabase();
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
 
 		$response = $this->respond($middleware, new ServerRequest(uri: '/items/asset/incomplete'));
@@ -530,7 +530,7 @@ final class RestApiMutationSecurityTest extends TestCase
 			->field('title', 'string')->validation('required')->end()
 			->end();
 
-		$database = new CycleSqliteTestDatabase([
+		$database = new PdoSqliteTestDatabase([
 			'asset' => [
 				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'title' => 'TEXT NOT NULL UNIQUE', 'file_id' => 'INTEGER'],
 				'rows' => [['id' => 1, 'title' => 'Original', 'file_id' => null]],

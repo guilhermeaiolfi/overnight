@@ -77,24 +77,14 @@ $registry->collection("post")
 
 ### Step 2: Choose a Resolver
 
-Pass a resolver to the generator. Two built-in resolvers are available:
+Pass the `SqlResolver` to the generator:
 
 ```php
 use ON\GraphQL\GraphQLRegistryGenerator;
 use ON\GraphQL\Resolver\SqlResolver;
 
-// Option A: SqlResolver — raw PDO/SQL queries
+// SqlResolver — raw PDO/SQL queries via Overnight DatabaseInterface
 $resolver = new SqlResolver($registry, $database);
-$generator = new GraphQLRegistryGenerator($registry, $resolver);
-$schema = $generator->generate();
-```
-
-```php
-use ON\GraphQL\GraphQLRegistryGenerator;
-use ON\GraphQL\Resolver\CycleResolver;
-
-// Option B: CycleResolver — uses Cycle ORM's repository pattern
-$resolver = new CycleResolver($orm, $registry);
 $generator = new GraphQLRegistryGenerator($registry, $resolver);
 $schema = $generator->generate();
 ```
@@ -146,31 +136,20 @@ new GraphQLRegistryGenerator(
 );
 ```
 
-### Built-in Resolvers
+### Built-in Resolver
 
 | Resolver | Backend | Use Case |
 |----------|---------|----------|
-| `SqlResolver` | Raw PDO/SQL | Simple apps, no ORM dependency |
-| `CycleResolver` | Cycle ORM repositories | Apps using Cycle ORM |
+| `SqlResolver` | PDO/SQL via `DatabaseInterface` | Default SQL query & mutation resolution |
 
 ### SqlResolver
 
-Uses raw SQL via `DatabaseInterface`. Handles filtering, sorting, pagination, nested creates, and relation batching via the built-in DataLoader.
+Uses SQL via `DatabaseInterface`. Handles filtering, sorting, pagination, nested creates, and relation batching via the built-in DataLoader.
 
 ```php
 use ON\GraphQL\Resolver\SqlResolver;
 
 $resolver = new SqlResolver($registry, $database);
-```
-
-### CycleResolver
-
-Uses Cycle ORM's `EntityManager` and repository pattern. Supports eager-loaded relations and entity class instantiation.
-
-```php
-use ON\GraphQL\Resolver\CycleResolver;
-
-$resolver = new CycleResolver($orm, $registry);
 ```
 
 ### Custom Resolver

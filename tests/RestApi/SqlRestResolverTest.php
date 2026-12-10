@@ -16,7 +16,7 @@ use ON\RestApi\Hook\RestHooks;
 use ON\RestApi\RestApiConfig;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\RestApi\Support\CycleSqliteTestDatabase;
+use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
 use Throwable;
 
@@ -74,7 +74,7 @@ final class SqlRestResolverTest extends TestCase
 			->hasMany('child_node', 'node')->innerKey('id')->outerKey('parent_id')->end()
 			->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'node' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -460,7 +460,7 @@ final class SqlRestResolverTest extends TestCase
 		$price->field('amount', 'int')->type('int')->nullable(false)->end();
 		$price->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'product' => [
 				'columns' => [
 					'region_id' => 'INTEGER NOT NULL',
@@ -1096,7 +1096,7 @@ final class SqlRestResolverTest extends TestCase
 			->field('createdon', 'datetime')->type('datetime')->nullable(false)->end()
 			->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'asset' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -1161,7 +1161,7 @@ final class SqlRestResolverTest extends TestCase
 		$registry->getCollection('article')->belongsTo('author', 'user')->innerKey('writtenby')->outerKey('id')->end();
 		$registry->getCollection('article')->belongsTo('createdby', 'user')->innerKey('createdby_id')->outerKey('id')->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'user' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -1463,7 +1463,7 @@ final class SqlRestResolverTest extends TestCase
 				->end()
 			->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'tag' => [
 				'columns' => [
 					'id' => 'TEXT PRIMARY KEY',
@@ -1546,7 +1546,7 @@ final class SqlRestResolverTest extends TestCase
 			->outerKey('post_id')
 			->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'user' => [
 				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'name' => 'TEXT', 'email' => 'TEXT', 'password' => 'TEXT'],
 				'rows' => [['id' => 1, 'name' => 'John', 'email' => 'john@test.com', 'password' => 'secret1']],
@@ -1715,7 +1715,7 @@ final class SqlRestResolverTest extends TestCase
 		return $criteria;
 	}
 
-	private function countRows(CycleSqliteTestDatabase $db, string $table): int
+	private function countRows(PdoSqliteTestDatabase $db, string $table): int
 	{
 		$stmt = $db->database()->query("SELECT COUNT(*) FROM `{$table}`");
 		$count = (int) $stmt->fetchColumn();

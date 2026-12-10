@@ -16,6 +16,8 @@ class PdoDatabase implements ClosableDatabaseInterface
 	protected $connection;
 	protected ?PDO $rawConnection = null;
 	protected bool $persistent = false;
+	protected string $prefix = '';
+	protected ?bool $insertReturning = null;
 
 	public function __construct(
 		protected string $name,
@@ -27,6 +29,8 @@ class PdoDatabase implements ClosableDatabaseInterface
 		$username = ! empty($parameters["username"]) ? $parameters["username"] : null;
 		$password = ! empty($parameters["password"]) ? $parameters["password"] : null;
 		$options = ! empty($parameters["options"]) ? $parameters["options"] : [];
+		$this->prefix = is_string($parameters['prefix'] ?? null) ? $parameters['prefix'] : '';
+		$this->insertReturning = is_bool($parameters['insert_returning'] ?? null) ? $parameters['insert_returning'] : null;
 
 		// Persistent connections
 		if (! empty($parameters["persistent"]) && empty($options[PDO::ATTR_PERSISTENT])) {
@@ -107,6 +111,21 @@ class PdoDatabase implements ClosableDatabaseInterface
 	public function getName(): string
 	{
 		return $this->name;
+	}
+
+	public function getPrefix(): string
+	{
+		return $this->prefix;
+	}
+
+	public function getInsertReturning(): ?bool
+	{
+		return $this->insertReturning;
+	}
+
+	public function getRawConnection(): ?PDO
+	{
+		return $this->rawConnection;
 	}
 
 	public function setName(string $name): void

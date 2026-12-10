@@ -17,7 +17,6 @@ use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
-use ON\DataIntegration\Container\DataRuntimeFactory;
 use ON\RestApi\Action\Directus\BatchDeleteAction;
 use ON\RestApi\Action\Directus\BatchUpdateAction;
 use ON\RestApi\Action\Directus\CreateAction;
@@ -225,9 +224,9 @@ trait RestApiTestFixtures
 			->end();
 	}
 
-	protected function createTestDatabase(): CycleSqliteTestDatabase
+	protected function createTestDatabase(): PdoSqliteTestDatabase
 	{
-		return new CycleSqliteTestDatabase([
+		return new PdoSqliteTestDatabase([
 			'user' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -258,9 +257,9 @@ trait RestApiTestFixtures
 		]);
 	}
 
-	protected function createFullDatabase(): CycleSqliteTestDatabase
+	protected function createFullDatabase(): PdoSqliteTestDatabase
 	{
-		return new CycleSqliteTestDatabase([
+		return new PdoSqliteTestDatabase([
 			'user' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -328,9 +327,9 @@ trait RestApiTestFixtures
 		]);
 	}
 
-	protected function createProfileDatabase(): CycleSqliteTestDatabase
+	protected function createProfileDatabase(): PdoSqliteTestDatabase
 	{
-		return new CycleSqliteTestDatabase([
+		return new PdoSqliteTestDatabase([
 			'profile' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -344,27 +343,26 @@ trait RestApiTestFixtures
 		]);
 	}
 
-	protected function createItems(Registry $registry, CycleSqliteTestDatabase $db): ItemRepository
+	protected function createItems(Registry $registry, PdoSqliteTestDatabase $db): ItemRepository
 	{
 		$runtime = $this->createDataRuntime($db);
 		$items = new ItemRepository(
 			$registry,
 			$runtime,
-			$db->database(),
 		);
 		$this->itemRuntimes[spl_object_id($items)] = $runtime;
 
 		return $items;
 	}
 
-	protected function createQueryParser(?CycleSqliteTestDatabase $db = null): DirectusQueryParser
+	protected function createQueryParser(?PdoSqliteTestDatabase $db = null): DirectusQueryParser
 	{
-		$db ??= new CycleSqliteTestDatabase();
+		$db ??= new PdoSqliteTestDatabase();
 
 		return new DirectusQueryParser($this->createDataRuntime($db));
 	}
 
-	protected function createDataRuntime(CycleSqliteTestDatabase $db): DataRuntime
+	protected function createDataRuntime(PdoSqliteTestDatabase $db): DataRuntime
 	{
 		$gateway = DataConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(UploadPassthroughFieldType::class);
@@ -372,7 +370,7 @@ trait RestApiTestFixtures
 		Mapping::setDefaultGateway($gateway);
 
 		return (new SqlRuntimeFactory())->create(
-			DataRuntimeFactory::connectionFromCycleDatabase($db->database()),
+			$db->connection(),
 			$gateway,
 		);
 	}
@@ -384,7 +382,7 @@ trait RestApiTestFixtures
 		Mapping::setDefaultGateway($gateway);
 	}
 
-	protected function createDirectusReadActions(Registry $registry, CycleSqliteTestDatabase $db, ?RestApiConfig $config = null): object
+	protected function createDirectusReadActions(Registry $registry, PdoSqliteTestDatabase $db, ?RestApiConfig $config = null): object
 	{
 		$config ??= new RestApiConfig(['databaseType' => 'sqlite']);
 		$hookDispatcher = $this->noopHookDispatcher($registry);

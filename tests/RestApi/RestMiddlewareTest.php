@@ -24,7 +24,7 @@ use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UploadedFileInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use RuntimeException;
-use Tests\ON\RestApi\Support\CycleSqliteTestDatabase;
+use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -80,7 +80,7 @@ final class RestMiddlewareTest extends TestCase
 			->field('file_id', 'upload')->type('upload')->nullable(true)->end()
 			->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'asset' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -200,7 +200,7 @@ final class RestMiddlewareTest extends TestCase
 			->field('title', 'string')->type('string')->nullable(true)->end()
 			->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'asset' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -266,7 +266,7 @@ final class RestMiddlewareTest extends TestCase
 			->field('file_id', 'upload')->type('upload')->nullable(false)->end()
 			->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'asset' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -382,7 +382,7 @@ final class RestMiddlewareTest extends TestCase
 			->field('file', 'upload')->type('upload')->nullable(false)->end()
 			->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'directus_files' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -463,7 +463,7 @@ final class RestMiddlewareTest extends TestCase
 			->field('title', 'string')->type('string')->nullable(true)->end()
 			->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'asset' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',

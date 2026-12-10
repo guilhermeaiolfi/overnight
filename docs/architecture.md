@@ -142,8 +142,9 @@ src/
 ├── DB/                          # Database abstraction layer
 │   ├── DatabaseExtension.php
 │   ├── PdoDatabase.php, CycleDatabase.php
-│   ├── Command/                 # Migrations
-│   └── Cycle/                   # Cycle ORM support
+│   ├── Command/                 # Schema push/diff & migration CLI commands
+│   ├── Migration/               # Native PHP migration runner, repository & generator
+│   └── Cycle/                   # Optional Cycle ORM support
 ├── Discovery/                   # Class discovery
 ├── Event/                       # Events
 ├── Exception/                   # Framework exceptions
@@ -160,8 +161,7 @@ src/
 ├── Logging/                     # Monolog
 ├── Maintenance/                 # Maintenance mode
 ├── Middleware/                   # PSR-15 middleware
-├── DataIntegration/             # ON\Data registry provider + definition cache
-├── ORM/                         # Cycle ORM wrapper (schema from ON\Data)
+├── DataIntegration/             # ON\Data registry provider, definition cache & database wiring
 ├── RateLimit/                   # Rate limiting
 ├── RequestStack.php             # Request stack
 ├── Response/                    # Response utilities

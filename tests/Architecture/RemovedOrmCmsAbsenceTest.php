@@ -35,6 +35,8 @@ final class RemovedOrmCmsAbsenceTest extends TestCase
 		'ON\\ORM\\Container\\RegistryFactory',
 		'OnDataCycleRegistryGenerator',
 		'OnDataCycleRegistryGeneratorFactory',
+		'ON\\GraphQL\\Resolver\\CycleResolver',
+		'Cycle\\Migrations',
 	];
 
 	public function testProductionSourceHasNoRemovedOrmOrCmsReferences(): void

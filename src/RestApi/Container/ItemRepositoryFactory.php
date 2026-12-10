@@ -6,12 +6,12 @@ namespace ON\RestApi\Container;
 
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Registry;
-use ON\DB\Cycle\CycleDatabase;
 use ON\DB\DatabaseManager;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Repository\ItemRepository;
 use ON\RestApi\RestApiConfig;
 use Psr\Container\ContainerInterface;
+use Throwable;
 
 class ItemRepositoryFactory
 {
@@ -25,17 +25,20 @@ class ItemRepositoryFactory
 		}
 
 		$manager = $container->get(DatabaseManager::class);
-		$cycle = $manager->getDatabase($config->get('database', 'cycle'));
-		if (! $cycle instanceof CycleDatabase) {
-			throw RestApiError::serviceUnavailable();
+		$databaseName = $config->get('database');
+		if (! is_string($databaseName) || $databaseName === '') {
+			$databaseName = null;
 		}
 
-		$database = $cycle->getConnection()->database($config->get('cycleDatabase', 'default'));
+		try {
+			$manager->getDatabase($databaseName);
+		} catch (Throwable) {
+			throw RestApiError::serviceUnavailable();
+		}
 
 		return new ItemRepository(
 			$registry,
 			$container->get(DataRuntime::class),
-			$database,
 		);
 	}
 }
