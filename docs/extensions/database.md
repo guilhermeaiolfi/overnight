@@ -1,6 +1,6 @@
-# Database & ORM
+# Database, Schema & Migrations
 
-Overnight supports multiple database backends through Cycle ORM.
+Overnight uses `PdoDatabase` + `ON\Data` (`DataRuntime`, `SchemaSynchronizer`) and native PHP migrations (`ON\DB\Migration\*`) by default. SQLite, MySQL/MariaDB, and PostgreSQL are supported out of the box. Cycle ORM (`ON\DB\Cycle\CycleDatabase`) is optional and requires installing `cycle/orm` and `cycle/schema-builder`.
 
 ## Configuration
 
@@ -9,11 +9,12 @@ Register `ON\DB\DatabaseExtension` in `config/extensions.php` (or via `$app->ins
 ```php
 use ON\DB\DatabaseConfig;
 use ON\DB\DatabaseExtension;
+use ON\DB\Migration\MigrationConfig;
 
 // Register the extension (typically in config/extensions.php)
 $app->install(DatabaseExtension::class, []);
 
-// Configure databases via DatabaseConfig (signature: $name, $dsn, $attributes = [], $username = '', $password = '', ...)
+// Configure databases via DatabaseConfig (signature: $name, $dsn, $attributes = [], $username = '', $password = '', ..., $prefix = '', $insert_returning = null)
 $config = new DatabaseConfig();
 
 // MySQL
@@ -22,8 +23,13 @@ $config->addDatabase('default', 'mysql:host=localhost;dbname=myapp', [], 'root',
 // PostgreSQL
 $config->addDatabase('default', 'pgsql:host=localhost;dbname=myapp', [], 'user', 'pass');
 
-// SQLite
-$config->addDatabase('default', 'sqlite:' . __DIR__ . '/database.db');
+// SQLite with optional table prefix and insert_returning override
+$config->addDatabase(
+    name: 'default',
+    dsn: 'sqlite:' . __DIR__ . '/database.db',
+    prefix: 'app_',
+    insert_returning: true,
+);
 
 // Multiple databases (named arguments also work)
 $config->addDatabase(
@@ -33,20 +39,24 @@ $config->addDatabase(
     password: '',
 );
 $config->addDatabase(
-    name: 'orders',
-    dsn: 'mysql:host=localhost;dbname=orders',
+    name: 'analytics',
+    dsn: 'mysql:host=localhost;dbname=analytics',
     username: 'root',
     password: '',
 );
 
 $config->setDefault('default');
+
+// Native migration storage configuration (relative directories resolve against project path)
+$config->setMigrationConfig(new MigrationConfig(
+    directory: 'migrations',
+    table: 'migrations',
+));
 ```
 
-## Cycle ORM
+## Schema Definition & Querying (`ON\Data`)
 
-### Entity Definition
-
-Overnight defines entities through the sole `ON\Data\Definition\Registry` (registered via `DataDefinitionConfigureEvent`) rather than `Cycle\Annotated` attributes. `ON\DB\Cycle\Schema\CycleRegistryGenerator` compiles the registry into a Cycle ORM schema automatically.
+Overnight defines collections through the sole `ON\Data\Definition\Registry` (registered via `DataDefinitionConfigureEvent`). `ON\Data\DataRuntime` and `ON\Data\Database\Schema\SchemaSynchronizer` drive queries, REST/GraphQL resolution, schema introspection, diffs, and DDL generation without Cycle. If you install optional `cycle/orm` + `cycle/schema-builder` and configure a `CycleDatabase`, `ON\DB\Cycle\Schema\CycleRegistryGenerator` also compiles the same registry into Cycle ORM schema.
 
 ```php
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
@@ -74,7 +84,7 @@ final class AppDefinitionsExtension extends AbstractExtension
 }
 ```
 
-See [ORM Entity Definition](../orm-entity-definition.md) and [ON\Data Definition Architecture](../ondata-cycle-schema-migration.md) for the full fluent API, `CycleCollectionPlugin`, and caching details.
+See [ORM Entity Definition](../orm-entity-definition.md) for the full fluent API (indexes, composite constraints, `decimal()`, `unsigned()`, `SqlDefault`, foreign-key actions, and caching).
 
 ### Repository Pattern
 
@@ -234,67 +244,97 @@ try {
 ### Generate Migration
 
 ```bash
-php bin/console db:migrate:generate create_users_table
+# Diff ON\Data\Definition\Registry against the live database and write a migration file
+php bin/console schema:diff create_users_table
+
+# Preview generated PHP without writing to disk
+php bin/console schema:diff create_users_table --dry-run
+
+# Create a blank migration for custom SQL or PHP data backfills
+php bin/console schema:diff backfill_user_roles --empty
 ```
 
 ### Migration File
 
-```php
-use Cycle\Schema\Definition;
-use Cycle\Migrations\AtomicMigration;
+Generated and custom migrations are anonymous PHP classes in `YYYYMMDD_HHMMSS_<slug>.php` extending `ON\DB\Migration\AbstractMigration`:
 
-return new class extends AtomicMigration
-{
-    public function up(): void
+```php
+<?php
+
+declare(strict_types=1);
+
+use ON\DB\Migration\AbstractMigration;
+use ON\DB\Migration\MigrationContext;
+
+return new class () extends AbstractMigration {
+    public function description(): string
     {
-        $this->table('users')
-            ->addColumn('id', 'int', ['primary' => true, 'autoIncrement' => true])
-            ->addColumn('name', 'string')
-            ->addColumn('email', 'string', ['unique' => true])
-            ->addColumn('created_at', 'datetime')
-            ->create();
+        return 'Create users table';
     }
 
-    public function down(): void
+    public function up(MigrationContext $ctx): void
     {
-        $this->dropTable('users');
+        $ctx->sql('CREATE TABLE "users" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "name" VARCHAR(255) NOT NULL, "email" VARCHAR(255) NOT NULL)');
+    }
+
+    public function down(MigrationContext $ctx): void
+    {
+        $ctx->sql('DROP TABLE "users"');
     }
 };
 ```
 
+`MigrationContext` provides `$ctx->sql($sql, $params)`, `$ctx->fetchAll(...)`, `$ctx->fetchOne(...)`, `$ctx->pdo()`, `$ctx->connection()`, `$ctx->family()`, and `$ctx->tablePrefix()`. Migrations requiring SQLite table rebuilds automatically override `requiresForeignKeysDisabled(): bool` to `true`, so `MigrationRunner` disables `PRAGMA foreign_keys` outside the transaction, executes the rebuild, verifies `PRAGMA foreign_key_check`, and restores `PRAGMA foreign_keys = ON`.
+
 ### Run Migrations
 
 ```bash
-# Run next pending migration
+# Run all pending migrations (auto-creates tracking table)
 php bin/console db:migrate:up
-
-# Run all pending migrations
+php bin/console migrate
 php bin/console db:migrate:all
 
-# Rollback last migration
-php bin/console db:migrate:down
+# Limit number of migrations executed
+php bin/console db:migrate:up --step=1
 
-# Show migration status
+# Rollback last migration (or --step=N / entire latest --batch)
+php bin/console db:migrate:down
+php bin/console db:migrate:down --batch
+
+# Show executed/pending migrations and Registry schema drift
 php bin/console db:migrate:status
 ```
 
-The `db:migrate:all` command runs all pending migrations in sequence, auto-initializing the migration table if needed.
+## Schema Synchronization (`schema:push`)
 
-## Schema Synchronization
+During local development, push `ON\Data\Definition\Registry` changes directly without writing migration files:
 
 ```bash
-# Sync schema to database (development)
-php bin/console orm:schema:sync
+# Apply non-destructive changes directly (requires debug mode or --force)
+php bin/console schema:push
 
-# Show pending changes
-php bin/console orm:schema:diff
+# Preview planned DDL statements without executing
+php bin/console schema:push --dry-run
 
-# Clear cache
-php bin/console orm:schema:cache:clear
+# Allow destructive changes (dropping columns/tables) and non-debug execution
+php bin/console schema:push --accept-data-loss --force
+```
 
-# Clear all caches
+Clear definition cache with:
+
+```bash
 php bin/console cache:clear
 ```
+
+## Optional Cycle ORM Integration
+
+Cycle ORM support (`ON\DB\Cycle\CycleDatabase`, `ON\DB\Cycle\Schema\CycleRegistryGenerator`) is optional. To enable it in an application:
+
+```bash
+composer require cycle/orm cycle/schema-builder
+```
+
+When configured in `DatabaseConfig` via `CycleDatabase::class`, `DatabaseExtension` registers Cycle factories and cache clearers automatically.
 
 ## Raw SQL
 
@@ -366,11 +406,7 @@ Container-managed `DatabaseManager` instances share the container's
 database factory must return a fresh instance for each lookup after a scope
 closes.
 
-Resolve the database through `DatabaseManager` where it is used. A service that
-stores a database, PDO handle, ORM, or query runtime can carry it across
-requests. This includes the container's ON Data `DataRuntime` and the REST
-services that hold it or a Cycle DBAL database, as well as GraphQL resolvers
-built at startup. Their database access requires separate scoping.
+Container-managed ON Data `DataRuntime` resolves the active `DatabaseInterface` lazily per query via `ON\DataIntegration\Database\DatabaseManagerConnection`, so singleton services built around `DataRuntime` automatically follow per-request `DatabaseScopeMiddleware` scopes. Any custom service that caches raw PDO handles, Cycle ORM instances, or GraphQL resolvers built directly against a connection still requires resolving through `DatabaseManager`.
 
 The regression tests use simulated coroutine IDs and an alternative runtime
 store with real SQLite connections and Cycle heaps. They cover overlapping

@@ -7,7 +7,6 @@ namespace Tests\ON\RestApi;
 use Cycle\Database\Config\DatabaseConfig;
 use Cycle\Database\Config\SQLite\MemoryConnectionConfig;
 use Cycle\Database\Config\SQLiteDriverConfig;
-use Cycle\Database\DatabaseInterface;
 use Cycle\Database\DatabaseManager as CycleDatabaseManager;
 use InvalidArgumentException;
 use ON\Data\Definition\Registry;
@@ -18,7 +17,7 @@ use ON\RestApi\Hook\RestHooks;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\PrimaryKey;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\RestApi\Support\CycleSqliteTestDatabase;
+use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
 use Throwable;
 
@@ -28,6 +27,10 @@ final class RevisionAddonTest extends TestCase
 
 	public function testRecordsSuccessfulMutationsWithSafeSnapshotsAndGeneratedIds(): void
 	{
+		if (! class_exists(CycleDatabaseManager::class)) {
+			$this->markTestSkipped('Requires optional cycle/orm and cycle/database packages.');
+		}
+
 		$cycle = new CycleDatabaseManager(new DatabaseConfig([
 			'databases' => ['audit' => ['connection' => 'sqlite']],
 			'connections' => ['sqlite' => new SQLiteDriverConfig(connection: new MemoryConnectionConfig())],
@@ -37,7 +40,7 @@ final class RevisionAddonTest extends TestCase
 		$manager = $this->createMock(DatabaseManager::class);
 		$manager->expects($this->exactly(3))->method('getDatabaseConnection')->with('custom')->willReturn($cycle);
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'notes' => [
 				'columns' => ['id' => 'INTEGER PRIMARY KEY AUTOINCREMENT', 'title' => 'TEXT NOT NULL UNIQUE', 'internal' => 'TEXT'],
 				'rows' => [],
@@ -274,14 +277,21 @@ final class RevisionAddonTest extends TestCase
 
 	public function testSupportsDisablingParentColumnAndRejectsInvalidParentColumn(): void
 	{
-		$cycle = new CycleDatabaseManager(new DatabaseConfig([
-			'databases' => ['default' => ['connection' => 'sqlite']],
-			'connections' => ['sqlite' => new SQLiteDriverConfig(connection: new MemoryConnectionConfig())],
-		]));
-		$audit = $cycle->database('default');
-		$audit->execute('CREATE TABLE revisions (collection TEXT, item_id TEXT, action TEXT, data TEXT, delta TEXT, created_at TEXT)');
+		$audit = new PdoSqliteTestDatabase([
+			'revisions' => [
+				'columns' => [
+					'collection' => 'TEXT',
+					'item_id' => 'TEXT',
+					'action' => 'TEXT',
+					'data' => 'TEXT',
+					'delta' => 'TEXT',
+					'created_at' => 'TEXT',
+				],
+				'rows' => [],
+			],
+		]);
 		$manager = $this->createMock(DatabaseManager::class);
-		$manager->method('getDatabaseConnection')->willReturn($cycle);
+		$manager->method('getDatabaseConnection')->willReturn($audit->pdo());
 
 		$registry = new Registry();
 		$this->createFullSchema($registry);
@@ -311,7 +321,7 @@ final class RevisionAddonTest extends TestCase
 		$addon = new RevisionAddon(
 			$registry,
 			$this->createMock(DatabaseManager::class),
-			$this->createItems($registry, new CycleSqliteTestDatabase()),
+			$this->createItems($registry, new PdoSqliteTestDatabase()),
 		);
 
 		$this->expectException(InvalidArgumentException::class);
@@ -319,18 +329,27 @@ final class RevisionAddonTest extends TestCase
 	}
 
 	/**
-	 * @return array{0: object, 1: DatabaseInterface, 2: Registry, 3: CycleSqliteTestDatabase}
+	 * @return array{0: object, 1: PdoSqliteTestDatabase, 2: Registry, 3: PdoSqliteTestDatabase}
 	 */
 	private function setupRevisionHarness(bool $nullablePostUserId = false): array
 	{
-		$cycle = new CycleDatabaseManager(new DatabaseConfig([
-			'databases' => ['default' => ['connection' => 'sqlite']],
-			'connections' => ['sqlite' => new SQLiteDriverConfig(connection: new MemoryConnectionConfig())],
-		]));
-		$audit = $cycle->database('default');
-		$audit->execute('CREATE TABLE revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, collection TEXT, item_id TEXT, action TEXT, data TEXT, delta TEXT, parent INTEGER NULL, created_at TEXT)');
+		$audit = new PdoSqliteTestDatabase([
+			'revisions' => [
+				'columns' => [
+					'id' => 'INTEGER PRIMARY KEY AUTOINCREMENT',
+					'collection' => 'TEXT',
+					'item_id' => 'TEXT',
+					'action' => 'TEXT',
+					'data' => 'TEXT',
+					'delta' => 'TEXT',
+					'parent' => 'INTEGER NULL',
+					'created_at' => 'TEXT',
+				],
+				'rows' => [],
+			],
+		]);
 		$manager = $this->createMock(DatabaseManager::class);
-		$manager->method('getDatabaseConnection')->willReturn($cycle);
+		$manager->method('getDatabaseConnection')->willReturn($audit->pdo());
 
 		$registry = new Registry();
 		if ($nullablePostUserId) {
@@ -338,7 +357,7 @@ final class RevisionAddonTest extends TestCase
 			$this->createPostCollection($registry);
 			$registry->getCollection('post')->getField('user_id')->nullable(true);
 			$registry->getCollection('user')->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->nullable(true)->end();
-			$db = new CycleSqliteTestDatabase([
+			$db = new PdoSqliteTestDatabase([
 				'user' => [
 					'columns' => ['id' => 'INTEGER PRIMARY KEY', 'name' => 'TEXT', 'email' => 'TEXT', 'password' => 'TEXT'],
 					'rows' => [
@@ -370,7 +389,7 @@ final class RevisionAddonTest extends TestCase
 	/**
 	 * @return list<array<string, mixed>>
 	 */
-	private function fetchRevisions(DatabaseInterface $audit): array
+	private function fetchRevisions(PdoSqliteTestDatabase $audit): array
 	{
 		return $audit->query('SELECT id, collection, item_id, action, data, delta, parent FROM revisions ORDER BY id')->fetchAll();
 	}

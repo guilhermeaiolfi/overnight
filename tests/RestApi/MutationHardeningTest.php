@@ -21,7 +21,7 @@ use ON\RestApi\Mutation\SessionFactory;
 use ON\RestApi\Repository\ItemRepositoryInterface;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\RestApi\Support\CycleSqliteTestDatabase;
+use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -444,7 +444,7 @@ final class MutationHardeningTest extends TestCase
 				$event->getState()->setValue('createdby_id', 1);
 			});
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'user' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -988,7 +988,7 @@ final class MutationHardeningTest extends TestCase
 		$post->getField('user_id')->nullable(true);
 		$user->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->nullable(true)->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'user' => [
 				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'name' => 'TEXT', 'email' => 'TEXT', 'password' => 'TEXT'],
 				'rows' => [
@@ -1057,7 +1057,7 @@ final class MutationHardeningTest extends TestCase
 		$profile = $registry->getCollection('profile');
 		$user->hasOne('profile', 'profile')->innerKey('id')->outerKey('user_id')->nullable(true)->end();
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'user' => [
 				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'name' => 'TEXT', 'email' => 'TEXT', 'password' => 'TEXT'],
 				'rows' => [
@@ -1131,7 +1131,7 @@ final class MutationHardeningTest extends TestCase
 	}
 
 	/**
-	 * @return array{0: object, 1: CycleSqliteTestDatabase}
+	 * @return array{0: object, 1: PdoSqliteTestDatabase}
 	 */
 	private function ops(): array
 	{
@@ -1144,7 +1144,7 @@ final class MutationHardeningTest extends TestCase
 	}
 
 	/**
-	 * @return array{0: object, 1: CycleSqliteTestDatabase}
+	 * @return array{0: object, 1: PdoSqliteTestDatabase}
 	 */
 	private function attachmentOps(): array
 	{
@@ -1152,7 +1152,7 @@ final class MutationHardeningTest extends TestCase
 	}
 
 	/**
-	 * @return array{0: object, 1: CycleSqliteTestDatabase}
+	 * @return array{0: object, 1: PdoSqliteTestDatabase}
 	 */
 	private function twoParentAttachmentOps(bool $singleParent = false): array
 	{
@@ -1175,7 +1175,7 @@ final class MutationHardeningTest extends TestCase
 			$rows[] = ['id' => 20, 'post_id' => 2, 'title' => 'Other'];
 		}
 
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'user' => [
 				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'name' => 'TEXT', 'email' => 'TEXT', 'password' => 'TEXT'],
 				'rows' => [['id' => 1, 'name' => 'John', 'email' => 'john@test.com', 'password' => 'secret1']],
@@ -1236,7 +1236,7 @@ final class MutationHardeningTest extends TestCase
 		);
 	}
 
-	private function countRows(CycleSqliteTestDatabase $db, string $table, ?string $where = null): int
+	private function countRows(PdoSqliteTestDatabase $db, string $table, ?string $where = null): int
 	{
 		$sql = 'SELECT COUNT(*) AS c FROM ' . $table;
 		if ($where !== null) {

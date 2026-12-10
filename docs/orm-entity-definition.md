@@ -157,8 +157,12 @@ $registry->collection('user')
 | `unique(bool)` | Add unique constraint |
 | `indexed(bool)` | Add index |
 | `maxLength(int)` | Set maximum length |
-| `dataType(string)` | Set database data type |
-| `numericPrecision(int)` | Set numeric precision |
+| `dataType(string\|StorageType\|null)` | Set explicit database data type |
+| `numericPrecision(?int)` | Set numeric precision (`DECIMAL(p, s)`) |
+| `numericScale(?int)` | Set numeric scale (`DECIMAL(p, s)`) |
+| `decimal(int $precision, int $scale = 0)` | Shorthand to set precision and scale together |
+| `unsigned(bool = true)` | Mark numeric column unsigned |
+| `default(mixed\|SqlDefault)` | Set static default or SQL expression (`SqlDefault::currentTimestamp()`) |
 | `comment(string)` | Set column comment |
 | `hidden(bool)` | Hide from output |
 | `sensible(bool)` | Mark sensitive data; `true` also hides the field from output |
@@ -573,7 +577,7 @@ $registry->collection('post')
 The Registry can be converted to other schema formats (like Cycle ORM) using generators:
 
 ```php
-// Convert to Cycle ORM Schema
+// Schema compilation to Cycle ORM (optional — requires cycle/orm and cycle/schema-builder)
 use Cycle\Schema\Compiler;
 use Cycle\Schema\Registry as CycleRegistry;
 use ON\DB\Cycle\Schema\CycleRegistryGenerator;
@@ -583,6 +587,11 @@ $schema = (new Compiler())->compile($cycleRegistry, [
     new CycleRegistryGenerator($registry),
     // ... other generators
 ]);
+
+// Native ON\Data schema sync (no Cycle required)
+use ON\Data\Database\Schema\SchemaSynchronizer;
+
+$result = (new SchemaSynchronizer())->push($registry, $connection);
 
 // Convert to GraphQL Schema
 use ON\GraphQL\GraphQLRegistryGenerator;

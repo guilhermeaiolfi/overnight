@@ -24,17 +24,15 @@
         "nikic/fast-route": "^1.3",
         "league/plates": "^3.6",
         "spatie/php-structure-discoverer": "^2.2",
-        "cycle/orm": "^2.10.1",
-        "cycle/migrations": "^4.2",
-        "cycle/schema-migrations-generator": "^2.2",
-        "cycle/schema-builder": "^2.11",
         "webonyx/graphql-php": "^15.0",
         "laminas/laminas-stdlib": "^3.20",
         "mezzio/mezzio-helpers": "^5.18",
         "somnambulist/validation": "^1.13",
-        "guilhermeaiolfi/overnight-data": "1.2.x-dev"
+        "guilhermeaiolfi/overnight-data": "dev-feat/schema-introspection-diff-ddl"
       },
       "require-dev": {
+        "cycle/orm": "^2.10.1",
+        "cycle/schema-builder": "^2.11",
         "itsgoingd/clockwork": "^5.2",
         "phpunit/phpunit": "^11.5",
         "kint-php/kint": "^5.1",
@@ -43,6 +41,10 @@
         "latte/latte": "^3.1",
         "phpbench/phpbench": "^1.4",
         "phpstan/phpstan": "^2.2"
+    },
+    "suggest": {
+        "cycle/orm": "Optional Cycle ORM database adapter (ON\\DB\\Cycle\\CycleDatabase)",
+        "cycle/schema-builder": "Required only when using the optional CycleDatabase adapter"
     },
     "autoload-dev": {
       "psr-4": {

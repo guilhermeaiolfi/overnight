@@ -45,11 +45,11 @@ final class DataExtension extends AbstractExtension
 	/**
 	 * Overnight DatabaseManager connection name used by the shared DataRuntime.
 	 */
-	public function getDatabaseName(): string
+	public function getDatabaseName(): ?string
 	{
 		$database = $this->options['database'] ?? null;
 
-		return is_string($database) && $database !== '' ? $database : 'cycle';
+		return is_string($database) && $database !== '' ? $database : null;
 	}
 
 	/**

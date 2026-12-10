@@ -11,7 +11,7 @@ use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\RestApi\Support\CycleSqliteTestDatabase;
+use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -84,7 +84,7 @@ final class TypecastRestApiTest extends TestCase
 	{
 		$registry = new Registry();
 		$this->createPostCollection($registry);
-		$db = new CycleSqliteTestDatabase([
+		$db = new PdoSqliteTestDatabase([
 			'post' => [
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
@@ -109,7 +109,7 @@ final class TypecastRestApiTest extends TestCase
 		$this->assertInstanceOf(DateTimeImmutable::class, $created['created_at']);
 		$this->assertSame('2024-06-01 15:00:00', $created['created_at']->format('Y-m-d H:i:s'));
 
-		$rows = $db->database()->getDriver()->query('SELECT created_at FROM post')->fetchAll();
+		$rows = $db->query('SELECT created_at FROM post')->fetchAll();
 		$this->assertSame('2024-06-01 15:00:00', $rows[0]['created_at']);
 	}
 

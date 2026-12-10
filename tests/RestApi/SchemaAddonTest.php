@@ -31,7 +31,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
-use Tests\ON\RestApi\Support\CycleSqliteTestDatabase;
+use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
 
 final class SchemaAddonTest extends TestCase
@@ -191,7 +191,7 @@ final class SchemaAddonTest extends TestCase
 		$init->registerExtension(new RestApiExtension($app));
 		$init->emit(new ContainerConfigureEvent($extension, $config));
 		$container = $extension->createContainer($config);
-		$repository = $this->createItems(new Registry(), new CycleSqliteTestDatabase());
+		$repository = $this->createItems(new Registry(), new PdoSqliteTestDatabase());
 		$container->set(ItemRepository::class, $repository);
 
 		$this->assertSame($repository, $container->get(ItemRepositoryInterface::class));

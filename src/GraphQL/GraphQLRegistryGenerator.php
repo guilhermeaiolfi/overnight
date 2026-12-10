@@ -19,7 +19,6 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\GraphQL\Error\GraphQLUserError;
 use ON\GraphQL\Event\AfterMutation;
 use ON\GraphQL\Event\BeforeMutation;
-use ON\GraphQL\Resolver\CycleResolver;
 use ON\GraphQL\Resolver\GraphQLResolverInterface;
 use ON\GraphQL\Resolver\NestedCreateRelations;
 use ON\GraphQL\Resolver\SqlResolver;
@@ -488,15 +487,15 @@ class GraphQLRegistryGenerator
 			&& ($this->resolver === null || $this->builtInNestedCreateResolver() !== null);
 	}
 
-	private function builtInNestedCreateResolver(): SqlResolver|CycleResolver|null
+	private function builtInNestedCreateResolver(): ?SqlResolver
 	{
-		if (! $this->resolver instanceof SqlResolver && ! $this->resolver instanceof CycleResolver) {
+		if (! $this->resolver instanceof SqlResolver) {
 			return null;
 		}
 
 		$declaringClass = (new ReflectionMethod($this->resolver, 'resolveNestedCreate'))->getDeclaringClass()->getName();
 
-		return in_array($declaringClass, [SqlResolver::class, CycleResolver::class], true) ? $this->resolver : null;
+		return $declaringClass === SqlResolver::class ? $this->resolver : null;
 	}
 
 	protected function buildMutationFields(): array

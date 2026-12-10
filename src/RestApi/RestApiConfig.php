@@ -17,7 +17,7 @@ use ON\RestApi\Action\Directus\UpdateAction;
 class RestApiConfig extends Config
 {
 	public string $endpointUri = '/items';
-	public string $database = 'cycle';
+	public ?string $database = null;
 	public string $cycleDatabase = 'default';
 	public int $defaultLimit = 100;
 	public int $maxLimit = 1000;

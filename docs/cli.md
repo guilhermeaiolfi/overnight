@@ -56,23 +56,31 @@ php bin/console cache:clear --templates
 ### Database Commands
 
 ```bash
-# Run next pending migration
-php bin/console db:migrate:up
+# Push ON\Data Registry schema directly to database (debug mode or --force; destructive changes require --accept-data-loss)
+php bin/console schema:push
+php bin/console schema:push --dry-run
+php bin/console schema:push --accept-data-loss --force --database=default
 
-# Run all pending migrations at once
+# Generate a PHP migration file from ON\Data Registry diff (or blank via --empty)
+php bin/console schema:diff create_users_table
+php bin/console schema:diff create_users_table --dry-run
+php bin/console schema:diff backfill_roles --empty
+
+# Run all pending migrations (or limit with --step)
+php bin/console db:migrate:up
+php bin/console migrate --step=1
 php bin/console db:migrate:all
 
-# Rollback last migration
+# Rollback last migration or last batch
 php bin/console db:migrate:down
+php bin/console db:migrate:down --step=2
+php bin/console db:migrate:down --batch
 
-# Initialize migration tracking
-php bin/console db:migrate:init
-
-# Show migration status
+# Show executed/pending migrations and schema drift against ON\Data Registry
 php bin/console db:migrate:status
 ```
 
-The `db:migrate:all` command runs all pending migrations in a loop until the database is up to date. It auto-initializes the migration table if not yet configured.
+The `db:migrate:up` command (with aliases `migrate` and `db:migrate:all`) runs all pending migrations by default and auto-creates the tracking table (`migrations` by default, prefix-aware) when needed.
 
 ## Creating Commands
 

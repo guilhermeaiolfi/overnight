@@ -5,12 +5,10 @@ declare(strict_types=1);
 namespace ON\GraphQL;
 
 use ON\Data\Definition\Registry;
-use ON\DB\Cycle\CycleDatabase;
 use ON\DB\DatabaseManager;
 use ON\Event\EventsExtension;
 use ON\Extension\AbstractExtension;
 use ON\GraphQL\Middleware\GraphQLMiddleware;
-use ON\GraphQL\Resolver\CycleResolver;
 use ON\GraphQL\Resolver\GraphQLResolverInterface;
 use ON\GraphQL\Resolver\SqlResolver;
 use ON\Init\Attribute\On;
@@ -98,7 +96,7 @@ class GraphQLExtension extends AbstractExtension
 		$resolverType = $this->options['resolver'] ?? 'auto';
 
 		// Custom resolver class from config
-		if ($resolverType !== 'auto' && $resolverType !== 'sql' && $resolverType !== 'cycle') {
+		if ($resolverType !== 'auto' && $resolverType !== 'sql') {
 			return $container->get($resolverType);
 		}
 
@@ -117,23 +115,6 @@ class GraphQLExtension extends AbstractExtension
 
 		$defaultLimit = (int) ($this->options['defaultLimit'] ?? 100);
 		$maxLimit = (int) ($this->options['maxLimit'] ?? 1000);
-
-		if ($resolverType === 'sql') {
-			return new SqlResolver($registry, $database, $defaultLimit, $maxLimit);
-		}
-
-		if ($resolverType === 'cycle') {
-			$orm = $database->getResource();
-
-			return new CycleResolver($orm, $registry, $defaultLimit, $maxLimit);
-		}
-
-		// Auto-detect based on database class
-		if ($database instanceof CycleDatabase) {
-			$orm = $database->getResource();
-
-			return new CycleResolver($orm, $registry, $defaultLimit, $maxLimit);
-		}
 
 		return new SqlResolver($registry, $database, $defaultLimit, $maxLimit);
 	}

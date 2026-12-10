@@ -50,7 +50,7 @@ src/
 ├── Console/                     # Symfony Console integration
 ├── Container/                   # PHP-DI based DI container
 ├── DataIntegration/             # ON\Data registry provider, definition cache & mapper wiring
-├── DB/                          # Database abstraction (DatabaseManager, CycleDatabase, PdoDatabase)
+├── DB/                          # Database abstraction (DatabaseManager, PdoDatabase, native migrations & CLI, optional CycleDatabase)
 ├── Discovery/                   # Attribute-based class discovery
 ├── Event/                       # League Event integration
 ├── Extension/                   # AbstractExtension base class
@@ -94,8 +94,9 @@ Key rules:
 - For belongsTo: `innerKey` is the FK on the source (`user_id`), `outerKey` is the PK on the target (`id`)
 - `getCardinality()` returns `RelationCardinality::SINGLE` or `RelationCardinality::MANY` (`isSingle()` / `isMany()`); `isJunction()` for M2M
 - `validation('rules')` — pipe-delimited rules using `somnambulist/validation`
+- Native schema DSL on collections/fields/relations: `$collection->index([...])`, `$collection->unique([...])`, `$field->decimal($precision, $scale)`, `$field->unsigned()`, `$field->default(SqlDefault::currentTimestamp())`, `$field->dataType(StorageType|string|null)`, and `$relation->foreignKey(bool)->onDelete(ForeignKeyAction::CASCADE)->onUpdate(...)` (foreign keys are derived automatically for relations unless disabled with `foreignKey(false)`)
 - Access fields, relations, and M2M through metadata via getters: `$collection->getFields()`, `$collection->getField('name')`, `$collection->hasField('name')`, `$collection->getRelations()`, `$collection->getRelation('name')`, `$collection->hasRelation('name')`, and `M2MRelation::getThrough()`
-- Field `->type()` for Cycle schema: string Cycle types (`int`, `string`, `datetime`, …), built-in `FieldTypeInterface::class` handlers (mapped automatically via `ON\Data\Mapper\StorageType`), or custom `FieldTypeInterface` handlers implementing `ON\Data\Mapper\StorageTypeProviderInterface`. Unknown types fail in `CycleRegistryGenerator`.
+- Field `->type()` for schema compilation: canonical types (`int`, `string`, `datetime`, …), built-in `FieldTypeInterface::class` handlers (mapped automatically via `ON\Data\Mapper\StorageType`), or custom `FieldTypeInterface` handlers implementing `ON\Data\Mapper\StorageTypeProviderInterface`. Unknown types fail in `RegistrySchemaBuilder` (and optional `CycleRegistryGenerator`).
 
 ## Mapper (`ON\Data\Mapper`)
 
@@ -116,6 +117,7 @@ Key rules:
 
 ## Database Layer
 
-- `CycleDatabase` — Cycle ORM wrapper (has ORM + EntityManager)
-- `PdoDatabase` — raw PDO wrapper
+- `PdoDatabase` — default PDO wrapper (`prefix`, `insert_returning`) backing `ON\Data` (`DataRuntime`, `SchemaSynchronizer`) and native migrations (`ON\DB\Migration\*`)
+- `CycleDatabase` — optional Cycle ORM wrapper (`composer require cycle/orm cycle/schema-builder`)
+- CLI commands: `schema:push`, `schema:diff`, `db:migrate:up` (aliases `migrate`, `db:migrate:all`), `db:migrate:down`, `db:migrate:status`
 - Access: `$this->app->container->get(DatabaseManager::class)->getDatabase()`
