@@ -28,7 +28,7 @@
         "laminas/laminas-stdlib": "^3.20",
         "mezzio/mezzio-helpers": "^5.18",
         "somnambulist/validation": "^1.13",
-        "guilhermeaiolfi/overnight-data": "dev-feat/schema-introspection-diff-ddl"
+        "guilhermeaiolfi/overnight-data": "1.2.x-dev"
       },
       "require-dev": {
         "cycle/orm": "^2.10.1",

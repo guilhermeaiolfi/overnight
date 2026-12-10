@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "3b491b3743ffc2f425a6d33a354dc53e",
+    "content-hash": "53de3b2e8ab7d0863bc95006606cfab1",
     "packages": [
         {
             "name": "fig/http-message-util",
@@ -64,16 +64,16 @@
         },
         {
             "name": "guilhermeaiolfi/overnight-data",
-            "version": "dev-feat/schema-introspection-diff-ddl",
+            "version": "dev-master",
             "source": {
                 "type": "git",
                 "url": "https://github.com/guilhermeaiolfi/overnight-data.git",
-                "reference": "233f29679f58b6166cb2bd3ff0372d087d4bdd96"
+                "reference": "1a087fd2207a40b9291a3cf3c1ea8c80fa73fb76"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/233f29679f58b6166cb2bd3ff0372d087d4bdd96",
-                "reference": "233f29679f58b6166cb2bd3ff0372d087d4bdd96",
+                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/1a087fd2207a40b9291a3cf3c1ea8c80fa73fb76",
+                "reference": "1a087fd2207a40b9291a3cf3c1ea8c80fa73fb76",
                 "shasum": ""
             },
             "require": {
@@ -85,6 +85,7 @@
                 "phpstan/phpstan": "^1.12",
                 "phpunit/phpunit": "^11.5"
             },
+            "default-branch": true,
             "type": "library",
             "extra": {
                 "branch-alias": {
@@ -154,10 +155,10 @@
                 "php"
             ],
             "support": {
-                "source": "https://github.com/guilhermeaiolfi/overnight-data/tree/feat/schema-introspection-diff-ddl",
+                "source": "https://github.com/guilhermeaiolfi/overnight-data/tree/master",
                 "issues": "https://github.com/guilhermeaiolfi/overnight-data/issues"
             },
-            "time": "2026-12-10T14:28:58+00:00"
+            "time": "2026-12-10T17:41:47+00:00"
         },
         {
             "name": "illuminate/collections",
