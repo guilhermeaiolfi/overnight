@@ -10,7 +10,6 @@ use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Session;
 use function ON\Data\Query\x;
 use ON\Data\Schema\RelationLoadKnowledge;
-use ON\Data\Schema\RepresentationSchema;
 use ON\RestApi\Repository\ItemRepositoryInterface;
 use ON\RestApi\Support\PrimaryKey;
 
@@ -36,14 +35,13 @@ final class RelationBaselineReader
 		}
 
 		$baseline = $this->loadToMany($session, $ownerRecord, $relation);
-		$schema = RepresentationSchema::forPrimaryKey($relation->getCollection());
 		$relations = $session->getRelations();
 
 		if ($relation->getCardinality()->isMany()) {
-			$relations->getOrCreateMany($ownerRecord, $relation->getName(), $schema)
+			$relations->getOrCreateMany($ownerRecord, $relation->getName())
 				->mergeBaseline($baseline->records(), RelationLoadKnowledge::Full);
 		} else {
-			$relations->getOrCreateOne($ownerRecord, $relation->getName(), $schema)
+			$relations->getOrCreateOne($ownerRecord, $relation->getName())
 				->mergeBaseline($baseline->records()[0] ?? null, true);
 		}
 

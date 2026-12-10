@@ -135,12 +135,12 @@ class GraphQLRegistryGenerator
 	{
 		$graphqlType = $this->mapOrmTypeToGraphQL($field);
 
-		$overrideType = method_exists($field, 'metadata') ? $field->metadata('gql::type') : null;
+		$overrideType = $field->metadata('gql::type');
 		if ($overrideType !== null) {
 			$graphqlType = $overrideType;
 		}
 
-		$resolver = method_exists($field, 'metadata') ? $field->metadata('gql::resolver') : null;
+		$resolver = $field->metadata('gql::resolver');
 
 		return [
 			'type' => $graphqlType,
@@ -229,7 +229,7 @@ class GraphQLRegistryGenerator
 		$isNonNull = ! $field->isNullable();
 
 		// Check for enum values via metadata
-		$enumValues = method_exists($field, 'metadata') ? $field->metadata('enum') : null;
+		$enumValues = $field->metadata('enum');
 		if (is_array($enumValues)) {
 			$graphqlType = $this->buildEnumType($field, $enumValues);
 		} else {
@@ -277,7 +277,7 @@ class GraphQLRegistryGenerator
 			}
 
 			foreach ($collection->getFields() as $field) {
-				if ($field->isHidden() || ! method_exists($field, 'metadata') || ! is_array($field->metadata('enum'))) {
+				if ($field->isHidden() || ! is_array($field->metadata('enum'))) {
 					continue;
 				}
 

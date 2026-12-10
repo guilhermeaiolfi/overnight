@@ -585,7 +585,7 @@ final class MutationCoordinator
 				...FlushPlanValidator::defaultRules(),
 				$bridge,
 			])),
-			$session->getHistory(),
+			$session->getObserver(),
 		))->flush($session->getContext());
 
 		if (! $bridge->deferredValidated) {

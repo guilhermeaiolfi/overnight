@@ -19,6 +19,9 @@ use ON\RestApi\Event\ItemList;
 use ON\RestApi\Event\ItemUpdating;
 use ON\RestApi\Hook\RestHooks;
 use ON\RestApi\Middleware\RestMiddleware;
+use ON\RestApi\Query\Parser\DirectusQueryParser;
+use ON\RestApi\Query\QueryContext;
+use ON\RestApi\Query\RestConditionTag;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
@@ -350,6 +353,164 @@ final class RestApiMutationSecurityTest extends TestCase
 		$single = $this->respond($middleware, $item);
 		$this->assertSame(200, $single->getStatusCode(), (string) $single->getBody());
 		$this->assertSame($articles, $this->bodyOf($single)['data']['articles']);
+	}
+
+	public function testListTotalCountPreservesInPlaceHookScope(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$database = $this->createFullDatabase();
+		RestHooks::for($registry->getCollection('user'))
+			->on('list', static function (ItemList $event): void {
+				$query = $event->getQuery();
+				$query->where(x()->lte($query->field('id'), 2));
+				$event->allow();
+			});
+		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
+			'filter' => ['id' => ['_eq' => 1]],
+			'meta' => 'total_count,filter_count',
+		]);
+
+		$response = $this->respond($middleware, $request);
+		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+		$body = $this->bodyOf($response);
+		$this->assertSame(['total_count' => 2, 'filter_count' => 1], $body['meta']);
+		$this->assertSame([1], array_column($body['data'], 'id'));
+	}
+
+	public function testListTotalCountPreservesCopiedQueryHookWithRelationExistsFilter(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$database = $this->createFullDatabase();
+		RestHooks::for($registry->getCollection('user'))
+			->on('list', static function (ItemList $event): void {
+				$query = $event->getQuery()->copy();
+				$query->where(x()->lte($query->field('id'), 2));
+				$event->setQuery($query);
+				$event->allow();
+			});
+		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
+			'filter' => ['posts.tags.name' => ['_eq' => 'PHP']],
+			'meta' => 'total_count,filter_count',
+		]);
+
+		$response = $this->respond($middleware, $request);
+		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+		$body = $this->bodyOf($response);
+		$this->assertSame(['total_count' => 2, 'filter_count' => 1], $body['meta']);
+		$this->assertSame([1], array_column($body['data'], 'id'));
+	}
+
+	public function testListTotalCountPreservesBrandNewHookQueryConditions(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$database = $this->createFullDatabase();
+		$items = $this->createItems($registry, $database);
+		$runtime = $this->runtimeForItems($items);
+		$collection = $registry->getCollection('user');
+		RestHooks::for($collection)
+			->on('list', static function (ItemList $event) use ($runtime, $collection): void {
+				$replacement = $runtime->query($collection);
+				$replacement->where(x()->lte($replacement->field('id'), 2));
+				$event->setQuery($replacement);
+				$event->allow();
+			});
+		$middleware = $this->createRestMiddleware($registry, $items);
+		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
+			'filter' => ['id' => ['_eq' => 3]],
+			'meta' => 'total_count,filter_count',
+		]);
+
+		$response = $this->respond($middleware, $request);
+		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+		$body = $this->bodyOf($response);
+		$this->assertSame(['total_count' => 2, 'filter_count' => 2], $body['meta']);
+		$this->assertSame([1, 2], array_column($body['data'], 'id'));
+	}
+
+	public function testListTotalCountPreservesHookPredicateIdenticalToRequestFilter(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$database = $this->createFullDatabase();
+		RestHooks::for($registry->getCollection('user'))
+			->on('list', static function (ItemList $event): void {
+				$query = $event->getQuery()->copy();
+				$query->where(x()->eq($query->field('id'), 1));
+				$event->setQuery($query);
+				$event->allow();
+			});
+		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
+			'filter' => ['id' => ['_eq' => 1]],
+			'meta' => 'total_count,filter_count',
+		]);
+
+		$response = $this->respond($middleware, $request);
+		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+		$body = $this->bodyOf($response);
+		$this->assertSame(['total_count' => 1, 'filter_count' => 1], $body['meta']);
+		$this->assertSame([1], array_column($body['data'], 'id'));
+	}
+
+	public function testListTotalCountStripsSearchAndParserTagsDeepRelationConditions(): void
+	{
+		$registry = new Registry();
+		$this->createFullSchema($registry);
+		$database = $this->createFullDatabase();
+		RestHooks::for($registry->getCollection('user'))
+			->on('list', static function (ItemList $event): void {
+				$query = $event->getQuery()->copy();
+				$query->whereTagged('scope.app.active', x()->lte($query->field('id'), 2));
+				$event->setQuery($query);
+				$event->allow();
+			});
+
+		$runtime = $this->createDataRuntime($database);
+		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
+			'search' => 'John',
+			'meta' => 'total_count,filter_count',
+		]);
+
+		$response = $this->respond($middleware, $request);
+		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+		$body = $this->bodyOf($response);
+		$this->assertSame(['total_count' => 2, 'filter_count' => 1], $body['meta']);
+		$this->assertSame([1], array_column($body['data'], 'id'));
+
+		$parser = new DirectusQueryParser($runtime);
+		$parsed = $parser->parse(
+			$registry->getCollection('user'),
+			[
+				'fields' => ['id', 'posts.id'],
+				'filter' => ['name' => ['_eq' => 'John']],
+				'search' => 'test',
+				'deep' => [
+					'posts' => [
+						'_filter' => ['status' => ['_eq' => 'published']],
+						'_search' => 'PHP',
+					],
+				],
+			],
+			new QueryContext(),
+		);
+
+		$this->assertTrue($parsed->hasConditionPrefix(RestConditionTag::REQUEST));
+		$this->assertTrue($parsed->hasConditionTag(RestConditionTag::FILTER));
+		$this->assertTrue($parsed->hasConditionTag(RestConditionTag::SEARCH));
+
+		$posts = $parsed->relation('posts');
+		$this->assertTrue($posts->hasConditionPrefix(RestConditionTag::REQUEST));
+		$this->assertTrue($posts->hasConditionTag(RestConditionTag::FILTER));
+		$this->assertTrue($posts->hasConditionTag(RestConditionTag::SEARCH));
+
+		$posts->withoutConditionPrefix(RestConditionTag::REQUEST);
+		$this->assertSame([], $posts->getConditions());
 	}
 
 	private function assetFixtures(): array

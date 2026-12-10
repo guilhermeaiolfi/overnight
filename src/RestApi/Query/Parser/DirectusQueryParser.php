@@ -13,7 +13,6 @@ use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use function ON\Data\Query\x;
@@ -23,6 +22,7 @@ use ON\RestApi\Query\Directus\DirectusParameterParser;
 use ON\RestApi\Query\Directus\LiteralLike;
 use ON\RestApi\Query\Directus\ParsedField;
 use ON\RestApi\Query\QueryContext;
+use ON\RestApi\Query\RestConditionTag;
 use Throwable;
 
 final class DirectusQueryParser implements QueryParserInterface
@@ -166,10 +166,9 @@ final class DirectusQueryParser implements QueryParserInterface
 			} elseif (! $selectAll && $relations !== []) {
 				$source->getSelections()->clear();
 			} elseif ($fieldPaths === []) {
-				// An explicit empty projection only exposes internal primary keys.
-				$source->getSelections()->removeByTag(SelectionTag::DEFAULT);
+				// An explicit empty projection returns empty rows without expanding to *.
+				$source->getSelections()->clearDefault();
 			}
-			$this->requirePrimaryKeys($source);
 		}
 
 		foreach ($relations as $responseName => ['definition' => $relation, 'paths' => $subPaths]) {
@@ -277,7 +276,7 @@ final class DirectusQueryParser implements QueryParserInterface
 	): void {
 		$conditions = $this->buildConditions($source, $filters, $aliases, $scope, $context, $depth);
 		if ($conditions !== []) {
-			$source->where(...$conditions);
+			$source->whereTagged(RestConditionTag::FILTER, ...$conditions);
 		}
 	}
 
@@ -489,7 +488,10 @@ final class DirectusQueryParser implements QueryParserInterface
 			$conditions[] = $this->textCondition($source->field($fieldName), $term, '_contains');
 		}
 
-		$source->where(count($conditions) === 1 ? $conditions[0] : x()->or(...$conditions));
+		$source->whereTagged(
+			RestConditionTag::SEARCH,
+			count($conditions) === 1 ? $conditions[0] : x()->or(...$conditions),
+		);
 	}
 
 	/**
@@ -552,28 +554,6 @@ final class DirectusQueryParser implements QueryParserInterface
 		}
 
 		return [$limit, $offset];
-	}
-
-	private function requirePrimaryKeys(SelectQuery $query): void
-	{
-		// Default * already exposes PKs in public output. Only require non-explicit PKs
-		// when an explicit select() omitted them.
-		if ($query->getSelections()->getByTag(SelectionTag::DEFAULT) !== []) {
-			return;
-		}
-
-		$visibleKeys = [];
-		foreach ($query->getSelections()->getExplicit() as $selection) {
-			$visibleKeys[$selection->getSelectionKey()] = true;
-		}
-
-		foreach ($query->getCollection()->getPrimaryKeyFields() as $field) {
-			$ref = $query->field($field->getName());
-			if (isset($visibleKeys[$ref->getSelectionKey()])) {
-				continue;
-			}
-			$query->require($ref, 'internal');
-		}
 	}
 
 	private function valueExpression(

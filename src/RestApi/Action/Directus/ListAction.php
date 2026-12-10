@@ -8,7 +8,6 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Registry;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
-use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\SelectQuery;
 use ON\RestApi\Action\RestActionInterface;
 use ON\RestApi\Event\ItemList;
@@ -16,13 +15,13 @@ use ON\RestApi\Hook\RestHookDispatcher;
 use ON\RestApi\Query\Parser\DirectusQueryParser;
 use ON\RestApi\Query\Parser\QueryParserInterface;
 use ON\RestApi\Query\QueryContext;
+use ON\RestApi\Query\RestConditionTag;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\RegistrySupportTrait;
 
 final class ListAction implements RestActionInterface
 {
 	use RegistrySupportTrait;
-	private const REQUEST_CONDITION_TAG = 'restapi.request';
 
 	private QueryParserInterface $parser;
 
@@ -74,10 +73,6 @@ final class ListAction implements RestActionInterface
 					->collection()
 					->to([]),
 			];
-		}
-
-		if ($this->parser instanceof DirectusQueryParser && ($options['dispatchEvents'] || in_array('total_count', $context->getMeta(), true))) {
-			$this->tagRequestConditions($query);
 		}
 
 		$event = null;
@@ -177,26 +172,11 @@ final class ListAction implements RestActionInterface
 		return $result;
 	}
 
-	private function tagRequestConditions(SelectQuery $query): void
-	{
-		$conditions = $query->getConditionList();
-		$items = $conditions->getItems();
-		$conditions->clear();
-		foreach ($items as $item) {
-			$tags = $item->getTags();
-			if ($tags === [ConditionTag::USER]) {
-				$tags[] = self::REQUEST_CONDITION_TAG;
-			}
-			$conditions->add($item->getCondition(), ...$tags);
-		}
-	}
-
 	private function countAll(SelectQuery $query): int
 	{
-		$unfiltered = $query->copy();
-		$unfiltered->getConditionList()->removeByTag(self::REQUEST_CONDITION_TAG);
-
-		return $unfiltered->count();
+		return $query->copy()
+			->withoutConditionPrefix(RestConditionTag::REQUEST)
+			->count();
 	}
 
 	private function countFiltered(SelectQuery $query): int

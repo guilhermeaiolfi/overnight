@@ -27,8 +27,9 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Mapper\ConversionGateway;
-use ON\Data\Mapper\FieldTypeInterface;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeKind;
 use ON\DB\Cycle\Schema\Exception\CycleSchemaException;
 use ON\DB\Cycle\Schema\Exception\UnsupportedDefinitionFeatureException;
 use stdClass;
@@ -348,6 +349,23 @@ final class CycleRegistryGenerator implements GeneratorInterface
 
 	private function resolveCycleFieldType(FieldInterface $field): string
 	{
+		if ($field instanceof Field) {
+			$dataType = $field->getDataType();
+			if (is_string($dataType) && trim($dataType) !== '') {
+				$explicit = trim($dataType);
+				if (str_contains($explicit, '(')) {
+					$this->assertKnownCycleFieldType($this->baseCycleFieldType($explicit), $field);
+
+					return $explicit;
+				}
+				if ($this->isKnownCycleFieldType($explicit)) {
+					return strtolower($explicit) === 'string'
+						? sprintf('string(%d)', $this->fieldMaxLength($field))
+						: $explicit;
+				}
+			}
+		}
+
 		$type = $field->getType();
 
 		if ($type === '') {
@@ -358,29 +376,8 @@ final class CycleRegistryGenerator implements GeneratorInterface
 			));
 		}
 
-		if (class_exists($type) && is_subclass_of($type, FieldTypeInterface::class)) {
-			$type = $type::getStorageType();
-		}
-
-		if (
-			class_exists($type)
-			&& ! is_subclass_of($type, FieldTypeInterface::class)
-			&& ! is_subclass_of($type, DateTimeInterface::class)
-			&& ! enum_exists($type)
-		) {
-			$this->assertKnownCycleFieldType($type, $field);
-		}
-
 		if (class_exists($type) && is_subclass_of($type, DateTimeInterface::class)) {
-			$type = 'datetime';
-		} else {
-			$handler = $this->gateway->getMapperManager()->resolveFieldType(
-				LeafNodeResolution::fromField($field)
-			);
-
-			if ($handler !== null && ! $this->isKnownCycleFieldType($type)) {
-				$type = $handler::getStorageType();
-			}
+			return 'datetime';
 		}
 
 		if (str_contains($type, '(')) {
@@ -389,22 +386,62 @@ final class CycleRegistryGenerator implements GeneratorInterface
 			return $type;
 		}
 
-		$this->assertKnownCycleFieldType($type, $field);
-
-		if (strtolower($type) === 'string') {
-			return sprintf('string(%d)', $this->fieldMaxLength($field));
+		if ($this->isKnownCycleFieldType($type)) {
+			return strtolower($type) === 'string'
+				? sprintf('string(%d)', $this->fieldMaxLength($field))
+				: $type;
 		}
 
-		return $type;
+		$storageType = $this->gateway->resolveStorageType($field);
+		if ($storageType !== null) {
+			return $this->mapStorageTypeToCycle($storageType, $field);
+		}
+
+		$handler = $this->gateway->getMapperManager()->resolveFieldType(
+			LeafNodeResolution::fromField($field)
+		);
+		if ($handler !== null) {
+			foreach ($handler::getNames() as $name) {
+				if ($this->isKnownCycleFieldType($name)) {
+					return strtolower($name) === 'string'
+						? sprintf('string(%d)', $this->fieldMaxLength($field))
+						: $name;
+				}
+			}
+		}
+
+		throw new FieldException(sprintf(
+			'Field(%s) type "%s" is not a known Cycle column type in collection: %s',
+			$field->getName(),
+			$field->getType(),
+			$field->getParent()->getName(),
+		));
 	}
 
 	private function fieldMaxLength(FieldInterface $field): int
 	{
-		if ($field instanceof Field) {
-			return $field->getMaxLength();
-		}
+		return $field->getMaxLength();
+	}
 
-		return 255;
+	private function mapStorageTypeToCycle(StorageType $storageType, FieldInterface $field): string
+	{
+		return match ($storageType->kind) {
+			StorageTypeKind::INT => 'int',
+			StorageTypeKind::BIGINT => 'biginteger',
+			StorageTypeKind::FLOAT => 'float',
+			StorageTypeKind::DECIMAL => $storageType->precision !== null
+				? sprintf('decimal(%d,%d)', $storageType->precision, $storageType->scale ?? 0)
+				: 'decimal',
+			StorageTypeKind::BOOL => 'bool',
+			StorageTypeKind::STRING => sprintf('string(%d)', $storageType->length ?? $this->fieldMaxLength($field)),
+			StorageTypeKind::TEXT => 'text',
+			StorageTypeKind::BINARY => 'binary',
+			StorageTypeKind::DATE => 'date',
+			StorageTypeKind::DATETIME => 'datetime',
+			StorageTypeKind::TIME => 'time',
+			StorageTypeKind::JSON => 'json',
+			StorageTypeKind::UUID => 'string(36)',
+		};
 	}
 
 	private function baseCycleFieldType(string $type): string

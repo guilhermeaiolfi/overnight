@@ -158,12 +158,12 @@ class SchemaAddon implements RestApiAddonInterface, MiddlewareInterface
 				$entry['validationMessages'] = $validationMessages;
 			}
 
-			$interface = method_exists($field, 'metadata') ? $field->metadata('admin::interface') : null;
+			$interface = $field->metadata('admin::interface');
 			if ($interface !== null) {
 				$entry['interface'] = $interface;
 			}
 
-			$options = method_exists($field, 'metadata') ? $field->metadata('admin::options') : null;
+			$options = $field->metadata('admin::options');
 			if (is_array($options) && $options !== []) {
 				$entry['options'] = $options;
 			}
