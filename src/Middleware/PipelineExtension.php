@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Middleware;
 
+use function is_string;
 use Laminas\Diactoros\ResponseFactory;
 use Laminas\Diactoros\ServerRequestFactory;
 use Laminas\Diactoros\Uri;
@@ -131,7 +132,10 @@ class PipelineExtension extends AbstractExtension
 		$this->flush();
 
 		$appCfg = $this->app->ext(ConfigExtension::class)->get(AppConfig::class);
-		$this->loadPipeline($appCfg->get('app.pipeline_file', 'config/pipeline.php'));
+		$pipelineFile = $appCfg->get('app.pipeline_file', 'config/pipeline.php');
+		if (is_string($pipelineFile) && $pipelineFile !== '') {
+			$this->loadPipeline($pipelineFile);
+		}
 
 		$context->emit(new PipelineReadyEvent($this, $this->container));
 	}

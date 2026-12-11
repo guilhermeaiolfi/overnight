@@ -14,10 +14,23 @@ class DebugPDO extends PDO
 {
 	protected PDO $pdo;
 
-	public function __construct(PDO $pdo)
+	protected ?QueryRecorderInterface $recorder = null;
+
+	public function __construct(PDO $pdo, ?QueryRecorderInterface $recorder = null)
 	{
 		$this->pdo = $pdo;
+		$this->recorder = $recorder;
 		$this->pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [DebugPDOStatement::class, [$this]]);
+	}
+
+	public function setQueryRecorder(?QueryRecorderInterface $recorder): void
+	{
+		$this->recorder = $recorder;
+	}
+
+	public function getQueryRecorder(): ?QueryRecorderInterface
+	{
+		return $this->recorder;
 	}
 
 	public function beginTransaction(): bool
@@ -181,6 +194,12 @@ class DebugPDO extends PDO
 
 	public function recordQuery($trace)
 	{
+		if ($this->recorder !== null && $trace instanceof DebugStatement) {
+			$this->recorder->record($trace);
+
+			return;
+		}
+
 		ClockworkQueryRecorder::record(
 			$trace->getSql(),
 			$trace->getParameters(),
