@@ -13,8 +13,12 @@ use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
 use ON\Router\RouterExtension;
+use ON\Testing\Harness\HarnessInterface;
+use ON\Testing\Harness\RestApiHarness;
 use ON\Testing\TestApplication;
+use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
+use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use ReflectionProperty;
 use Symfony\Component\Console\Command\Command;
@@ -76,8 +80,37 @@ final class GreetingPage
 	}
 }
 
+final class HealthRouteHarness implements HarnessInterface
+{
+	public static function configure(TestApplicationBuilder $builder, array $options): void
+	{
+		$builder->withRoutes(static function (RouterExtension $router) use ($options): void {
+			$router->get('/health', static fn (): JsonResponse => new JsonResponse($options));
+		});
+	}
+}
+
 final class TestApplicationTest extends TestCase
 {
+	public function testAppDefinedHarnessCanConfigureTheBuilder(): void
+	{
+		$this->bootApp([
+			'harnesses' => [HealthRouteHarness::class => ['status' => 'ready']],
+		]);
+
+		$this->getJson('/health')->assertOk()->assertExactJson(['status' => 'ready']);
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testRestHarnessSuppliesDefaultSqliteWithoutCollections(): void
+	{
+		$app = $this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiHarness::class);
+		});
+
+		$this->assertSame('sqlite', $app->pdo()->getAttribute(PDO::ATTR_DRIVER_NAME));
+	}
+
 	public function testBootCreatesZeroDiskArtifactsAndRestoresGlobalState(): void
 	{
 		$varDir = __DIR__ . '/../../var';

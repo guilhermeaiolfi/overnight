@@ -17,6 +17,8 @@ use ON\RestApi\Event\AuthState;
 use ON\RestApi\Event\RequestComplete;
 use ON\RestApi\Hook\RestHooks;
 use ON\Testing\Event\TestingEventDispatcher;
+use ON\Testing\Harness\GraphQLHarness;
+use ON\Testing\Harness\RestApiHarness;
 use ON\Testing\TestCase;
 use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -34,6 +36,24 @@ final class AllowAllRestHook
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RestApiAndGraphQLTest extends TestCase
 {
+	public function testHarnessesConfigureTheirEndpoints(): void
+	{
+		$this->bootApp(static function ($builder): void {
+			$builder->with(RestApiHarness::class, ['endpointUri' => '/api'])
+				->with(GraphQLHarness::class, ['path' => '/query'])
+				->withCollections(static function (Registry $registry): void {
+					$registry->collection('widget')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->end();
+				});
+		});
+
+		$this->getJson('/api/widget')->assertForbidden();
+		$this->graphql('{ widget { totalCount } }', path: '/query')
+			->assertGraphQLData('widget.totalCount', 0);
+	}
+
 	public function testRestApiCrudValidationRelationsAndQueryCounting(): void
 	{
 		$this->bootBlogApp();
@@ -284,8 +304,8 @@ final class RestApiAndGraphQLTest extends TestCase
 			}
 
 			$builder
-				->withRestApi()
-				->withGraphQL()
+				->with(RestApiHarness::class)
+				->with(GraphQLHarness::class)
 				->withCollections(static function (Registry $registry): void {
 					$registry->collection('author')
 						->primaryKey('id')

@@ -8,6 +8,7 @@ use function array_is_list;
 use function array_merge;
 use function getcwd;
 use InvalidArgumentException;
+use function is_a;
 use function is_array;
 use function is_bool;
 use function is_callable;
@@ -22,10 +23,10 @@ use ON\DataIntegration\DataExtension;
 use ON\DB\DatabaseExtension;
 use ON\Event\EventsExtension;
 use ON\Extension\ExtensionInterface;
-use ON\GraphQL\GraphQLExtension;
 use ON\Middleware\PipelineExtension;
-use ON\RestApi\RestApiExtension;
 use ON\Router\RouterExtension;
+use ON\Testing\Harness\HarnessInterface;
+use function sprintf;
 use function sys_get_temp_dir;
 use function uniqid;
 
@@ -72,15 +73,7 @@ final class TestApplicationBuilder
 
 	private bool $syncSchema = true;
 
-	private bool $restApiEnabled = false;
-
-	/** @var array<string, mixed> */
-	private array $restApiOptions = [];
-
-	private bool $graphQlEnabled = false;
-
-	/** @var array<string, mixed> */
-	private array $graphQlOptions = [];
+	private bool $dataEnabled = false;
 
 	private bool $consoleEnabled = false;
 
@@ -135,6 +128,18 @@ final class TestApplicationBuilder
 	public function env(string $env): self
 	{
 		$this->env = $env;
+
+		return $this;
+	}
+
+	/** @param array<string, mixed> $options */
+	public function with(string $harness, array $options = []): self
+	{
+		if (! is_a($harness, HarnessInterface::class, true)) {
+			throw new InvalidArgumentException(sprintf('Test harness "%s" must implement %s.', $harness, HarnessInterface::class));
+		}
+
+		$harness::configure($this, $options);
 
 		return $this;
 	}
@@ -234,6 +239,13 @@ final class TestApplicationBuilder
 		return $this;
 	}
 
+	public function withData(): self
+	{
+		$this->dataEnabled = true;
+
+		return $this;
+	}
+
 	public function withoutDatabase(): self
 	{
 		$this->sqlite = false;
@@ -272,28 +284,6 @@ final class TestApplicationBuilder
 	}
 
 	/**
-	 * @param array<string, mixed> $options
-	 */
-	public function withRestApi(array $options = []): self
-	{
-		$this->restApiEnabled = true;
-		$this->restApiOptions = array_merge($this->restApiOptions, $options);
-
-		return $this;
-	}
-
-	/**
-	 * @param array<string, mixed> $options
-	 */
-	public function withGraphQL(array $options = []): self
-	{
-		$this->graphQlEnabled = true;
-		$this->graphQlOptions = array_merge($this->graphQlOptions, $options);
-
-		return $this;
-	}
-
-	/**
 	 * @param list<mixed> $commands
 	 */
 	public function withConsole(array $commands = []): self
@@ -313,8 +303,8 @@ final class TestApplicationBuilder
 
 	public function boot(): TestApplication
 	{
-		$needsDatabase = $this->sqlite === true
-			|| ($this->sqlite === null && ($this->collectionCallbacks !== [] || $this->restApiEnabled || $this->graphQlEnabled));
+		$needsData = $this->dataEnabled || $this->collectionCallbacks !== [];
+		$needsDatabase = $this->sqlite ?? $needsData;
 
 		/** @var array<class-string<ExtensionInterface>, array<string, mixed>> $extensions */
 		$extensions = $this->replaceExtensions
@@ -328,20 +318,12 @@ final class TestApplicationBuilder
 				AuthExtension::class => [],
 			];
 
-		if (($needsDatabase || $this->collectionCallbacks !== [] || $this->restApiEnabled || $this->graphQlEnabled) && ! isset($extensions[DataExtension::class])) {
+		if ($needsDatabase || $needsData) {
 			$extensions[DataExtension::class] = [];
 		}
 
-		if ($needsDatabase && ! isset($extensions[DatabaseExtension::class])) {
+		if ($needsDatabase) {
 			$extensions[DatabaseExtension::class] = [];
-		}
-
-		if ($this->restApiEnabled && ! isset($extensions[RestApiExtension::class])) {
-			$extensions[RestApiExtension::class] = [];
-		}
-
-		if ($this->graphQlEnabled) {
-			$extensions[GraphQLExtension::class] = $this->graphQlOptions;
 		}
 
 		if ($this->consoleEnabled && ! isset($extensions[ConsoleExtension::class])) {
@@ -370,13 +352,12 @@ final class TestApplicationBuilder
 			debug: $this->debug,
 			env: $this->env,
 			extensions: $extensions,
-			sqliteEnabled: $needsDatabase && $this->sqlite !== false,
+			sqliteEnabled: $needsDatabase,
 			sqliteDsn: $this->sqliteDsn,
 			databaseName: $this->databaseName,
-			useTransactions: $this->transactions && $needsDatabase && $this->sqlite !== false,
-			syncSchema: $this->syncSchema && $needsDatabase && $this->sqlite !== false,
+			useTransactions: $this->transactions && $needsDatabase,
+			syncSchema: $this->syncSchema && $needsDatabase,
 			pipelineFile: $this->pipelineFile,
-			restApiOptions: $this->restApiOptions,
 			configCallbacks: $this->configCallbacks,
 			collectionCallbacks: $this->collectionCallbacks,
 			routeCallbacks: $this->routeCallbacks,
@@ -461,18 +442,16 @@ final class TestApplicationBuilder
 			$this->withSchemaSync($config['sync_schema']);
 		}
 
-		$restApi = $config['rest_api'] ?? $config['restApi'] ?? null;
-		if ($restApi === true) {
-			$this->withRestApi();
-		} elseif (is_array($restApi)) {
-			$this->withRestApi($restApi);
-		}
-
-		$graphQl = $config['graphql'] ?? null;
-		if ($graphQl === true) {
-			$this->withGraphQL();
-		} elseif (is_array($graphQl)) {
-			$this->withGraphQL($graphQl);
+		if (isset($config['harnesses'])) {
+			if (! is_array($config['harnesses'])) {
+				throw new InvalidArgumentException('Test harness configuration expects a map of harness classes to option arrays.');
+			}
+			foreach ($config['harnesses'] as $harness => $options) {
+				if (! is_string($harness) || ! is_array($options)) {
+					throw new InvalidArgumentException('Test harness configuration expects a map of harness classes to option arrays.');
+				}
+				$this->with($harness, $options);
+			}
 		}
 
 		$console = $config['console'] ?? null;

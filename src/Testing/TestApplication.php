@@ -113,7 +113,6 @@ final class TestApplication
 	/**
 	 * @param array<string, string> $paths
 	 * @param array<class-string<ExtensionInterface>, array<string, mixed>> $extensions
-	 * @param array<string, mixed> $restApiOptions
 	 * @param list<callable(ConfigExtension, Application): void> $configCallbacks
 	 * @param list<callable(Registry, Application): void> $collectionCallbacks
 	 * @param list<callable(RouterExtension, Application): void> $routeCallbacks
@@ -132,7 +131,6 @@ final class TestApplication
 		bool $useTransactions,
 		bool $syncSchema,
 		?string $pipelineFile,
-		array $restApiOptions,
 		array $configCallbacks,
 		array $collectionCallbacks,
 		array $routeCallbacks,
@@ -161,7 +159,6 @@ final class TestApplication
 			'sqliteDsn' => $sqliteDsn,
 			'databaseName' => $databaseName,
 			'pipelineFile' => $pipelineFile,
-			'restApi' => $restApiOptions,
 			'configCallbacks' => $configCallbacks,
 			'collectionCallbacks' => $collectionCallbacks,
 			'routeCallbacks' => $routeCallbacks,
@@ -218,7 +215,6 @@ final class TestApplication
 	 *
 	 * @param array<string, string> $paths
 	 * @param array<class-string<ExtensionInterface>, array<string, mixed>> $extensions
-	 * @param array<string, mixed> $restApiOptions
 	 * @param list<callable(ConfigExtension, Application): void> $configCallbacks
 	 * @param list<callable(Registry, Application): void> $collectionCallbacks
 	 * @param list<callable(RouterExtension, Application): void> $routeCallbacks
@@ -237,7 +233,6 @@ final class TestApplication
 		bool $useTransactions,
 		bool $syncSchema,
 		?string $pipelineFile,
-		array $restApiOptions,
 		array $configCallbacks,
 		array $collectionCallbacks,
 		array $routeCallbacks,
@@ -257,7 +252,6 @@ final class TestApplication
 			useTransactions: $useTransactions,
 			syncSchema: $syncSchema,
 			pipelineFile: $pipelineFile,
-			restApiOptions: $restApiOptions,
 			configCallbacks: $configCallbacks,
 			collectionCallbacks: $collectionCallbacks,
 			routeCallbacks: $routeCallbacks,

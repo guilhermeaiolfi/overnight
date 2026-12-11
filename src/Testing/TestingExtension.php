@@ -31,8 +31,6 @@ use ON\Init\Attribute\After;
 use ON\Init\Attribute\Before;
 use ON\Init\Attribute\On;
 use ON\Middleware\Init\Event\PipelineReadyEvent;
-use ON\RestApi\RestApiConfig;
-use ON\RestApi\RestApiExtension;
 use ON\Router\Init\Event\RouterSetupEvent;
 use ON\Testing\Database\PersistentDatabaseStore;
 use ON\Testing\Database\TestDataRuntimeFactory;
@@ -68,14 +66,6 @@ final class TestingExtension extends AbstractExtension
 				wrapper_class: DebugPDO::class,
 			);
 			$dbConfig->set("databases.{$dbName}.init_queries", ['PRAGMA foreign_keys = ON']);
-		}
-
-		$restOptions = $this->options['restApi'] ?? null;
-		if (is_array($restOptions) && $restOptions !== [] && $this->app->hasExtension(RestApiExtension::class)) {
-			$restConfig = $config->get(RestApiConfig::class);
-			foreach ($restOptions as $key => $value) {
-				$restConfig->set((string) $key, $value);
-			}
 		}
 	}
 
