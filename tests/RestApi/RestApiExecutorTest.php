@@ -7,9 +7,7 @@ namespace Tests\ON\RestApi;
 use DI\Container;
 use Fiber;
 use Laminas\Diactoros\Response\JsonResponse;
-use Laminas\Diactoros\ServerRequest;
 use ON\Application;
-use ON\Config\AppConfig;
 use ON\Config\ConfigExtension;
 use ON\Config\Init\Event\ConfigConfigureEvent;
 use ON\Container\ContainerExtension;
@@ -20,7 +18,6 @@ use ON\Extension\AbstractExtension;
 use ON\Init\Attribute\Before;
 use ON\Init\Attribute\On;
 use ON\Init\Init;
-use ON\Middleware\PipelineExtension;
 use ON\RestApi\Action\Directus\ListAction;
 use ON\RestApi\Action\RestActionInterface;
 use ON\RestApi\Addon\RestApiAddonInterface;
@@ -29,6 +26,9 @@ use ON\RestApi\RestApiConfig;
 use ON\RestApi\RestApiExecutor;
 use ON\RestApi\RestApiExecutorInterface;
 use ON\RestApi\RestApiExtension;
+use ON\Testing\InteractsWithTestApplication;
+use ON\Testing\TestApplication;
+use ON\Testing\TestApplicationBuilder;
 use PHPUnit\Framework\Attributes\BackupStaticProperties;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -42,6 +42,8 @@ use RuntimeException;
 #[BackupStaticProperties(true)]
 final class RestApiExecutorTest extends TestCase
 {
+	use InteractsWithTestApplication;
+
 	public function testExecutesAndSharesLazyActivationWithoutAnHttpPipeline(): void
 	{
 		$app = $this->boot();
@@ -80,18 +82,16 @@ final class RestApiExecutorTest extends TestCase
 	public function testFirstHttpRequestUsesDefaultRoutesAndSharesActivationWithTheExecutor(): void
 	{
 		$app = $this->bootWithPipeline();
-		$container = $app->ext(ContainerExtension::class)->getContainer();
-		$container->set(ListAction::class, new EchoRestAction());
-		$listener = $app->ext(RestApiActivationListener::class);
+		$app->fake(ListAction::class, new EchoRestAction());
+		$listener = $app->app()->ext(RestApiActivationListener::class);
 		$this->assertSame([], $listener->initEvents);
 		$this->assertSame([], $listener->runtimeEvents);
 
-		$response = $app->ext(PipelineExtension::class)->handle(new ServerRequest(uri: '/items/posts'));
-		$this->assertSame(200, $response->getStatusCode());
+		$app->getJson('/items/posts')->assertOk();
 		$this->assertCount(1, $listener->initEvents);
 		$this->assertSame($listener->initEvents, $listener->runtimeEvents);
 
-		$container->get(RestApiExecutorInterface::class)->ensureActivated();
+		$app->service(RestApiExecutorInterface::class)->ensureActivated();
 		$this->assertCount(1, $listener->initEvents);
 		$this->assertSame($listener->initEvents, $listener->runtimeEvents);
 	}
@@ -101,14 +101,13 @@ final class RestApiExecutorTest extends TestCase
 	public function testRegistersAddonsOnceAndMountsMiddlewareWhenAPipelineIsPresent(bool $withPipeline): void
 	{
 		$options = ['addons' => [TrackingRestAddon::class => ['label' => 'configured']]];
-		$app = $withPipeline ? $this->bootWithPipeline($options) : $this->boot(listenerOptions: $options);
+		$httpApp = $withPipeline ? $this->bootWithPipeline($options) : null;
+		$app = $httpApp?->app() ?? $this->boot(listenerOptions: $options);
 		$addon = $app->ext(ContainerExtension::class)->getContainer()->get(TrackingRestAddon::class);
 
 		$this->assertSame([['label' => 'configured', 'apiEndpointPath' => '/items']], $addon->registrations);
-		if ($withPipeline) {
-			$response = $app->ext(PipelineExtension::class)->handle(new ServerRequest(uri: '/items/addon'));
-			$this->assertSame(200, $response->getStatusCode());
-			$this->assertSame('{"addon":"configured"}', (string) $response->getBody());
+		if ($httpApp !== null) {
+			$httpApp->getJson('/items/addon')->assertOk()->assertExactJson(['addon' => 'configured']);
 		}
 	}
 
@@ -290,31 +289,22 @@ final class RestApiExecutorTest extends TestCase
 	public function testHttpUsesTheCurrentExecutorBinding(): void
 	{
 		$app = $this->bootWithPipeline();
-		$container = $app->ext(ContainerExtension::class)->getContainer();
 		$executor = $this->createMock(RestApiExecutorInterface::class);
 		$executor->expects($this->atLeastOnce())->method('ensureActivated');
 		$executor->expects($this->once())->method('execute')
 			->with(ListAction::class, ['collection' => 'posts'])
 			->willReturn(['executor' => 'replacement']);
-		$container->set(RestApiExecutorInterface::class, $executor);
+		$app->fake(RestApiExecutorInterface::class, $executor);
 
-		$response = $app->ext(PipelineExtension::class)->handle(new ServerRequest(uri: '/items/posts'));
-
-		$this->assertSame(200, $response->getStatusCode());
-		$this->assertSame('{"executor":"replacement"}', (string) $response->getBody());
+		$app->getJson('/items/posts')->assertOk()->assertExactJson(['executor' => 'replacement']);
 	}
 
-	private function bootWithPipeline(array $listenerOptions = []): Application
+	private function bootWithPipeline(array $listenerOptions = []): TestApplication
 	{
-		$pipelineFile = tempnam(sys_get_temp_dir(), 'rest-pipeline-');
-
-		try {
-			file_put_contents($pipelineFile, '<?php return static function (): void {};');
-
-			return $this->boot([PipelineExtension::class => []], ['pipelineFile' => $pipelineFile] + $listenerOptions);
-		} finally {
-			unlink($pipelineFile);
-		}
+		return $this->bootApp(static function (TestApplicationBuilder $builder) use ($listenerOptions): void {
+			$builder->withExtension(RestApiExtension::class)
+				->withExtension(RestApiActivationListener::class, $listenerOptions);
+		});
 	}
 
 	private function boot(array $extensions = [], array $listenerOptions = [], ?string $project = null): Application
@@ -352,9 +342,6 @@ final class RestApiActivationListener extends AbstractExtension
 	#[On]
 	public function onConfigConfigure(ConfigConfigureEvent $event): void
 	{
-		if (isset($this->options['pipelineFile'])) {
-			$event->config->get(AppConfig::class)->set('app.pipeline_file', $this->options['pipelineFile']);
-		}
 		if (isset($this->options['addons'])) {
 			$event->config->get(RestApiConfig::class)->addons = $this->options['addons'];
 		}

@@ -14,18 +14,20 @@ use ON\Console\Command\ClearCacheCommand;
 use ON\Console\ConsoleExtension;
 use ON\Container\ContainerExtension;
 use ON\DB\DatabaseExtension;
+use ON\Event\EventsExtension;
 use ON\Extension\AbstractExtension;
 use ON\Extension\AutoWiringExtension;
+use ON\Extension\ExtensionInterface;
 use ON\FileRouting\FileRoutingExtension;
 use ON\Image\ImageExtension;
 use ON\Init\Init;
 use ON\Router\RouterExtension;
+use ON\Testing\TestApplication;
+use ON\Testing\TestApplicationBuilder;
+use ON\Testing\TestCase;
 use ON\View\Latte\LatteExtension;
-use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
-use Symfony\Component\Console\Command\Command;
-use Symfony\Component\Console\Tester\CommandTester;
 
 final class CacheExtensionTest extends TestCase
 {
@@ -48,31 +50,31 @@ final class CacheExtensionTest extends TestCase
 
 	public function testEmitsCacheClearersConfigureEventOnFirstRegistryResolution(): void
 	{
-		$app = $this->createApplication(Application::class);
+		$app = $this->bootCacheApp();
 
 		$this->assertSame(0, CacheClearerProbeExtension::$configureCalls);
 
-		$registry = $app->ext('container')->getContainer()->get(CacheClearerRegistry::class);
+		$registry = $app->service(CacheClearerRegistry::class);
 		$this->assertInstanceOf(CacheClearerRegistry::class, $registry);
 		$this->assertSame(1, CacheClearerProbeExtension::$configureCalls);
 
-		$this->assertSame($registry, $app->ext('cache')->getClearerRegistry());
+		$this->assertSame($registry, $app->app()->ext(CacheExtension::class)->getClearerRegistry());
 		$this->assertSame(1, CacheClearerProbeExtension::$configureCalls);
 	}
 
 	public function testContainerCanResolveClearCacheCommand(): void
 	{
-		$app = $this->createApplication(Application::class);
+		$app = $this->bootCacheApp();
 
 		$this->assertInstanceOf(
 			ClearCacheCommand::class,
-			$app->ext('container')->getContainer()->get(ClearCacheCommand::class)
+			$app->service(ClearCacheCommand::class)
 		);
 	}
 
 	public function testBuiltInExtensionClearersAreRegistered(): void
 	{
-		$app = $this->createApplication(Application::class, [
+		$app = $this->bootCacheApp([
 			RouterExtension::class => [],
 			FileRoutingExtension::class => [],
 			LatteExtension::class => [],
@@ -81,7 +83,7 @@ final class CacheExtensionTest extends TestCase
 			AutoWiringExtension::class => [],
 		]);
 
-		$registry = $app->ext('container')->getContainer()->get(CacheClearerRegistry::class);
+		$registry = $app->service(CacheClearerRegistry::class);
 
 		$this->assertTrue($registry->has('container'));
 		$this->assertTrue($registry->has('config'));
@@ -96,7 +98,7 @@ final class CacheExtensionTest extends TestCase
 
 	public function testBuiltInExtensionClearersRemoveTheirCacheFiles(): void
 	{
-		$app = $this->createApplication(Application::class, [
+		$this->bootCacheApp([
 			RouterExtension::class => [],
 			FileRoutingExtension::class => [],
 			LatteExtension::class => [],
@@ -104,8 +106,6 @@ final class CacheExtensionTest extends TestCase
 			ImageExtension::class => [],
 			AutoWiringExtension::class => [],
 		]);
-		$command = $app->ext('container')->getContainer()->get(ClearCacheCommand::class);
-		$tester = new CommandTester($command);
 
 		$routerCache = $this->projectDir . '/var/cache/router.php.cache';
 		$configCache = $this->projectDir . '/var/cache/config.php';
@@ -136,7 +136,7 @@ final class CacheExtensionTest extends TestCase
 			file_put_contents($file, 'cache');
 		}
 
-		$this->assertSame(Command::SUCCESS, $tester->execute([
+		$this->console('cache:clear', [
 			'clearers' => [
 				'router',
 				'config',
@@ -148,7 +148,7 @@ final class CacheExtensionTest extends TestCase
 				'latte',
 				'image',
 			],
-		]));
+		])->assertSuccessful();
 
 		$this->assertFileDoesNotExist($routerCache);
 		$this->assertFileDoesNotExist($configCache);
@@ -164,32 +164,42 @@ final class CacheExtensionTest extends TestCase
 
 	public function testDoesNotEmitCacheClearersConfigureEventWithoutResolutionOutsideCli(): void
 	{
-		$this->createApplication(NonCliApplication::class);
+		$this->writeProjectFiles();
+		new NonCliApplication([
+			'paths' => ['project' => $this->projectDir],
+			'extensions' => $this->cacheExtensions(),
+			'debug' => true,
+		]);
 
 		$this->assertSame(0, CacheClearerProbeExtension::$configureCalls);
 	}
 
-	/**
-	 * @param class-string<Application> $applicationClass
-	 */
-	private function createApplication(string $applicationClass, array $extraExtensions = []): Application
+	/** @param array<class-string<ExtensionInterface>, array<string, mixed>> $extraExtensions */
+	private function bootCacheApp(array $extraExtensions = []): TestApplication
 	{
 		$this->writeProjectFiles();
 
-		return new $applicationClass([
-			'paths' => [
-				'project' => $this->projectDir,
-			],
-			'extensions' => [
-				ConfigExtension::class => [],
-				ContainerExtension::class => [],
-				CacheExtension::class => [],
-				ConsoleExtension::class => [],
-				...$extraExtensions,
-				CacheClearerProbeExtension::class => [],
-			],
-			'debug' => true,
-		]);
+		return $this->bootApp(function (TestApplicationBuilder $builder) use ($extraExtensions): void {
+			$builder->project($this->projectDir)
+				->withExtensions($this->cacheExtensions($extraExtensions), replace: true)
+				->withExtension(EventsExtension::class);
+		});
+	}
+
+	/**
+	 * @param array<class-string<ExtensionInterface>, array<string, mixed>> $extraExtensions
+	 * @return array<class-string<ExtensionInterface>, array<string, mixed>>
+	 */
+	private function cacheExtensions(array $extraExtensions = []): array
+	{
+		return [
+			ConfigExtension::class => [],
+			ContainerExtension::class => [],
+			CacheExtension::class => [],
+			ConsoleExtension::class => [],
+			...$extraExtensions,
+			CacheClearerProbeExtension::class => [],
+		];
 	}
 
 	private function writeProjectFiles(): void

@@ -8,12 +8,9 @@ use DateTimeImmutable;
 use DI\Container;
 use FilesystemIterator;
 use ON\Application;
-use ON\Config\ConfigExtension;
 use ON\Console\ConsoleExtension;
-use ON\Container\ContainerExtension;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
-use ON\DataIntegration\DataExtension;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\DB\Command\MigrateDownCommand;
 use ON\DB\Command\MigrateStatusCommand;
@@ -22,16 +19,15 @@ use ON\DB\Command\MigrateValidateCommand;
 use ON\DB\Command\SchemaDiffCommand;
 use ON\DB\Command\SchemaPushCommand;
 use ON\DB\DatabaseConfig;
-use ON\DB\DatabaseExtension;
 use ON\DB\DatabaseManager;
 use ON\DB\DatabaseStore;
 use ON\DB\Migration\MigrationConfig;
-use ON\Event\EventsExtension;
 use ON\Extension\AbstractExtension;
 use ON\Init\Init;
+use ON\Testing\TestApplicationBuilder;
+use ON\Testing\TestCase;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
-use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use Symfony\Component\Console\Application as ConsoleApplication;
@@ -51,7 +47,6 @@ final class SchemaCommandsTest extends TestCase
 
 	protected function tearDown(): void
 	{
-		Application::$instance = null;
 		$this->removeDirectory($this->tempDir);
 	}
 
@@ -405,37 +400,18 @@ PHP,
 
 	public function testFullApplicationBootsWithPdoOnlyAndRegistersNativeSchemaCommands(): void
 	{
-		mkdir($this->tempDir . '/config', 0777, true);
-		file_put_contents($this->tempDir . '/.env', "APP_DEBUG=false\nAPP_ENV=testing\n");
-		file_put_contents(
-			$this->tempDir . '/config/database.all.php',
-			<<<'PHP'
-<?php
-$config = new ON\DB\DatabaseConfig();
-$config->addDatabase('main', 'sqlite:var/app.sqlite');
-return $config;
-PHP,
-		);
+		$app = $this->bootApp(function (TestApplicationBuilder $builder): void {
+			$builder->project($this->tempDir)
+				->debug(false)
+				->withSqlite(databaseName: 'main')
+				->withoutSchemaSync()
+				->withConsole()
+				->withExtension(SchemaCommandProbeExtension::class);
+		});
 
-		$app = new Application([
-			'paths' => ['project' => $this->tempDir],
-			'extensions' => [
-				ConfigExtension::class => [],
-				ContainerExtension::class => [],
-				EventsExtension::class => [],
-				DataExtension::class => [],
-				DatabaseExtension::class => [],
-				ConsoleExtension::class => [],
-				SchemaCommandProbeExtension::class => [],
-			],
-			'disable_dotenv' => true,
-			'debug' => false,
-		]);
-
-		/** @var ConsoleExtension $consoleExt */
-		$consoleExt = $app->ext('console');
-		$consoleExt->flush();
-		$console = $consoleExt->getConsoleApp();
+		$consoleExtension = $app->app()->ext(ConsoleExtension::class);
+		$consoleExtension->flush();
+		$console = $consoleExtension->getConsoleApp();
 
 		$this->assertTrue($console->has('schema:push'));
 		$this->assertTrue($console->has('schema:diff'));
@@ -446,21 +422,11 @@ PHP,
 		$this->assertTrue($console->has('db:migrate:status'));
 		$this->assertTrue($console->has('db:migrate:validate'));
 
-		$statusTester = new CommandTester($console->find('db:migrate:status'));
-		$this->assertSame(Command::SUCCESS, $statusTester->execute([]));
-		$this->assertStringContainsString('Schema drift:', $statusTester->getDisplay());
+		$this->console('db:migrate:status')->assertSuccessful()->assertOutputContains('Schema drift:');
+		$this->console('schema:push', ['--force' => true])->assertSuccessful();
+		$this->console('db:migrate:status')->assertSuccessful()->assertOutputContains('database is in sync');
 
-		$pushTester = new CommandTester($console->find('schema:push'));
-		$this->assertSame(Command::SUCCESS, $pushTester->execute(['--force' => true]));
-
-		$this->assertSame(Command::SUCCESS, $statusTester->execute([]));
-		$this->assertStringContainsString('database is in sync', $statusTester->getDisplay());
-
-		/** @var DatabaseManager $dbManager */
-		$dbManager = $app->ext('container')->getContainer()->get(DatabaseManager::class);
-		/** @var PDO $pdo */
-		$pdo = $dbManager->getDatabase()->getConnection();
-		$this->assertNotFalse($pdo->query("SELECT name FROM sqlite_master WHERE type='table' AND name='note'")->fetchColumn());
+		$this->assertNotFalse($app->pdo()->query("SELECT name FROM sqlite_master WHERE type='table' AND name='note'")->fetchColumn());
 	}
 
 	private function removeDirectory(string $directory): void

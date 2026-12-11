@@ -6,38 +6,26 @@ namespace Tests\ON\RestApi;
 
 use BadMethodCallException;
 use DateTimeImmutable;
-use Laminas\Diactoros\Response\JsonResponse;
-use Laminas\Diactoros\ServerRequest;
-use Laminas\Diactoros\Stream;
-use ON\Data\Database\Sql\SqlQueryExecutor;
-use ON\Data\DataRuntime;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\RestApi\Event\FileUpload;
 use ON\RestApi\Event\ItemCreating;
 use ON\RestApi\Event\ItemUpdating;
 use ON\RestApi\Hook\RestHooks;
-use ON\RestApi\Middleware\RestMiddleware;
-use ON\RestApi\Repository\ItemRepository;
+use ON\Testing\Http\TestResponse;
+use ON\Testing\Preset\RestApiPreset;
+use ON\Testing\TestApplicationBuilder;
+use ON\Testing\TestCase;
+use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
-use PHPUnit\Framework\TestCase;
-use Psr\Http\Message\ResponseInterface;
-use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UploadedFileInterface;
-use Psr\Http\Server\RequestHandlerInterface;
-use Tests\ON\RestApi\Support\DelegatingRecordingCommandExecutor;
-use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
-use Tests\ON\RestApi\Support\RestApiTestFixtures;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class NewsArticleMultipartUpdateTest extends TestCase
 {
-	use RestApiTestFixtures;
-
 	public function testPatchUpdateAcceptsNestedUploadedFiles(): void
 	{
-		[, , $middleware, $db] = $this->createNewsArticleFixture();
+		$this->bootNewsArticleApp();
 
 		$payload = [
 			'title' => 'Updated article',
@@ -49,36 +37,14 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 			],
 		];
 
-		$request = (new ServerRequest(
-			uri: '/items/news_article/1',
-			method: 'PATCH',
-			headers: ['Content-Type' => 'multipart/form-data; boundary=news-update-boundary'],
-		))
-			->withParsedBody(['data' => json_encode($payload, JSON_THROW_ON_ERROR)])
-			->withUploadedFiles([
-				'images' => [
-					1 => ['file_id' => $this->createUploadedFile('photo.jpg')],
-				],
-			]);
-
-		$response = $middleware->process(
-			$request,
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(200, $response->getStatusCode(), (string) json_encode($body));
-		$this->assertSame('Updated article', $body['data']['title'] ?? null);
-		$stmt = $db->database()->query('SELECT file_id, news_id FROM news_article_file WHERE news_id = 1 AND file_id = 501');
-		$row = $stmt->fetch();
-		$stmt->close();
+		$this->patchArticleWithFiles($payload, [
+			'images' => [
+				1 => ['file_id' => $this->createUploadedFile('photo.jpg')],
+			],
+		])->assertOk()->assertJsonPath('data.title', 'Updated article');
+		$stmt = $this->testApp()->pdo()->query('SELECT file_id, news_id FROM news_article_file WHERE news_id = 1 AND file_id = 501');
+		$row = $stmt->fetch(PDO::FETCH_ASSOC);
+		$stmt->closeCursor();
 		$this->assertNotFalse($row, 'Expected nested uploaded file row to be persisted.');
 		$this->assertSame(501, (int) $row['file_id']);
 		$this->assertSame(1, (int) $row['news_id']);
@@ -86,7 +52,7 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 
 	public function testPatchUpdateAcceptsExplicitCreateUpdatePayloadWithNestedUpload(): void
 	{
-		[, , $middleware, $db] = $this->createNewsArticleFixture();
+		$this->bootNewsArticleApp();
 
 		$payload = [
 			'title' => 'Updated article',
@@ -102,37 +68,16 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 			],
 		];
 
-		$request = (new ServerRequest(
-			uri: '/items/news_article/1',
-			method: 'PATCH',
-			headers: ['Content-Type' => 'multipart/form-data; boundary=news-update-boundary'],
-		))
-			->withParsedBody(['data' => json_encode($payload, JSON_THROW_ON_ERROR)])
-			->withUploadedFiles([
-				'images' => [
-					'create' => [
-						0 => ['file_id' => $this->createUploadedFile('photo.jpg')],
-					],
+		$this->patchArticleWithFiles($payload, [
+			'images' => [
+				'create' => [
+					0 => ['file_id' => $this->createUploadedFile('photo.jpg')],
 				],
-			]);
-
-		$response = $middleware->process(
-			$request,
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(200, $response->getStatusCode(), (string) json_encode($body));
-		$stmt = $db->database()->query('SELECT file_id, news_id FROM news_article_file WHERE news_id = 1 AND file_id = 501');
-		$row = $stmt->fetch();
-		$stmt->close();
+			],
+		])->assertOk();
+		$stmt = $this->testApp()->pdo()->query('SELECT file_id, news_id FROM news_article_file WHERE news_id = 1 AND file_id = 501');
+		$row = $stmt->fetch(PDO::FETCH_ASSOC);
+		$stmt->closeCursor();
 		$this->assertNotFalse($row, 'Expected nested uploaded file row to be persisted.');
 		$this->assertSame(501, (int) $row['file_id']);
 		$this->assertSame(1, (int) $row['news_id']);
@@ -140,7 +85,7 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 
 	public function testPatchUpdateReordersExistingImageAndCreatesNewWithUpload(): void
 	{
-		[, , $middleware, $db] = $this->createNewsArticleFixture();
+		$this->bootNewsArticleApp();
 
 		$payload = [
 			'title' => 'Reordered article',
@@ -163,38 +108,17 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 			],
 		];
 
-		$request = (new ServerRequest(
-			uri: '/items/news_article/1',
-			method: 'PATCH',
-			headers: ['Content-Type' => 'multipart/form-data; boundary=news-reorder-boundary'],
-		))
-			->withParsedBody(['data' => json_encode($payload, JSON_THROW_ON_ERROR)])
-			->withUploadedFiles([
-				'images' => [
-					1 => ['file_id' => $this->createUploadedFile('cover.jpg')],
-				],
-			]);
+		$this->patchArticleWithFiles($payload, [
+			'images' => [
+				1 => ['file_id' => $this->createUploadedFile('cover.jpg')],
+			],
+		])->assertOk();
 
-		$response = $middleware->process(
-			$request,
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(200, $response->getStatusCode(), (string) json_encode($body));
-
-		$stmt = $db->database()->query(
+		$stmt = $this->testApp()->pdo()->query(
 			'SELECT id, file_id, sequence, alt_text FROM news_article_file WHERE news_id = 1 ORDER BY sequence, id'
 		);
-		$rows = $stmt->fetchAll();
-		$stmt->close();
+		$rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+		$stmt->closeCursor();
 
 		$this->assertCount(2, $rows);
 		$this->assertSame(0, (int) $rows[0]['sequence']);
@@ -207,7 +131,7 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 
 	public function testPatchUpdateAcceptsFlatArrayPayloadWithCreateFileUploadKey(): void
 	{
-		[, , $middleware, $db] = $this->createNewsArticleFixture();
+		$this->bootNewsArticleApp();
 
 		$payload = [
 			'title' => 'Updated article',
@@ -219,161 +143,68 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 			],
 		];
 
-		$request = (new ServerRequest(
-			uri: '/items/news_article/1',
-			method: 'PATCH',
-			headers: ['Content-Type' => 'multipart/form-data; boundary=news-update-boundary'],
-		))
-			->withParsedBody(['data' => json_encode($payload, JSON_THROW_ON_ERROR)])
-			->withUploadedFiles([
-				'images' => [
-					'create' => [
-						0 => ['file_id' => $this->createUploadedFile('photo.jpg')],
-					],
+		$this->patchArticleWithFiles($payload, [
+			'images' => [
+				'create' => [
+					0 => ['file_id' => $this->createUploadedFile('photo.jpg')],
 				],
-			]);
-
-		$response = $middleware->process(
-			$request,
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(200, $response->getStatusCode(), (string) json_encode($body));
-		$stmt = $db->database()->query('SELECT file_id, news_id FROM news_article_file WHERE news_id = 1 AND file_id = 501');
-		$row = $stmt->fetch();
-		$stmt->close();
+			],
+		])->assertOk();
+		$stmt = $this->testApp()->pdo()->query('SELECT file_id, news_id FROM news_article_file WHERE news_id = 1 AND file_id = 501');
+		$row = $stmt->fetch(PDO::FETCH_ASSOC);
+		$stmt->closeCursor();
 		$this->assertNotFalse($row, 'Expected nested uploaded file row to be persisted.');
 		$this->assertSame(501, (int) $row['file_id']);
 		$this->assertSame(1, (int) $row['news_id']);
 	}
 
-	public function testPatchUpdateKeepingUnchangedImageMetadataDoesNotFail(): void
+	public function testPatchWithUnchangedImageMetadataOnlyUpdatesTheArticle(): void
 	{
-		[, , $middleware, $db] = $this->createNewsArticleFixture();
+		$this->bootNewsArticleApp();
 
-		// Admin serialize for unchanged images: id + metadata, no file_id.
-		$payload = [
+		$response = $this->patchJson('/items/news_article/1', [
 			'title' => 'Edited title only',
 			'slug' => 'existing-article',
 			'status' => 'draft',
-			'images' => [
-				[
-					'id' => 10,
-					'sequence' => 0,
-					'role' => 'image',
-					'alt_text' => null,
-					'caption' => null,
-				],
-			],
-		];
+			'images' => [[
+				'id' => 10,
+				'sequence' => 0,
+				'role' => 'image',
+				'alt_text' => null,
+				'caption' => null,
+			]],
+		])->assertOk();
 
-		$stream = new Stream('php://temp', 'wb+');
-		$stream->write(json_encode($payload, JSON_THROW_ON_ERROR));
-		$stream->rewind();
+		// MySQL can report zero affected rows for a no-op child update.
+		$queries = $response->queries()->assertExecuted('UPDATE "news_article"')->queries();
+		$this->assertSame([], array_filter(
+			$queries,
+			static fn ($query): bool => str_starts_with($query->normalizedSql(), 'UPDATE "news_article_file"'),
+		));
 
-		$request = (new ServerRequest(
-			uri: '/items/news_article/1',
-			method: 'PATCH',
-			headers: ['Content-Type' => 'application/json'],
-		))->withBody($stream);
-
-		$response = $middleware->process(
-			$request,
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(200, $response->getStatusCode(), (string) json_encode($body));
-		$stmt = $db->database()->query('SELECT id, file_id, sequence, role FROM news_article_file WHERE news_id = 1');
-		$row = $stmt->fetch();
-		$stmt->close();
+		$pdo = $this->testApp()->pdo();
+		$row = $pdo->query('SELECT id, file_id, sequence, role FROM news_article_file WHERE news_id = 1')->fetch(PDO::FETCH_ASSOC);
 		$this->assertNotFalse($row);
 		$this->assertSame(10, (int) $row['id']);
 		$this->assertSame(100, (int) $row['file_id']);
 		$this->assertSame(0, (int) $row['sequence']);
 		$this->assertSame('image', $row['role']);
-
-		$title = $db->database()->query('SELECT title FROM news_article WHERE id = 1')->fetch();
-		$this->assertSame('Edited title only', $title['title']);
+		$this->assertSame('Edited title only', $pdo->query('SELECT title FROM news_article WHERE id = 1')->fetchColumn());
 	}
 
-	public function testPatchUnchangedNestedImageOverlayDoesNotEmitChildUpdateCommand(): void
+	/**
+	 * @param array<string, mixed> $payload
+	 * @param array<string, mixed> $files
+	 */
+	private function patchArticleWithFiles(array $payload, array $files): TestResponse
 	{
-		[, , $middleware, $db, $recorder] = $this->createNewsArticleFixture(recordCommands: true);
-		$this->assertInstanceOf(DelegatingRecordingCommandExecutor::class, $recorder);
-
-		// Flat nested payload with identical child metadata — must not UPDATE news_article_file.
-		// MySQL without CLIENT_FOUND_ROWS returns affected_rows=0 for those no-op UPDATEs.
-		$payload = [
-			'title' => 'Edited title only',
-			'slug' => 'existing-article',
-			'status' => 'draft',
-			'images' => [
-				[
-					'id' => 10,
-					'sequence' => 0,
-					'role' => 'image',
-					'alt_text' => null,
-					'caption' => null,
-				],
-			],
-		];
-
-		$stream = new Stream('php://temp', 'wb+');
-		$stream->write(json_encode($payload, JSON_THROW_ON_ERROR));
-		$stream->rewind();
-
-		$request = (new ServerRequest(
-			uri: '/items/news_article/1',
-			method: 'PATCH',
-			headers: ['Content-Type' => 'application/json'],
-		))->withBody($stream);
-
-		$response = $middleware->process(
-			$request,
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
+		return $this->testApp()->request(
+			'PATCH',
+			'/items/news_article/1',
+			headers: ['Content-Type' => 'multipart/form-data; boundary=news-update-boundary'],
+			parsedBody: ['data' => json_encode($payload, JSON_THROW_ON_ERROR)],
+			uploadedFiles: $files,
 		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(200, $response->getStatusCode(), (string) json_encode($body));
-		$this->assertSame(
-			[],
-			$recorder->getUpdateCommandsFor('news_article_file'),
-			'Unchanged flat nested overlays must not emit child UPDATEs (MySQL affected_rows=0).',
-		);
-		$this->assertNotEmpty(
-			$recorder->getUpdateCommandsFor('news_article'),
-			'Parent field changes should still flush an UPDATE.',
-		);
-
-		$row = $db->database()->query('SELECT id, file_id, sequence, role FROM news_article_file WHERE news_id = 1')->fetch();
-		$this->assertNotFalse($row);
-		$this->assertSame(10, (int) $row['id']);
-		$this->assertSame(100, (int) $row['file_id']);
-		$this->assertSame(0, (int) $row['sequence']);
-		$this->assertSame('image', $row['role']);
 	}
 
 	private function createUploadedFile(string $filename): UploadedFileInterface
@@ -414,137 +245,92 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 		};
 	}
 
-	/**
-	 * @return array{0: Registry, 1: ItemRepository, 2: RestMiddleware, 3: PdoSqliteTestDatabase, 4: ?DelegatingRecordingCommandExecutor}
-	 */
-	private function createNewsArticleFixture(bool $recordCommands = false): array
+	private function bootNewsArticleApp(): void
 	{
-		$registry = new Registry();
-		$registry->collection('news_article')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-			->field('title', 'string')->type('string')->nullable(false)->end()
-			->field('slug', 'string')->type('string')->nullable(false)->end()
-			->field('status', 'string')->type('string')->nullable(false)->end()
-			->field('modifiedon', 'datetime')->type('datetime')->nullable(false)->end()
-			->hasMany('images', 'news_article_file')->innerKey('id')->outerKey('news_id')->exclusive(true)->end()
-			->end();
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)->withCollections(static function (Registry $registry): void {
+				$article = $registry->collection('news_article')
+					->primaryKey('id')
+					->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
+					->field('title', 'string')->type('string')->nullable(false)->end()
+					->field('slug', 'string')->type('string')->nullable(false)->end()
+					->field('status', 'string')->type('string')->nullable(false)->end()
+					->field('modifiedon', 'datetime')->type('datetime')->nullable(false)->end()
+					->hasMany('images', 'news_article_file')->innerKey('id')->outerKey('news_id')->exclusive(true)->end();
 
-		$registry->collection('news_article_file')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-			->field('news_id', 'int')->type('int')->nullable(false)->end()
-			->field('file_id', 'int')->type('int')->nullable(false)->end()
-			->field('role', 'string')->type('string')->nullable(true)->end()
-			->field('sequence', 'int')->type('int')->nullable(false)->end()
-			->field('alt_text', 'string')->type('string')->nullable(true)->end()
-			->field('caption', 'text')->type('text')->nullable(true)->end()
-			->field('createdon', 'datetime')->type('datetime')->nullable(false)->end()
-			->end();
+				$image = $registry->collection('news_article_file')
+					->primaryKey('id')
+					->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
+					->field('news_id', 'int')->type('int')->nullable(false)->end()
+					->field('file_id', 'int')->type('int')->nullable(false)->end()
+					->field('role', 'string')->type('string')->nullable(true)->end()
+					->field('sequence', 'int')->type('int')->nullable(false)->end()
+					->field('alt_text', 'string')->type('string')->nullable(true)->end()
+					->field('caption', 'text')->type('text')->nullable(true)->end()
+					->field('createdon', 'datetime')->type('datetime')->nullable(false)->end();
 
-		$db = new PdoSqliteTestDatabase([
-			'news_article' => [
-				'columns' => [
-					'id' => 'INTEGER PRIMARY KEY',
-					'title' => 'TEXT NOT NULL',
-					'slug' => 'TEXT NOT NULL',
-					'status' => 'TEXT NOT NULL',
-					'modifiedon' => 'TEXT NOT NULL',
-				],
-				'rows' => [
-					['id' => 1, 'title' => 'Existing article', 'slug' => 'existing-article', 'status' => 'draft', 'modifiedon' => '2025-01-01 10:00:00'],
-				],
-			],
-			'news_article_file' => [
-				'columns' => [
-					'id' => 'INTEGER PRIMARY KEY',
-					'news_id' => 'INTEGER NOT NULL',
-					'file_id' => 'INTEGER NOT NULL',
-					'role' => 'TEXT',
-					'sequence' => 'INTEGER NOT NULL',
-					'alt_text' => 'TEXT',
-					'caption' => 'TEXT',
-					'createdon' => 'TEXT NOT NULL',
-				],
-				'rows' => [
-					['id' => 10, 'news_id' => 1, 'file_id' => 100, 'role' => 'image', 'sequence' => 0, 'alt_text' => null, 'caption' => null, 'createdon' => '2025-01-01 10:00:00'],
-				],
-			],
+				RestHooks::for($article)->on('update.before', [NewsArticleFixtureHooks::class, 'updateArticle']);
+				RestHooks::for($image)
+					->on('file.upload', [NewsArticleFixtureHooks::class, 'upload'])
+					->on('create.before', [NewsArticleFixtureHooks::class, 'createImage'])
+					->on('update.before', [NewsArticleFixtureHooks::class, 'updateImage']);
+			});
+		});
+
+		$timestamp = new DateTimeImmutable('2025-01-01 10:00:00');
+		$this->fixtures()->seed([
+			'news_article' => [[
+				'id' => 1,
+				'title' => 'Existing article',
+				'slug' => 'existing-article',
+				'status' => 'draft',
+				'modifiedon' => $timestamp,
+			]],
+			'news_article_file' => [[
+				'id' => 10,
+				'news_id' => 1,
+				'file_id' => 100,
+				'role' => 'image',
+				'sequence' => 0,
+				'createdon' => $timestamp,
+			]],
 		]);
+	}
+}
 
-		$runtime = $this->createDataRuntime($db);
-		$recorder = null;
-		if ($recordCommands) {
-			$this->ensureConversionGateway();
-			$recorder = new DelegatingRecordingCommandExecutor($runtime->getCommandExecutor());
-			$runtime = new DataRuntime(
-				new SqlQueryExecutor(
-					$db->connection(),
-					$this->conversionGateway,
-				),
-				$recorder,
-				$this->conversionGateway,
-			);
+final class NewsArticleFixtureHooks
+{
+	public function upload(FileUpload $event): void
+	{
+		$event->setStoredValue(501);
+	}
+
+	public function createImage(ItemCreating $event): void
+	{
+		$event->allow(true);
+		$state = $event->getState();
+		$data = $state->getData();
+		$data['createdon'] ??= new DateTimeImmutable('2026-05-29 12:00:00');
+		$state->setData($data);
+	}
+
+	public function updateImage(ItemUpdating $event): void
+	{
+		$event->allow(true);
+		$state = $event->getState();
+		$data = $state->getData();
+		if (array_key_exists('sequence', $data)) {
+			$data['sequence'] = max(0, (int) $data['sequence']);
 		}
+		$state->setData($data);
+	}
 
-		$resolver = new class ($registry, $runtime) extends ItemRepository {
-			/** @var list<array{collection: string, input: array<string, mixed>}> */
-			public array $createCalls = [];
-
-			public function __construct(Registry $registry, DataRuntime $runtime)
-			{
-				parent::__construct($registry, $runtime);
-			}
-
-			public function create(CollectionInterface $collection, array $input): ?array
-			{
-				$this->createCalls[] = [
-					'collection' => $collection->getName(),
-					'input' => $input,
-				];
-
-				return parent::create($collection, $input);
-			}
-		};
-		$this->itemRuntimes[spl_object_id($resolver)] = $runtime;
-
-		RestHooks::for($registry->getCollection('news_article_file'))
-			->on('file.upload', static fn (FileUpload $event) => $event->setStoredValue(501))
-			->on('create.before', static function (ItemCreating $event): void {
-				$state = $event->getState();
-				$data = $state->getData();
-				$data['createdon'] = $data['createdon'] ?? new DateTimeImmutable('2026-05-29 12:00:00');
-				$state->setData($data);
-			})
-			->on('update.before', static function (ItemUpdating $event): void {
-				$state = $event->getState();
-				$data = $state->getData();
-				if (array_key_exists('sequence', $data)) {
-					$data['sequence'] = max(0, (int) $data['sequence']);
-				}
-				$state->setData($data);
-			});
-
-		RestHooks::for($registry->getCollection('news_article'))
-			->on('create.before', static function (ItemCreating $event): void {
-				$state = $event->getState();
-				$data = $state->getData();
-				$data['modifiedon'] = $data['modifiedon'] ?? new DateTimeImmutable('2026-05-29 12:00:00');
-				$state->setData($data);
-			})
-			->on('update.before', static function (ItemUpdating $event): void {
-				$state = $event->getState();
-				$data = $state->getData();
-				$data['modifiedon'] = $data['modifiedon'] ?? new DateTimeImmutable('2026-05-29 12:00:00');
-				$state->setData($data);
-			});
-
-		$middleware = $this->createRestMiddleware(
-			$registry,
-			$resolver,
-			['endpointUri' => '/items'],
-		);
-
-		return [$registry, $resolver, $middleware, $db, $recorder];
+	public function updateArticle(ItemUpdating $event): void
+	{
+		$event->allow(true);
+		$state = $event->getState();
+		$data = $state->getData();
+		$data['modifiedon'] ??= new DateTimeImmutable('2026-05-29 12:00:00');
+		$state->setData($data);
 	}
 }

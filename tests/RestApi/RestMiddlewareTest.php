@@ -7,176 +7,63 @@ namespace Tests\ON\RestApi;
 use BadMethodCallException;
 use Laminas\Diactoros\Response\JsonResponse;
 use Laminas\Diactoros\ServerRequest;
-use Laminas\Diactoros\Stream;
+use ON\Config\ConfigExtension;
 use ON\Data\Definition\Registry;
+use ON\Data\Mapper\StorageType;
+use ON\DataIntegration\Mapper\DataMapperConfig;
 use ON\RestApi\Action\RestActionRouter;
 use ON\RestApi\Error\RestApiError;
+use ON\RestApi\Event\AuthorizationAwareEventInterface;
 use ON\RestApi\Event\FileUpload;
 use ON\RestApi\Event\ItemCreating;
 use ON\RestApi\Hook\RestHooks;
 use ON\RestApi\Middleware\RestMiddleware;
-use ON\RestApi\Repository\ItemRepository;
+use ON\Testing\Http\TestResponse;
+use ON\Testing\Preset\RestApiPreset;
+use ON\Testing\TestApplicationBuilder;
+use ON\Testing\TestCase;
+use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
-use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UploadedFileInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use RuntimeException;
-use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
-use Tests\ON\RestApi\Support\RestApiTestFixtures;
+use Tests\ON\RestApi\Support\UploadPassthroughFieldType;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RestMiddlewareTest extends TestCase
 {
-	use RestApiTestFixtures;
-
 	public function testListFieldsCanComeFromUriQueryString(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$db = $this->createFullDatabase();
-		$resolver = $this->createItems($registry, $db);
-		$middleware = $this->createRestMiddleware(
-			$registry,
-			$resolver,
-			['endpointUri' => '/items']
-		);
+		$this->bootRestApp(static function (Registry $registry): void {
+			$user = $registry->collection('user')
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('name', 'string')->end()
+				->field('email', 'string')->end()
+				->field('password', 'string')->hidden(true)->end();
+			RestHooks::for($user)->on('list', [RestMiddlewareTestHooks::class, 'allow']);
+		});
+		$this->fixtures()->create('user', ['name' => 'Ada', 'email' => 'ada@example.test', 'password' => 'fixture-password']);
 
-		$response = $middleware->process(
-			new ServerRequest(uri: '/items/user?fields=id,name', method: 'GET'),
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(['id', 'name'], array_keys($body['data'][0]));
-		$this->assertArrayNotHasKey('email', $body['data'][0]);
-		$this->assertArrayNotHasKey('password', $body['data'][0]);
+		$this->getJson('/items/user?fields=id,name')->assertOk()
+			->assertExactJson(['data' => [['id' => 1, 'name' => 'Ada']]]);
 	}
 
 	public function testMultipartNestedUploadedFilesArePassedToDirectusAction(): void
 	{
-		$registry = new Registry();
-		$registry->collection('asset')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-			->field('title', 'string')->type('string')->nullable(true)->end()
-			->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('asset_id')->end()
-			->end();
+		$this->bootAssetApp(uploadRequired: false);
 
-		$registry->collection('attachment')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-			->field('asset_id', 'int')->type('int')->nullable(false)->end()
-			->field('title', 'string')->type('string')->nullable(true)->end()
-			->field('file_id', 'upload')->type('upload')->nullable(true)->end()
-			->end();
+		$this->sendMultipart('POST', '/items/asset', [
+			'title' => 'Asset',
+			'attachments' => [['title' => 'Attachment one']],
+		], [
+			'attachments' => [['file_id' => $this->createUploadedFile('test.txt', 'text/plain')]],
+		])->assertOk()->assertJsonPath('data.title', 'Asset');
 
-		$db = new PdoSqliteTestDatabase([
-			'asset' => [
-				'columns' => [
-					'id' => 'INTEGER PRIMARY KEY',
-					'title' => 'TEXT',
-				],
-				'rows' => [],
-			],
-			'attachment' => [
-				'columns' => [
-					'id' => 'INTEGER PRIMARY KEY',
-					'asset_id' => 'INTEGER NOT NULL',
-					'title' => 'TEXT',
-					'file_id' => 'INTEGER',
-				],
-				'rows' => [],
-			],
-		]);
-		$runtime = $this->createDataRuntime($db);
-		$resolver = new ItemRepository($registry, $runtime, $db->database());
-		$this->itemRuntimes[spl_object_id($resolver)] = $runtime;
-
-		RestHooks::for($registry->getCollection('attachment'))
-			->on('file.upload', static fn (FileUpload $event) => $event->setStoredValue(501));
-
-		$middleware = $this->createRestMiddleware(
-			$registry,
-			$resolver,
-			['endpointUri' => '/items'],
-		);
-
-		$request = (new ServerRequest(
-			uri: '/items/asset',
-			method: 'POST',
-			headers: ['Content-Type' => 'multipart/form-data; boundary=test'],
-		))
-			->withParsedBody([
-				'data' => json_encode([
-					'title' => 'Asset',
-					'attachments' => [
-						['title' => 'Attachment one'],
-					],
-				], JSON_THROW_ON_ERROR),
-			])
-			->withUploadedFiles([
-				'attachments' => [
-					['file_id' => new class () implements UploadedFileInterface {
-						public function getStream(): StreamInterface
-						{
-							throw new BadMethodCallException('Not needed for this test.');
-						}
-
-						public function moveTo($targetPath): void
-						{
-						}
-
-						public function getSize(): ?int
-						{
-							return null;
-						}
-
-						public function getError(): int
-						{
-							return UPLOAD_ERR_OK;
-						}
-
-						public function getClientFilename(): ?string
-						{
-							return 'test.txt';
-						}
-
-						public function getClientMediaType(): ?string
-						{
-							return 'text/plain';
-						}
-					}],
-				],
-			]);
-
-		$response = $middleware->process(
-			$request,
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(200, $response->getStatusCode(), (string) json_encode($body));
-		$this->assertSame('Asset', $body['data']['title']);
-		$stmt = $db->database()->query('SELECT asset_id, title, file_id FROM attachment');
-		$row = $stmt->fetch();
-		$stmt->close();
+		$row = $this->testApp()->pdo()->query('SELECT asset_id, title, file_id FROM attachment')->fetch(PDO::FETCH_ASSOC);
 		$this->assertNotFalse($row);
 		$this->assertSame(1, (int) $row['asset_id']);
 		$this->assertSame('Attachment one', $row['title']);
@@ -185,270 +72,64 @@ final class RestMiddlewareTest extends TestCase
 
 	public function testRootAuthorizationCanAllowNestedCreateOperations(): void
 	{
-		$registry = new Registry();
-		$registry->collection('asset')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-			->field('title', 'string')->type('string')->nullable(true)->end()
-			->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('asset_id')->end()
-			->end();
+		$this->bootAssetApp();
 
-		$registry->collection('attachment')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-			->field('asset_id', 'int')->type('int')->nullable(false)->end()
-			->field('title', 'string')->type('string')->nullable(true)->end()
-			->end();
+		$this->postJson('/items/asset', [
+			'title' => 'Asset',
+			'attachments' => [['title' => 'Attachment one']],
+		])->assertOk()->assertJsonPath('data.title', 'Asset');
 
-		$db = new PdoSqliteTestDatabase([
-			'asset' => [
-				'columns' => [
-					'id' => 'INTEGER PRIMARY KEY',
-					'title' => 'TEXT',
-				],
-				'rows' => [],
-			],
-			'attachment' => [
-				'columns' => [
-					'id' => 'INTEGER PRIMARY KEY',
-					'asset_id' => 'INTEGER NOT NULL',
-					'title' => 'TEXT',
-				],
-				'rows' => [],
-			],
-		]);
-		$resolver = $this->createItems($registry, $db);
-
-		$middleware = $this->createRestMiddleware(
-			$registry,
-			$resolver,
-			['endpointUri' => '/items'],
-		);
-
-		$response = $middleware->process(
-			(new ServerRequest(uri: '/items/asset', method: 'POST'))
-				->withBody($this->streamFromJson([
-					'title' => 'Asset',
-					'attachments' => [
-						['title' => 'Attachment one'],
-					],
-				])),
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(200, $response->getStatusCode(), (string) json_encode($body));
-		$this->assertSame('Asset', $body['data']['title']);
+		$this->assertSame('Attachment one', $this->testApp()->pdo()->query('SELECT title FROM attachment')->fetchColumn());
 	}
 
 	public function testMultipartNestedUploadedFilesArePassedToDirectusUpdateAction(): void
 	{
-		$registry = new Registry();
-		$registry->collection('asset')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-			->field('title', 'string')->type('string')->nullable(true)->end()
-			->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('asset_id')->end()
-			->end();
-
-		$registry->collection('attachment')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-			->field('asset_id', 'int')->type('int')->nullable(false)->end()
-			->field('title', 'string')->type('string')->nullable(true)->end()
-			->field('file_id', 'upload')->type('upload')->nullable(false)->end()
-			->end();
-
-		$db = new PdoSqliteTestDatabase([
-			'asset' => [
-				'columns' => [
-					'id' => 'INTEGER PRIMARY KEY',
-					'title' => 'TEXT',
-				],
-				'rows' => [
-					['id' => 1, 'title' => 'Existing asset'],
-				],
-			],
-			'attachment' => [
-				'columns' => [
-					'id' => 'INTEGER PRIMARY KEY',
-					'asset_id' => 'INTEGER NOT NULL',
-					'title' => 'TEXT',
-					'file_id' => 'INTEGER',
-				],
-				'rows' => [
-					['id' => 10, 'asset_id' => 1, 'title' => 'Existing attachment', 'file_id' => 100],
-				],
-			],
+		$this->bootAssetApp(uploadRequired: true);
+		$this->fixtures()->seed([
+			'asset' => [['id' => 1, 'title' => 'Existing asset']],
+			'attachment' => [['id' => 10, 'asset_id' => 1, 'title' => 'Existing attachment', 'file_id' => 100]],
 		]);
-		$runtime = $this->createDataRuntime($db);
-		$resolver = new ItemRepository($registry, $runtime, $db->database());
-		$this->itemRuntimes[spl_object_id($resolver)] = $runtime;
 
-		RestHooks::for($registry->getCollection('attachment'))
-			->on('file.upload', static fn (FileUpload $event) => $event->setStoredValue(501));
+		$this->sendMultipart('PATCH', '/items/asset/1', [
+			'title' => 'Updated asset',
+			'attachments' => [
+				['id' => 10, 'title' => 'Existing attachment'],
+				['title' => 'New attachment'],
+			],
+		], [
+			'attachments' => [1 => ['file_id' => $this->createUploadedFile('test.txt', 'text/plain')]],
+		])->assertOk()->assertJsonPath('data.title', 'Updated asset');
 
-		$middleware = $this->createRestMiddleware(
-			$registry,
-			$resolver,
-			['endpointUri' => '/items'],
-		);
-
-		$request = (new ServerRequest(
-			uri: '/items/asset/1',
-			method: 'POST',
-			headers: ['Content-Type' => 'multipart/form-data; boundary=test'],
-		))
-			->withParsedBody([
-				'data' => json_encode([
-					'title' => 'Updated asset',
-					'attachments' => [
-						['id' => 10, 'title' => 'Existing attachment'],
-						['title' => 'New attachment'],
-					],
-				], JSON_THROW_ON_ERROR),
-			])
-			->withUploadedFiles([
-				'attachments' => [
-					1 => ['file_id' => new class () implements UploadedFileInterface {
-						public function getStream(): StreamInterface
-						{
-							throw new BadMethodCallException('Not needed for this test.');
-						}
-
-						public function moveTo($targetPath): void
-						{
-						}
-
-						public function getSize(): ?int
-						{
-							return null;
-						}
-
-						public function getError(): int
-						{
-							return UPLOAD_ERR_OK;
-						}
-
-						public function getClientFilename(): ?string
-						{
-							return 'test.txt';
-						}
-
-						public function getClientMediaType(): ?string
-						{
-							return 'text/plain';
-						}
-					}],
-				],
-			]);
-
-		$response = $middleware->process(
-			$request,
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(200, $response->getStatusCode(), (string) json_encode($body));
-		$this->assertSame('Updated asset', $body['data']['title']);
-		$stmt = $db->database()->query('SELECT title, file_id FROM attachment WHERE title = \'New attachment\'');
-		$row = $stmt->fetch();
-		$stmt->close();
-		$this->assertNotFalse($row);
-		$this->assertSame(501, (int) $row['file_id']);
+		$fileId = $this->testApp()->pdo()->query("SELECT file_id FROM attachment WHERE title = 'New attachment'")->fetchColumn();
+		$this->assertSame(501, (int) $fileId);
 	}
 
 	public function testDirectusFilesEndpointCreatesFileRecordAndDispatchesUploadEvent(): void
 	{
-		$registry = new Registry();
-		$registry->collection('directus_files')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-			->field('title', 'string')->type('string')->nullable(true)->end()
-			->field('file', 'upload')->type('upload')->nullable(false)->end()
-			->end();
+		$hooks = new RestMiddlewareTestHooks();
+		$this->bootRestApp(static function (Registry $registry): void {
+			$files = $registry->collection('directus_files')
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('title', 'string')->nullable(true)->end()
+				->field('file', 'upload')->dataType(StorageType::int())->end();
+			RestHooks::for($files)
+				->on('create.before', [RestMiddlewareTestHooks::class, 'allow'])
+				->on('file.upload', [RestMiddlewareTestHooks::class, 'upload']);
+		}, $hooks);
 
-		$db = new PdoSqliteTestDatabase([
-			'directus_files' => [
-				'columns' => [
-					'id' => 'INTEGER PRIMARY KEY',
-					'title' => 'TEXT',
-					'file' => 'INTEGER',
-				],
-				'rows' => [],
-			],
-		]);
-		$runtime = $this->createDataRuntime($db);
-		$resolver = new ItemRepository($registry, $runtime, $db->database());
-		$this->itemRuntimes[spl_object_id($resolver)] = $runtime;
+		$this->sendMultipart('POST', '/items/files', ['title' => 'Uploaded file'], [
+			'file' => $this->createUploadedFile('photo.jpg', 'image/jpeg'),
+		])->assertOk()
+			->assertJsonPath('data.title', 'Uploaded file')
+			->assertJsonPath('data.file', 501);
 
-		$uploads = [];
-		RestHooks::for($registry->getCollection('directus_files'))
-			->on('file.upload', static function (FileUpload $event) use (&$uploads): void {
-				$uploads[] = [
-					'collection' => $event->getCollection()->getName(),
-					'field' => $event->getFieldName(),
-					'filename' => $event->getFile()->getClientFilename(),
-				];
-				$event->setStoredValue(501);
-			});
-
-		$middleware = $this->createRestMiddleware(
-			$registry,
-			$resolver,
-			['endpointUri' => '/items'],
-		);
-
-		$request = (new ServerRequest(
-			uri: '/items/files',
-			method: 'POST',
-			headers: ['Content-Type' => 'multipart/form-data; boundary=test'],
-		))
-			->withParsedBody([
-				'data' => json_encode(['title' => 'Uploaded file'], JSON_THROW_ON_ERROR),
-			])
-			->withUploadedFiles([
-				'file' => $this->createUploadedFile('photo.jpg'),
-			]);
-
-		$response = $middleware->process(
-			$request,
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(200, $response->getStatusCode(), (string) json_encode($body));
-		$this->assertSame('Uploaded file', $body['data']['title']);
-		$this->assertSame(501, $body['data']['file']);
 		$this->assertSame([[
 			'collection' => 'directus_files',
 			'field' => 'file',
 			'filename' => 'photo.jpg',
-		]], $uploads);
-		$stmt = $db->database()->query('SELECT title, file FROM directus_files');
-		$row = $stmt->fetch();
-		$stmt->close();
+		]], $hooks->uploads);
+		$row = $this->testApp()->pdo()->query('SELECT title, file FROM directus_files')->fetch(PDO::FETCH_ASSOC);
 		$this->assertNotFalse($row);
 		$this->assertSame('Uploaded file', $row['title']);
 		$this->assertSame(501, (int) $row['file']);
@@ -456,54 +137,19 @@ final class RestMiddlewareTest extends TestCase
 
 	public function testAuthorizationErrorsReturnReadableMessagesAndExtensions(): void
 	{
-		$registry = new Registry();
-		$registry->collection('asset')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->end()
-			->field('title', 'string')->type('string')->nullable(true)->end()
-			->end();
+		$this->bootRestApp(static function (Registry $registry): void {
+			$asset = $registry->collection('asset')
+				->primaryKey('id')
+				->field('id', 'int')->end()
+				->field('title', 'string')->nullable(true)->end();
+			RestHooks::for($asset)->on('create.before', [RestMiddlewareTestHooks::class, 'denyAsset']);
+		});
 
-		$db = new PdoSqliteTestDatabase([
-			'asset' => [
-				'columns' => [
-					'id' => 'INTEGER PRIMARY KEY',
-					'title' => 'TEXT',
-				],
-				'rows' => [],
-			],
-		]);
-		$resolver = $this->createItems($registry, $db);
-
-		RestHooks::for($registry->getCollection('asset'))
-			->on('create.before', static fn (ItemCreating $event) => $event->forbid(RestApiError::forbidden(
-				'Missing permission "create" on resource "module:news".',
-				['resource' => 'module:news', 'action' => 'create'],
-			)), 100);
-
-		$middleware = $this->createRestMiddleware(
-			$registry,
-			$resolver,
-			['endpointUri' => '/items'],
-		);
-
-		$response = $middleware->process(
-			(new ServerRequest(uri: '/items/asset', method: 'POST'))
-				->withBody($this->streamFromJson(['title' => 'Blocked asset'])),
-			new class () implements RequestHandlerInterface {
-				public function handle(ServerRequestInterface $request): ResponseInterface
-				{
-					return new JsonResponse(['miss' => true]);
-				}
-			}
-		);
-
-		$response->getBody()->rewind();
-		$body = json_decode((string) $response->getBody(), true);
-
-		$this->assertSame(403, $response->getStatusCode());
-		$this->assertSame('Missing permission "create" on resource "module:news".', $body['errors'][0]['message']);
-		$this->assertSame('module:news', $body['errors'][0]['extensions']['resource']);
-		$this->assertSame('create', $body['errors'][0]['extensions']['action']);
+		$this->postJson('/items/asset', ['title' => 'Blocked asset'])
+			->assertForbidden()
+			->assertJsonPath('errors.0.message', 'Missing permission "create" on resource "module:news".')
+			->assertJsonPath('errors.0.extensions.resource', 'module:news')
+			->assertJsonPath('errors.0.extensions.action', 'create');
 	}
 
 	public function testUnexpectedExceptionsOnlyExposeDetailsInDebugMode(): void
@@ -572,19 +218,63 @@ final class RestMiddlewareTest extends TestCase
 		$this->assertSame(1, $activations);
 	}
 
-	private function streamFromJson(array $payload): Stream
+	private function bootRestApp(callable $collections, ?RestMiddlewareTestHooks $hooks = null): void
 	{
-		$stream = fopen('php://temp', 'r+');
-		fwrite($stream, json_encode($payload, JSON_THROW_ON_ERROR));
-		rewind($stream);
-
-		return new Stream($stream);
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($collections, $hooks): void {
+			$builder->with(RestApiPreset::class)
+				->withCollections($collections)
+				->withConfig(static function (ConfigExtension $config): void {
+					$config->get(DataMapperConfig::class)->register(UploadPassthroughFieldType::class);
+				});
+			if ($hooks !== null) {
+				$builder->fake(RestMiddlewareTestHooks::class, $hooks);
+			}
+		});
 	}
 
-	private function createUploadedFile(string $filename): UploadedFileInterface
+	private function bootAssetApp(?bool $uploadRequired = null): void
 	{
-		return new class ($filename) implements UploadedFileInterface {
-			public function __construct(private string $filename)
+		$this->bootRestApp(static function (Registry $registry) use ($uploadRequired): void {
+			$asset = $registry->collection('asset')
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('title', 'string')->nullable(true)->end()
+				->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('asset_id')->end();
+			$attachment = $registry->collection('attachment')
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('asset_id', 'int')->end()
+				->field('title', 'string')->nullable(true)->end();
+
+			RestHooks::for($asset)
+				->on('create.before', [RestMiddlewareTestHooks::class, 'allow'])
+				->on('update.before', [RestMiddlewareTestHooks::class, 'allow']);
+			if ($uploadRequired !== null) {
+				$attachment->field('file_id', 'upload')->dataType(StorageType::int())->nullable(! $uploadRequired);
+				RestHooks::for($attachment)->on('file.upload', [RestMiddlewareTestHooks::class, 'upload']);
+			}
+		});
+	}
+
+	/**
+	 * @param array<string, mixed> $payload
+	 * @param array<string, mixed> $files
+	 */
+	private function sendMultipart(string $method, string $uri, array $payload, array $files): TestResponse
+	{
+		return $this->testApp()->request(
+			$method,
+			$uri,
+			headers: ['Content-Type' => 'multipart/form-data; boundary=test'],
+			parsedBody: ['data' => json_encode($payload, JSON_THROW_ON_ERROR)],
+			uploadedFiles: $files,
+		);
+	}
+
+	private function createUploadedFile(string $filename, string $mediaType): UploadedFileInterface
+	{
+		return new class ($filename, $mediaType) implements UploadedFileInterface {
+			public function __construct(private string $filename, private string $mediaType)
 			{
 			}
 
@@ -614,8 +304,37 @@ final class RestMiddlewareTest extends TestCase
 
 			public function getClientMediaType(): ?string
 			{
-				return 'image/jpeg';
+				return $this->mediaType;
 			}
 		};
+	}
+}
+
+final class RestMiddlewareTestHooks
+{
+	/** @var list<array{collection: string, field: string, filename: ?string}> */
+	public array $uploads = [];
+
+	public function allow(AuthorizationAwareEventInterface $event): void
+	{
+		$event->allow(true);
+	}
+
+	public function denyAsset(ItemCreating $event): void
+	{
+		$event->forbid(RestApiError::forbidden(
+			'Missing permission "create" on resource "module:news".',
+			['resource' => 'module:news', 'action' => 'create'],
+		));
+	}
+
+	public function upload(FileUpload $event): void
+	{
+		$this->uploads[] = [
+			'collection' => $event->getCollection()->getName(),
+			'field' => $event->getFieldName(),
+			'filename' => $event->getFile()->getClientFilename(),
+		];
+		$event->setStoredValue(501);
 	}
 }
