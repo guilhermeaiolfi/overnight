@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Testing\Harness;
+namespace ON\Testing\Preset;
 
 use ON\Application;
 use ON\Config\ConfigExtension;
@@ -10,7 +10,7 @@ use ON\RestApi\RestApiConfig;
 use ON\RestApi\RestApiExtension;
 use ON\Testing\TestApplicationBuilder;
 
-final class RestApiHarness implements HarnessInterface
+final class RestApiPreset implements TestPresetInterface
 {
 	public static function configure(TestApplicationBuilder $builder, array $options): void
 	{

@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace ON\Testing\Harness;
+namespace ON\Testing\Preset;
 
 use ON\GraphQL\GraphQLExtension;
 use ON\Testing\TestApplicationBuilder;
 
-final class GraphQLHarness implements HarnessInterface
+final class GraphQLPreset implements TestPresetInterface
 {
 	public static function configure(TestApplicationBuilder $builder, array $options): void
 	{

@@ -25,7 +25,7 @@ use ON\Event\EventsExtension;
 use ON\Extension\ExtensionInterface;
 use ON\Middleware\PipelineExtension;
 use ON\Router\RouterExtension;
-use ON\Testing\Harness\HarnessInterface;
+use ON\Testing\Preset\TestPresetInterface;
 use function sprintf;
 use function sys_get_temp_dir;
 use function uniqid;
@@ -133,13 +133,13 @@ final class TestApplicationBuilder
 	}
 
 	/** @param array<string, mixed> $options */
-	public function with(string $harness, array $options = []): self
+	public function with(string $preset, array $options = []): self
 	{
-		if (! is_a($harness, HarnessInterface::class, true)) {
-			throw new InvalidArgumentException(sprintf('Test harness "%s" must implement %s.', $harness, HarnessInterface::class));
+		if (! is_a($preset, TestPresetInterface::class, true)) {
+			throw new InvalidArgumentException(sprintf('Test preset "%s" must implement %s.', $preset, TestPresetInterface::class));
 		}
 
-		$harness::configure($this, $options);
+		$preset::configure($this, $options);
 
 		return $this;
 	}
@@ -442,15 +442,15 @@ final class TestApplicationBuilder
 			$this->withSchemaSync($config['sync_schema']);
 		}
 
-		if (isset($config['harnesses'])) {
-			if (! is_array($config['harnesses'])) {
-				throw new InvalidArgumentException('Test harness configuration expects a map of harness classes to option arrays.');
+		if (isset($config['presets'])) {
+			if (! is_array($config['presets'])) {
+				throw new InvalidArgumentException('Test preset configuration expects a map of preset classes to option arrays.');
 			}
-			foreach ($config['harnesses'] as $harness => $options) {
-				if (! is_string($harness) || ! is_array($options)) {
-					throw new InvalidArgumentException('Test harness configuration expects a map of harness classes to option arrays.');
+			foreach ($config['presets'] as $preset => $options) {
+				if (! is_string($preset) || ! is_array($options)) {
+					throw new InvalidArgumentException('Test preset configuration expects a map of preset classes to option arrays.');
 				}
-				$this->with($harness, $options);
+				$this->with($preset, $options);
 			}
 		}
 

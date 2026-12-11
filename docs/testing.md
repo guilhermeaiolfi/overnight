@@ -50,8 +50,8 @@ Use `ON\Testing\TestCase` (or the `ON\Testing\InteractsWithTestApplication` trai
 ```php
 use ON\Data\Definition\Registry;
 use ON\Router\RouterExtension;
-use ON\Testing\Harness\GraphQLHarness;
-use ON\Testing\Harness\RestApiHarness;
+use ON\Testing\Preset\GraphQLPreset;
+use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestCase;
 
 final class PostPipelineTest extends TestCase
@@ -60,8 +60,8 @@ final class PostPipelineTest extends TestCase
     {
         $this->bootApp(static function ($builder): void {
             $builder
-                ->with(RestApiHarness::class)
-                ->with(GraphQLHarness::class)
+                ->with(RestApiPreset::class)
+                ->with(GraphQLPreset::class)
                 ->withCollections(static function (Registry $registry): void {
                     $registry->collection('post')
                         ->primaryKey('id')
@@ -83,7 +83,7 @@ You can also boot directly without the trait via `TestApplication::boot(...)` or
 
 ```php
 $app = TestApplication::boot([
-    'harnesses' => [RestApiHarness::class => []],
+    'presets' => [RestApiPreset::class => []],
     'collections' => static function (Registry $registry): void { /* ... */ },
 ]);
 try {
@@ -95,21 +95,21 @@ try {
 
 When using `ON\Testing\TestCase` or `InteractsWithTestApplication`, `tearDown()` runs automatically via PHPUnit's `#[After]` hook and restores `Application::$instance`, `$_ENV`, error-reporting settings, `Mapping::resetDefaultGateway()`, and any open transactions.
 
-### Composing Test Harnesses
+### Composing Test Presets
 
 Pass options as the second argument to `with()`. REST options configure `RestApiConfig`, and GraphQL options configure `GraphQLExtension`.
 
 ```php
 $builder
-    ->with(RestApiHarness::class, ['endpointUri' => '/api'])
-    ->with(GraphQLHarness::class, ['path' => '/query']);
+    ->with(RestApiPreset::class, ['endpointUri' => '/api'])
+    ->with(GraphQLPreset::class, ['path' => '/query']);
 ```
 
-To share setup for your own extension, implement `ON\Testing\Harness\HarnessInterface` with a static `configure(TestApplicationBuilder $builder, array $options): void` method. It runs when `with()` is called. Use the regular builder methods to add extensions, config, routes, collections, or service fakes.
+To share setup for your own extension, implement `ON\Testing\Preset\TestPresetInterface` with a static `configure(TestApplicationBuilder $builder, array $options): void` method. It runs when `with()` is called. Use the regular builder methods to add extensions, config, routes, collections, or service fakes.
 
 ### In-Memory SQLite & Transaction Rollbacks
 
-`withCollections()`, `withData()`, `withSqlite()`, and the REST and GraphQL harnesses enable SQLite by default. `withoutDatabase()` disables the automatic database setup. With SQLite enabled, `TestApplication`:
+`withCollections()`, `withData()`, `withSqlite()`, and the REST and GraphQL presets enable SQLite by default. `withoutDatabase()` disables the automatic database setup. With SQLite enabled, `TestApplication`:
 
 1. Configures an in-memory `sqlite::memory:` `PdoDatabase` wrapped in `DebugPDO` with `PRAGMA foreign_keys = ON`.
 2. Keeps the database instance open across multiple HTTP requests via `PersistentDatabaseStore` (bypassing `DatabaseScopeMiddleware` cleanup between requests).

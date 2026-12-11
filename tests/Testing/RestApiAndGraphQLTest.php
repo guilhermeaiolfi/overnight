@@ -17,8 +17,8 @@ use ON\RestApi\Event\AuthState;
 use ON\RestApi\Event\RequestComplete;
 use ON\RestApi\Hook\RestHooks;
 use ON\Testing\Event\TestingEventDispatcher;
-use ON\Testing\Harness\GraphQLHarness;
-use ON\Testing\Harness\RestApiHarness;
+use ON\Testing\Preset\GraphQLPreset;
+use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestCase;
 use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -36,11 +36,11 @@ final class AllowAllRestHook
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RestApiAndGraphQLTest extends TestCase
 {
-	public function testHarnessesConfigureTheirEndpoints(): void
+	public function testPresetsConfigureTheirEndpoints(): void
 	{
 		$this->bootApp(static function ($builder): void {
-			$builder->with(RestApiHarness::class, ['endpointUri' => '/api'])
-				->with(GraphQLHarness::class, ['path' => '/query'])
+			$builder->with(RestApiPreset::class, ['endpointUri' => '/api'])
+				->with(GraphQLPreset::class, ['path' => '/query'])
 				->withCollections(static function (Registry $registry): void {
 					$registry->collection('widget')
 						->primaryKey('id')
@@ -304,8 +304,8 @@ final class RestApiAndGraphQLTest extends TestCase
 			}
 
 			$builder
-				->with(RestApiHarness::class)
-				->with(GraphQLHarness::class)
+				->with(RestApiPreset::class)
+				->with(GraphQLPreset::class)
 				->withCollections(static function (Registry $registry): void {
 					$registry->collection('author')
 						->primaryKey('id')
