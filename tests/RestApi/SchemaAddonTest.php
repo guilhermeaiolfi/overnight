@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi;
 
-use DI\Container;
 use Laminas\Diactoros\Response\JsonResponse;
 use Laminas\Diactoros\ServerRequest;
 use ON\Application;
@@ -14,22 +13,18 @@ use ON\Container\Init\Event\ContainerConfigureEvent;
 use ON\Data\Definition\Registry;
 use ON\FS\PathRegistry;
 use ON\Init\Init;
-use ON\Middleware\Init\Event\PipelineReadyEvent;
-use ON\Middleware\MiddlewarePriorityPipe;
-use ON\Middleware\PipelineExtension;
 use ON\RateLimit\InMemoryRateLimiter;
 use ON\RateLimit\RateLimiterInterface;
-use ON\RequestStack;
+use ON\RateLimit\RateLimitExtension;
 use ON\RestApi\Addon\SchemaAddon;
 use ON\RestApi\Repository\ItemRepository;
 use ON\RestApi\Repository\ItemRepositoryInterface;
-use ON\RestApi\RestApiConfig;
 use ON\RestApi\RestApiExtension;
-use PHPUnit\Framework\TestCase;
-use Psr\EventDispatcher\EventDispatcherInterface;
+use ON\Testing\Preset\RestApiPreset;
+use ON\Testing\TestApplicationBuilder;
+use ON\Testing\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
-use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
@@ -132,49 +127,17 @@ final class SchemaAddonTest extends TestCase
 
 	public function testMountedSchemaIsRateLimitedBeforeItReturnsData(): void
 	{
-		$registry = new Registry();
-		$middleware = new MiddlewarePriorityPipe(new RequestStack());
-		$app = new class () extends Application {
-			public function __construct()
-			{
-			}
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class, [
+				'addons' => [SchemaAddon::class],
+				'rateLimit' => 1,
+			])->withoutDatabase()
+				->withExtension(RateLimitExtension::class)
+				->fake(RateLimiterInterface::class, new InMemoryRateLimiter());
+		});
 
-			public function hasExtension(string $name_or_class): bool
-			{
-				return $name_or_class === 'ratelimit';
-			}
-
-			public function isDebug(): bool
-			{
-				return false;
-			}
-		};
-		$pipeline = new class ($app, $middleware) extends PipelineExtension {
-			public function __construct(Application $app, MiddlewarePriorityPipe $pipe)
-			{
-				parent::__construct($app);
-				$this->pipeline = $pipe;
-			}
-
-			public function prepareMiddleware($middleware): MiddlewareInterface
-			{
-				return $middleware;
-			}
-		};
-		$container = new Container();
-		$container->set(SchemaAddon::class, new SchemaAddon($registry));
-		$container->set(RestApiConfig::class, new RestApiConfig([
-			'addons' => [SchemaAddon::class],
-			'rateLimit' => 1,
-		]));
-		$container->set(RateLimiterInterface::class, new InMemoryRateLimiter());
-		$container->set(EventDispatcherInterface::class, $this->createStub(EventDispatcherInterface::class));
-		$init = new Init();
-		$init->registerExtension(new RestApiExtension($app));
-		$init->emit(new PipelineReadyEvent($pipeline, $container));
-
-		$this->assertSame(200, $middleware->handle(new ServerRequest(uri: '/items/_schema'))->getStatusCode());
-		$this->assertSame(429, $middleware->handle(new ServerRequest(uri: '/items/_schema'))->getStatusCode());
+		$this->getJson('/items/_schema')->assertOk()->assertExactJson(['data' => []]);
+		$this->getJson('/items/_schema')->assertTooManyRequests();
 	}
 
 	public function testRepositoryInterfaceResolvesToTheConcreteContainerInstance(): void

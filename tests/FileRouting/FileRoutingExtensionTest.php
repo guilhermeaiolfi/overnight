@@ -8,20 +8,23 @@ use FilesystemIterator;
 use Laminas\Diactoros\ServerRequest;
 use League\Plates\Engine;
 use ON\Application;
+use ON\Config\ConfigExtension;
 use ON\FileRouting\Addon\BreadcrumbsAddon;
 use ON\FileRouting\FileRouter;
 use ON\FileRouting\FileRoutingCache;
 use ON\FileRouting\FileRoutingConfig;
+use ON\FileRouting\FileRoutingExtension;
 use ON\FileRouting\Page\MainPage;
 use ON\RequestStack;
 use ON\Router\RouteResult;
 use ON\Router\RouterInterface;
+use ON\Testing\TestApplicationBuilder;
+use ON\Testing\TestCase;
 use ON\View\Plates\PlatesRenderer;
 use ON\View\RendererInterface;
 use ON\View\ViewConfig;
+use ON\View\ViewExtension;
 use ON\View\ViewManager;
-use ON\View\ViewResult;
-use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -42,110 +45,44 @@ final class FileRoutingExtensionTest extends TestCase
 
 	public function testPhpBlockVariablesAreAvailableToTheRenderedFileRouteTemplate(): void
 	{
-		$pageFile = $this->projectDir . DIRECTORY_SEPARATOR . 'pages' . DIRECTORY_SEPARATOR . 'success.php';
-		$this->writeFileRoutePage($pageFile);
+		$this->writeFileRoutePage($this->projectDir . '/pages/success.php');
+		$this->bootFileRouting();
 
-		$cachePath = $this->projectDir . DIRECTORY_SEPARATOR . 'cache';
-		$this->writeDefaultLayout($cachePath);
+		$response = $this->get('/success')->assertOk();
 
-		$config = new FileRoutingConfig([
-			'pagesPath' => $this->projectDir . DIRECTORY_SEPARATOR . 'pages',
-			'cachePath' => $cachePath,
-		]);
-		$viewConfig = $this->createViewConfig($cachePath, 'plates');
-		$engine = new Engine($cachePath, 'phtml');
-		$engine->addFolder('filerouting', $cachePath);
-		$engine->addFolder('overnight', dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'View' . DIRECTORY_SEPARATOR . 'templates');
-		$container = $this->createMock(ContainerInterface::class);
-		$container->method('get')
-			->willReturnCallback(function (string $class) use ($viewConfig, $engine, $cachePath) {
-				if ($class === PlatesRenderer::class) {
-					return new PlatesRenderer($viewConfig, $engine, $this->createMock(Application::class));
-				}
-
-				if ($class === TestLatteRenderer::class) {
-					return new TestLatteRenderer($cachePath);
-				}
-
-				return null;
-			});
-
-		$request = new ServerRequest(uri: '/success', method: 'GET');
-		$routeResult = (new FileRouter($config, ''))->match($request);
-
-		$this->assertFalse($routeResult->isFailure());
-
-		$request = $request->withAttribute(RouteResult::class, $routeResult);
-		$page = new MainPage(
-			new ViewManager($viewConfig, $container, new RequestStack()),
-			$this->createMock(RouterInterface::class),
-			$viewConfig,
-			$config,
-			$container
-		);
-
-		$result = $page->index($request);
-
-		$this->assertInstanceOf(ViewResult::class, $result);
-
-		$response = $page->successView($result->toArray(), $request);
-
-		$this->assertSame('<div>sucesso absoluto</div>', (string) $response->getBody());
+		$this->assertSame('<div>sucesso absoluto</div>', $response->body());
 	}
 
 	public function testTemplateLangUsesRendererExtensionFromViewConfig(): void
 	{
-		$pageFile = $this->projectDir . DIRECTORY_SEPARATOR . 'pages' . DIRECTORY_SEPARATOR . 'success.php';
-		$this->writeLatteFileRoutePage($pageFile);
+		$this->writeLatteFileRoutePage($this->projectDir . '/pages/success.php');
+		$this->bootFileRouting();
 
-		$cachePath = $this->projectDir . DIRECTORY_SEPARATOR . 'cache';
-		$this->writeDefaultLayout($cachePath);
+		$response = $this->get('/success')->assertOk();
 
-		$config = new FileRoutingConfig([
-			'pagesPath' => $this->projectDir . DIRECTORY_SEPARATOR . 'pages',
-			'cachePath' => $cachePath,
-		]);
-		$viewConfig = $this->createViewConfig($cachePath, 'plates');
-		$engine = new Engine($cachePath, 'phtml');
-		$engine->addFolder('filerouting', $cachePath);
-		$engine->addFolder('overnight', dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'View' . DIRECTORY_SEPARATOR . 'templates');
-		$container = $this->createMock(ContainerInterface::class);
-		$container->method('get')
-			->willReturnCallback(function (string $class) use ($viewConfig, $engine, $cachePath) {
-				if ($class === PlatesRenderer::class) {
-					return new PlatesRenderer($viewConfig, $engine, $this->createMock(Application::class));
-				}
+		$this->assertSame('<div>sucesso absoluto</div>', $response->body());
+		$this->assertFileExists($this->projectDir . '/cache/success.latte');
+	}
 
-				if ($class === TestLatteRenderer::class) {
-					return new TestLatteRenderer($cachePath);
-				}
+	private function bootFileRouting(): void
+	{
+		$project = $this->projectDir;
+		$cache = $project . '/cache';
+		$this->writeDefaultLayout($cache);
+		$view = $this->createViewConfig($cache, 'plates');
 
-				return null;
-			});
-
-		$request = new ServerRequest(uri: '/success', method: 'GET');
-		$routeResult = (new FileRouter($config, ''))->match($request);
-
-		$this->assertFalse($routeResult->isFailure());
-
-		$request = $request->withAttribute(RouteResult::class, $routeResult);
-		$page = new MainPage(
-			new ViewManager($viewConfig, $container, new RequestStack()),
-			$this->createMock(RouterInterface::class),
-			$viewConfig,
-			$config,
-			$container
-		);
-
-		$result = $page->index($request);
-
-		$this->assertInstanceOf(ViewResult::class, $result);
-		$this->assertSame('latte', $result->toArray()['_templateLang']);
-		$this->assertFileExists($cachePath . DIRECTORY_SEPARATOR . 'success.latte');
-
-		$response = $page->successView($result->toArray(), $request);
-
-		$this->assertSame('<div>sucesso absoluto</div>', (string) $response->getBody());
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($project, $cache, $view): void {
+			$builder->project($project)
+				->withExtension(ViewExtension::class)
+				->withExtension(FileRoutingExtension::class)
+				->fake(TestLatteRenderer::class, new TestLatteRenderer($cache))
+				->withConfig(static function (ConfigExtension $config) use ($project, $cache, $view): void {
+					$fileRouting = $config->get(FileRoutingConfig::class);
+					$fileRouting->set('pagesPath', $project . '/pages');
+					$fileRouting->set('cachePath', $cache);
+					$config->get(ViewConfig::class)->mergeConfig($view);
+				});
+		});
 	}
 
 	public function testSplitReturnsLatteTemplateContentWithoutTemplateWrapper(): void

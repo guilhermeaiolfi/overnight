@@ -12,11 +12,7 @@ use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\Uri;
 use ON\Application;
 use ON\Http\InvocationContext;
-use ON\Init\Init;
-use ON\Middleware\Init\Event\PipelineReadyEvent;
-use ON\Middleware\MiddlewarePriorityPipe;
 use ON\Middleware\PipelineExtension;
-use ON\RequestStack;
 use ON\Router\Container\RouterFactory;
 use ON\Router\Middleware\ImplicitHeadMiddleware;
 use ON\Router\Middleware\RouteMiddleware;
@@ -27,7 +23,8 @@ use ON\Router\RouteResult;
 use ON\Router\RouterExtension;
 use ON\Router\RouterInterface;
 use ON\Router\UrlHelper;
-use PHPUnit\Framework\TestCase;
+use ON\Testing\TestApplicationBuilder;
+use ON\Testing\TestCase;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -152,46 +149,17 @@ final class RouterRuntimeTest extends TestCase
 
 	public function testRouterPipelineRespondsToMethodFailureAndPassesThroughMissingPaths(): void
 	{
-		$config = new RouterConfig(['cache_enabled' => false, 'baseHref' => '/']);
-		$config->addRoute('/read-only', 'Pages::read', ['GET']);
-		$router = new Router($config);
-		$container = $this->createStub(ContainerInterface::class);
-		$pipe = new MiddlewarePriorityPipe(new RequestStack());
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->withRoutes(static function (RouterExtension $router): void {
+				$router->get('/read-only', static fn (): TextResponse => new TextResponse('read'));
+			})->withPipeline(static function (PipelineExtension $pipeline): void {
+				$pipeline->pipe(static fn (): TextResponse => new TextResponse('fallback', 404), priority: 0);
+			});
+		});
 
-		$app = $this->createMock(Application::class);
-		$pipeline = new class ($app, $router, $container, $pipe) extends PipelineExtension {
-			public function __construct(
-				Application $app,
-				private Router $router,
-				ContainerInterface $container,
-				private MiddlewarePriorityPipe $testPipe,
-			) {
-				parent::__construct($app);
-				$this->container = $container;
-			}
-
-			public function pipe($middlewareOrPath, $middleware = null, $priority = 1): void
-			{
-				$instance = $middleware === RouteMiddleware::class
-					? new RouteMiddleware($this->router, $this->app, $this->container)
-					: new $middleware();
-				$this->testPipe->pipe($instance, $priority);
-			}
-		};
-		$init = new Init();
-		$init->registerExtension(new RouterExtension($app));
-		$init->emit(new PipelineReadyEvent($pipeline, $container));
-
-		$handler = $this->createStub(RequestHandlerInterface::class);
-		$handler->method('handle')->willReturn(new TextResponse('fallback', 404));
-
-		$wrongMethod = $pipe->process(new ServerRequest([], [], '/read-only', 'POST'), $handler);
-		$this->assertSame(405, $wrongMethod->getStatusCode());
-		$this->assertSame('GET', $wrongMethod->getHeaderLine('Allow'));
-
-		$unknownPath = $pipe->process(new ServerRequest([], [], '/unknown', 'POST'), $handler);
-		$this->assertSame(404, $unknownPath->getStatusCode());
-		$this->assertSame('fallback', (string) $unknownPath->getBody());
+		$this->post('/read-only')->assertMethodNotAllowed()->assertHeader('Allow', 'GET');
+		$fallback = $this->post('/unknown')->assertNotFound();
+		$this->assertSame('fallback', $fallback->body());
 	}
 
 	public function testRouteMiddlewareCastsFalseBooleansAndGuardsNonScalarBuiltins(): void

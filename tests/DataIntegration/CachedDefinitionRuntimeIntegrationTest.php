@@ -11,20 +11,21 @@ use Cycle\Database\DatabaseManager;
 use Cycle\ORM\Schema\GeneratedField as CycleGeneratedField;
 use Cycle\Schema\Registry as CycleRegistry;
 use FilesystemIterator;
-use ON\Application;
 use ON\Config\ConfigExtension;
 use ON\Container\ContainerExtension;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\DataIntegration\DataExtension;
 use ON\DataIntegration\Definition\DefinitionCache;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\DB\Cycle\Schema\CycleRegistryGenerator;
 use ON\DB\DatabaseExtension;
+use ON\Event\EventsExtension;
 use ON\Extension\AbstractExtension;
 use ON\Init\Init;
 use ON\RestApi\Support\PrimaryKey;
-use PHPUnit\Framework\TestCase;
+use ON\Testing\TestApplication;
+use ON\Testing\TestApplicationBuilder;
+use ON\Testing\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 
@@ -33,44 +34,35 @@ use RecursiveIteratorIterator;
  */
 final class CachedDefinitionRuntimeIntegrationTest extends TestCase
 {
-	private string $previousCwd;
-
 	private string $projectDir;
 
 	protected function setUp(): void
 	{
-		$this->previousCwd = getcwd();
 		$this->projectDir = sys_get_temp_dir() . '/overnight-cached-def-' . bin2hex(random_bytes(8));
 		mkdir($this->projectDir, 0777, true);
-		mkdir($this->projectDir . '/config', 0777, true);
-		file_put_contents($this->projectDir . '/.env', "APP_DEBUG=false\nAPP_ENV=testing\n");
 		CachedDefinitionProbeExtension::reset();
 	}
 
 	protected function tearDown(): void
 	{
-		chdir($this->previousCwd);
-		Application::$instance = null;
 		CachedDefinitionProbeExtension::reset();
 		$this->removeDirectory($this->projectDir);
 	}
 
 	public function testWarmBootServesCycleAndRestApiWithoutDefinitionListeners(): void
 	{
-		$cold = $this->bootApplication(withProbe: true);
-		$coldRegistry = $cold->ext('container')->getContainer()->get(Registry::class);
-		$cache = $cold->ext('container')->getContainer()->get(DefinitionCache::class);
+		$cold = $this->bootApplication();
+		$coldRegistry = $cold->registry();
+		$cache = $cold->service(DefinitionCache::class);
 
 		$this->assertSame(1, CachedDefinitionProbeExtension::$configureCalls);
 		$this->assertFileExists($cache->getFile());
 		$this->assertTrue($coldRegistry->hasCollection('user'));
 		$this->assertTrue($coldRegistry->hasCollection('post'));
 
-		Application::$instance = null;
 		CachedDefinitionProbeExtension::reset();
 
-		$warm = $this->bootApplication(withProbe: true);
-		$warmRegistry = $warm->ext('container')->getContainer()->get(Registry::class);
+		$warmRegistry = $this->bootApplication()->registry();
 
 		$this->assertSame(0, CachedDefinitionProbeExtension::$configureCalls);
 		$this->assertTrue($warmRegistry->hasCollection('user'));
@@ -110,25 +102,21 @@ final class CachedDefinitionRuntimeIntegrationTest extends TestCase
 		$this->assertSame('user', $authorRel->getTarget());
 	}
 
-	private function bootApplication(bool $withProbe): Application
+	private function bootApplication(): TestApplication
 	{
-		$extensions = [
-			ConfigExtension::class => [],
-			ContainerExtension::class => [],
-			DataExtension::class => [],
-			DatabaseExtension::class => [],
-		];
-		if ($withProbe) {
-			$extensions[CachedDefinitionProbeExtension::class] = [];
-		}
-
-		return new Application([
-			'paths' => [
-				'project' => $this->projectDir,
-			],
-			'extensions' => $extensions,
-			'debug' => false,
-		]);
+		return $this->bootApp(function (TestApplicationBuilder $builder): void {
+			$builder->project($this->projectDir)
+				->paths(['cache' => $this->projectDir . '/var/cache'])
+				->debug(false)
+				->withExtensions([
+					ConfigExtension::class => [],
+					ContainerExtension::class => [],
+					DataExtension::class => [],
+					DatabaseExtension::class => [],
+					EventsExtension::class => [],
+					CachedDefinitionProbeExtension::class => [],
+				], replace: true);
+		});
 	}
 
 	private function createCycleRegistry(): CycleRegistry
