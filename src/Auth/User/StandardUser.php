@@ -52,7 +52,7 @@ class StandardUser implements UserInterface
 		return $this->data["email"];
 	}
 
-	public function getId()
+	public function getId(): int|string
 	{
 		return $this->data["id"];
 	}

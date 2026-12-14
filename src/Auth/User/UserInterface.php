@@ -6,4 +6,5 @@ namespace ON\Auth\User;
 
 interface UserInterface
 {
+	public function getId(): int|string;
 }

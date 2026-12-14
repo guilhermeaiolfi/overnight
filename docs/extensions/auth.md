@@ -122,7 +122,7 @@ class User implements UserInterface
         public array $roles = []
     ) {}
 
-    public function getId(): mixed
+    public function getId(): int|string
     {
         return $this->id;
     }
@@ -140,12 +140,13 @@ class User implements UserInterface
 // StandardUser - Simple data container
 use ON\Auth\User\StandardUser;
 
-$user = new StandardUser(123, ['admin', 'editor']);
+$user = new StandardUser(['id' => 123, 'roles' => ['admin', 'editor']]);
 
 // AclUser - Role-based access control
 use ON\Auth\User\AclUser;
 
-$user = new AclUser(123, [
+$user = new AclUser([
+    'id' => 123,
     'roles' => ['admin'],
     'permissions' => ['users.read', 'users.write'],
 ]);
@@ -228,49 +229,38 @@ class AdminPage
 
 ## Authorization
 
-### Authorization Middleware
+Keep authentication in `isSecure()` and permission checks in `checkPermissions()` or the action-specific hook. With the data extension installed, a Page can inject the same gate used by the [collection repository](../collection-policies.md).
 
 ```php
-use ON\Auth\Middleware\AuthorizationMiddleware;
+use ON\Auth\Action;
+use ON\Auth\AuthenticationServiceInterface;
+use ON\Auth\AuthorizationServiceInterface;
+use ON\Auth\User\UserInterface;
+use ON\Data\Definition\Registry;
+use ON\DataIntegration\OperationContext;
 
-$pipeline->pipe(new AuthorizationMiddleware(), 40);
-```
-
-### Permission Check
-
-```php
-class UserPage
+class PostsPage
 {
-    public function delete(int $id): Response
+    public function isSecure(): bool
     {
-        // Check if user has permission
-        $auth = $this->container->get(AuthorizationService::class);
+        return true;
+    }
 
-        if (!$auth->isAllowed('users.delete')) {
-            return new JsonResponse(['error' => 'Forbidden'], 403);
-        }
+    public function checkPermissions(
+        AuthenticationServiceInterface $auth,
+        AuthorizationServiceInterface $gate,
+        Registry $registry,
+    ): bool {
+        $user = $auth->getIdentity();
+        $posts = $registry->getCollection('posts');
 
-        // Delete user
-        $this->users->delete($id);
-
-        return new JsonResponse(['success' => true]);
+        return $user instanceof UserInterface && $posts !== null
+            && $gate->allows(new OperationContext($posts, Action::List, $user));
     }
 }
 ```
 
-### Role-Based Access
-
-```php
-// Check role
-if ($user->hasRole('admin')) {
-    // Admin action
-}
-
-// Check permission
-if ($auth->isAllowed('posts.edit', $post)) {
-    // Can edit
-}
-```
+The gate checks the requested action and fields. Use the repository for the actual operation so row predicates and nested permissions apply. Existing implementations of `AuthorizationServiceInterface` must now implement the gate methods. Collection rules can extend `AbstractPolicy`.
 
 ## Complete Example
 

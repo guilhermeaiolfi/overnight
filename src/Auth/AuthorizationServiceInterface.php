@@ -4,13 +4,20 @@ declare(strict_types=1);
 
 namespace ON\Auth;
 
-/**
- * Marker interface for application-defined authorization services.
- *
- * Overnight intentionally does not prescribe an authorization API. Applications
- * are free to expose ACLs, policies, helper methods, or any other permission
- * model that best fits their needs.
- */
+use ON\Auth\User\UserInterface;
+use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeContext;
+use ON\DataIntegration\OperationContext;
+
 interface AuthorizationServiceInterface
 {
+	public function allows(OperationContext $operation): bool;
+
+	public function authorize(OperationContext $operation): void;
+
+	/** @return list<string> */
+	public function readableFields(OperationContext $operation): array;
+
+	public function scope(CollectionInterface $collection, ?UserInterface $user, ScopeContext $scope): ?Scope;
 }
