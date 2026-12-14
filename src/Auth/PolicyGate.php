@@ -4,17 +4,16 @@ declare(strict_types=1);
 
 namespace ON\Auth;
 
-use ON\Auth\Exception\AccessDeniedException;
 use ON\DataIntegration\OperationContext;
 
-/** Optional policy checks shared by repositories, pages and behaviors. */
-final readonly class PolicyGate implements AuthorizationServiceInterface
+/** Evaluates typed operations on behalf of an authorization service. */
+final readonly class PolicyGate
 {
 	public function __construct(private PolicyResolver $policies)
 	{
 	}
 
-	public function can(OperationContext|ResourceOperation $operation): bool
+	public function check(OperationContext|ResourceOperation $operation, AuthorizationServiceInterface $authorization): bool
 	{
 		if ($operation instanceof ResourceOperation) {
 			return $this->policies->resourcePolicy()?->can($operation) ?? false;
@@ -28,7 +27,7 @@ final readonly class PolicyGate implements AuthorizationServiceInterface
 		$action = $operation->action;
 		$allowed = $policy->before($operation);
 		if ($allowed === null && $action instanceof Action) {
-			$allowed = $this->delegated($operation) || $policy->{$action->value}($operation);
+			$allowed = $this->delegated($operation, $authorization) || $policy->{$action->value}($operation);
 		}
 		if (! $allowed) {
 			return false;
@@ -42,7 +41,7 @@ final readonly class PolicyGate implements AuthorizationServiceInterface
 		}
 
 		if ($operation->fields !== []) {
-			$readable = $this->readableFields($operation);
+			$readable = $this->policies->readableFields($operation);
 			foreach ($operation->fields as $key => $value) {
 				$name = is_int($key) ? $value : $key;
 				if ($name !== '*' && ! in_array($name, $readable, true)) {
@@ -54,26 +53,7 @@ final readonly class PolicyGate implements AuthorizationServiceInterface
 		return true;
 	}
 
-	public function authorize(OperationContext|ResourceOperation $operation): void
-	{
-		if (! $this->can($operation)) {
-			throw new AccessDeniedException($operation->user);
-		}
-	}
-
-	/** @return list<string> */
-	public function readableFields(OperationContext $operation): array
-	{
-		$allowed = $this->policies->forCollection($operation->collection)?->readableFields($operation) ?? [];
-		$visible = $operation->collection->getVisibleFields();
-		foreach ($operation->collection->getRelations() as $relation) {
-			$visible[] = $relation->getName();
-		}
-
-		return in_array('*', $allowed, true) ? $visible : array_values(array_intersect($visible, $allowed));
-	}
-
-	private function delegated(OperationContext $operation): bool
+	private function delegated(OperationContext $operation, AuthorizationServiceInterface $authorization): bool
 	{
 		$parent = $operation->parent;
 		if ($parent === null || $operation->relation === null || $parent->user !== $operation->user) {
@@ -92,6 +72,6 @@ final readonly class PolicyGate implements AuthorizationServiceInterface
 		$relations = $this->policies->forCollection($parent->collection)?->delegatesRelations($parent) ?? [];
 
 		return $operation->action === $action && in_array($operation->relation, $relations, true)
-			&& $this->can($parent);
+			&& $authorization->can($parent);
 	}
 }

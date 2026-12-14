@@ -6,7 +6,8 @@ namespace ON\DataIntegration;
 
 use InvalidArgumentException;
 use ON\Auth\Action;
-use ON\Auth\PolicyGate;
+use ON\Auth\AuthorizationServiceInterface;
+use ON\Auth\PolicyResolver;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Query\Relation\RelationRef;
@@ -27,7 +28,8 @@ final readonly class AuthorizedSelection
 
 	public function __construct(
 		private OperationContext $operation,
-		PolicyGate $authorization,
+		AuthorizationServiceInterface $authorization,
+		PolicyResolver $policies,
 	) {
 		$collection = $operation->collection;
 		$children = [];
@@ -35,7 +37,7 @@ final readonly class AuthorizedSelection
 		foreach ($operation->fields as $key => $value) {
 			$name = is_int($key) ? $value : $key;
 			if ($name === '*' && is_int($key)) {
-				$fields = array_merge($fields, array_intersect($collection->getVisibleFields(), $authorization->readableFields($operation)));
+				$fields = array_merge($fields, array_intersect($collection->getVisibleFields(), $policies->readableFields($operation)));
 
 				continue;
 			}
@@ -57,7 +59,7 @@ final readonly class AuthorizedSelection
 				relation: $name,
 			);
 			$authorization->authorize($child);
-			$children[$name] = new self($child, $authorization);
+			$children[$name] = new self($child, $authorization, $policies);
 		}
 		$this->fields = array_unique($fields);
 		$this->children = $children;

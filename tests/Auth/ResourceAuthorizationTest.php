@@ -7,8 +7,8 @@ namespace Tests\ON\Auth;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
 use ON\Auth\AuthExtension;
+use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PolicyGate;
 use ON\Auth\ResourceOperation;
 use ON\Auth\ResourcePolicyInterface;
 use ON\Auth\User\StandardUser;
@@ -26,12 +26,13 @@ final class ResourceAuthorizationTest extends TestCase
 	public function testMissingResourcePolicyDeniesByDefault(): void
 	{
 		$app = $this->bootApp();
-		$gate = $app->service(PolicyGate::class);
+		$authorization = $app->service(AuthorizationServiceInterface::class);
+		$this->assertFalse($authorization->can('news::read'));
 		$operation = new ResourceOperation('module:news', 'publish');
-		$this->assertFalse($gate->can($operation));
+		$this->assertFalse($authorization->can($operation));
 		$this->expectException(AccessDeniedException::class);
 		$this->expectExceptionCode(401);
-		$gate->authorize($operation);
+		$authorization->authorize($operation);
 	}
 
 	public function testApplicationPolicyWorksWithoutDataExtensionOrDatabase(): void
@@ -39,38 +40,38 @@ final class ResourceAuthorizationTest extends TestCase
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withExtension(ResourcePermissions::class));
 		$this->assertFalse($app->app()->hasExtension(DataExtension::class));
-		$gate = $app->service(PolicyGate::class);
+		$authorization = $app->service(AuthorizationServiceInterface::class);
 		$editor = new StandardUser(['id' => 'editor']);
 		$publish = new ResourceOperation('module:news', 'publish', $editor);
-		$this->assertTrue($gate->can($publish));
-		$gate->authorize($publish);
-		$this->assertFalse($gate->can(new ResourceOperation('module:news', 'publish')));
-		$this->assertFalse($gate->can(new ResourceOperation('module:reports', 'publish', $editor)));
+		$this->assertTrue($authorization->can($publish));
+		$authorization->authorize($publish);
+		$this->assertFalse($authorization->can(new ResourceOperation('module:news', 'publish')));
+		$this->assertFalse($authorization->can(new ResourceOperation('module:reports', 'publish', $editor)));
 		$this->expectException(AccessDeniedException::class);
 		$this->expectExceptionCode(403);
-		$gate->authorize(new ResourceOperation('module:news', 'remove', $editor));
+		$authorization->authorize(new ResourceOperation('module:news', 'remove', $editor));
 	}
 
 	public function testSameNameNeverGrantsAccessAcrossPolicyTypes(): void
 	{
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withData()->withoutDatabase()->withExtension(ResourcePermissions::class));
-		$gate = $app->service(PolicyGate::class);
+		$authorization = $app->service(AuthorizationServiceInterface::class);
 		$registry = $app->registry();
 		foreach (['publications', 'reports'] as $name) {
 			$resource = new ResourceOperation($name, ReportPermission::Export);
 			$collection = new OperationContext($registry->getCollection($name), ReportPermission::Export);
-			$this->assertSame($name === 'reports', $gate->can($resource));
-			$this->assertSame($name === 'publications', $gate->can($collection));
+			$this->assertSame($name === 'reports', $authorization->can($resource));
+			$this->assertSame($name === 'publications', $authorization->can($collection));
 		}
 	}
 
-	public function testPolicyGateWorksWithoutAuthExtension(): void
+	public function testDefaultServiceWorksWithoutAuthExtension(): void
 	{
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withoutExtension(AuthExtension::class)->withData()->withoutDatabase()->withExtension(ResourcePermissions::class));
-		$gate = $app->service(PolicyGate::class);
-		$this->assertTrue($gate->can(new OperationContext($app->registry()->getCollection('publications'), Action::List)));
+		$authorization = $app->service(AuthorizationServiceInterface::class);
+		$this->assertTrue($authorization->can(new OperationContext($app->registry()->getCollection('publications'), Action::List)));
 	}
 }
 

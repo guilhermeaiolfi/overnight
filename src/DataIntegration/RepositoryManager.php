@@ -7,8 +7,9 @@ namespace ON\DataIntegration;
 use Closure;
 use InvalidArgumentException;
 use ON\Auth\Action;
+use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PolicyGate;
+use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
@@ -20,7 +21,8 @@ final readonly class RepositoryManager
 	public function __construct(
 		private Registry $registry,
 		private DataRuntime $runtime,
-		private PolicyGate $authorization,
+		private AuthorizationServiceInterface $authorization,
+		private PolicyResolver $policies,
 		private BehaviorResolver $behaviors,
 		private QueryScopePlanner $scopes,
 		private ExecutedWriteValidator $validate,
@@ -61,7 +63,7 @@ final readonly class RepositoryManager
 	private function read(OperationContext $operation): ?array
 	{
 		return $this->run($operation, function () use ($operation) {
-			$selection = new AuthorizedSelection($operation, $this->authorization);
+			$selection = new AuthorizedSelection($operation, $this->authorization, $this->policies);
 			$scopes = $this->scopes->plan($this->runtime->getScopes(), $selection->collections(), $operation->user);
 			$query = $this->runtime->withScopes($scopes)->query($operation->collection);
 			$selection->select($query);

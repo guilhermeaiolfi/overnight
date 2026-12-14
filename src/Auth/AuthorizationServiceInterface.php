@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Auth;
 
-/**
- * Marker for an application's authorization service. Applications own the
- * permission model and API. Inject PolicyGate for Overnight's policy checks.
- */
+/** Applications choose their permission vocabulary and decision mechanism. */
 interface AuthorizationServiceInterface
 {
+	public function can(mixed $permission): bool;
+
+	public function authorize(mixed $permission): void;
 }

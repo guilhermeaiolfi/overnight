@@ -6,7 +6,7 @@ namespace ON\DataIntegration;
 
 use InvalidArgumentException;
 use ON\Auth\Action;
-use ON\Auth\PolicyGate;
+use ON\Auth\AuthorizationServiceInterface;
 use ON\Data\DataRuntime;
 use ON\Data\ORM\Session;
 
@@ -16,7 +16,7 @@ final readonly class WriteGraph
 	public function __construct(
 		private Session $session,
 		private DataRuntime $runtime,
-		private PolicyGate $authorization,
+		private AuthorizationServiceInterface $authorization,
 	) {
 	}
 

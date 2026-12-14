@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Tests\ON\Auth;
 
+use Laminas\Diactoros\Response\JsonResponse;
 use ON\Auth\AbstractPolicy;
+use ON\Auth\Action;
 use ON\Auth\AuthenticationServiceInterface;
+use ON\Auth\AuthorizationService;
 use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
 use ON\Auth\PolicyGate;
 use ON\Auth\ResourceOperation;
 use ON\Auth\ResourcePolicyInterface;
 use ON\Container\Init\Event\ContainerConfigureEvent;
+use ON\Data\Definition\Registry;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -22,86 +26,161 @@ use ON\DataIntegration\RepositoryManager;
 use ON\Extension\AbstractExtension;
 use ON\Init\Attribute\Before;
 use ON\Init\Attribute\On;
+use ON\Router\RouterExtension;
 use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
 
 final class ApplicationAuthorizationTest extends TestCase
 {
-	public function testAppOwnsItsAuthorizationApiAndIdentityShape(): void
+	public function testDeniedAliasUsesTheCurrentIdentity(): void
 	{
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
-			->withSqlite()->withExtension(ReportPermissions::class));
-		$app->pdo()->exec("INSERT INTO reports (id, team) VALUES (1, 'north'), (2, 'south')");
+			->withData()->withoutDatabase()->withExtension(NewsPermissions::class));
+		$authorization = $app->service(AuthorizationServiceInterface::class);
+		$this->assertFalse($authorization->can('news::read'));
+		$app->actingAs(['roles' => ['publisher'], 'team' => 'north']);
+		$this->expectException(AccessDeniedException::class);
+		$this->expectExceptionCode(403);
+		$authorization->authorize('news::read');
+	}
 
-		$roles = $app->service(AuthorizationServiceInterface::class);
-		$this->assertInstanceOf(ReportRoles::class, $roles);
-		$app->actingAs(['roles' => ['editor'], 'team' => 'north']);
-		$identity = $app->service(AuthenticationServiceInterface::class)->getIdentity();
-		$this->assertTrue($roles->isAllowed($identity, 'report.read'));
+	public function testControllerAndRepositoryUseTheSameApplicationService(): void
+	{
+		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
+			->withSqlite()->withExtension(NewsPermissions::class)
+			->withRoutes(static function (RouterExtension $router): void {
+				$router->get('/news', NewsPage::class . '::index');
+			}));
+		$app->pdo()->exec("INSERT INTO news_article (id, team) VALUES (1, 'north'), (2, 'south')");
 
-		$gate = $app->service(PolicyGate::class);
-		$this->assertFalse($gate->can(new ResourceOperation('reports', 'publish', $identity)));
-		$this->assertTrue($gate->can(new ResourceOperation('reports', 'publish', ['roles' => ['publisher']])));
+		$authorization = $app->service(AuthorizationServiceInterface::class);
+		$this->assertInstanceOf(NewsAuthorization::class, $authorization);
+		$editor = ['roles' => ['editor'], 'team' => 'north'];
+		$app->actingAs($editor);
+		$news = $app->registry()->getCollection('news_article');
+		$this->assertTrue($authorization->can(new OperationContext($news, Action::List, $editor)));
+		$this->assertFalse($authorization->can(new OperationContext($news, Action::Get, $editor)));
+		$this->assertTrue($authorization->can('news::read'));
+		$authorization->authorize('news::read');
+		$this->assertFalse($authorization->can('news::unknown'));
+		$this->assertFalse($authorization->can(new ResourceOperation('module:news', 'publish', $editor)));
+		$app->getJson('/news')->assertOk();
 
 		$repository = $app->service(RepositoryManager::class);
-		$this->assertSame([['id' => 1]], $repository->list('reports', ['id'], $identity));
+		$this->assertSame([['id' => 1]], $repository->list('news_article', ['id'], $editor));
+
+		$publisher = ['roles' => ['publisher'], 'team' => 'north'];
+		$app->actingAs($publisher);
+		$this->assertTrue($authorization->can('dashboard'));
+		$authorization->authorize('dashboard');
+		$this->assertTrue($authorization->can(new ResourceOperation('module:news', 'publish', $publisher)));
+		$this->assertFalse($authorization->can('news::read'));
+		$app->getJson('/news')->assertForbidden();
+
+		// The collection policy alone would allow this editor. The service veto must apply everywhere.
+		$suspended = $editor + ['suspended' => true];
+		$app->actingAs($suspended);
+		$app->getJson('/news')->assertForbidden();
 		$this->expectException(AccessDeniedException::class);
-		$repository->list('reports', ['id'], ['roles' => [], 'team' => 'north']);
+		$this->expectExceptionCode(403);
+		$repository->list('news_article', ['id'], $suspended);
 	}
 }
 
-final class ReportPermissions extends AbstractExtension
+final class NewsPage
+{
+	public function checkPermissions(AuthorizationServiceInterface $authorization): bool
+	{
+		return $authorization->can('news::read');
+	}
+
+	public function index(): JsonResponse
+	{
+		return new JsonResponse(['news' => true]);
+	}
+}
+
+final class NewsPermissions extends AbstractExtension
 {
 	#[Before]
 	public function configure(ContainerConfigureEvent $event): void
 	{
 		$event->containerConfig->addAliases([
-			AuthorizationServiceInterface::class => ReportRoles::class,
-			ResourcePolicyInterface::class => ReportAccess::class,
+			AuthorizationServiceInterface::class => NewsAuthorization::class,
+			ResourcePolicyInterface::class => NewsAccess::class,
 		]);
 	}
 
 	#[On]
 	public function collections(DataDefinitionConfigureEvent $event): void
 	{
-		$event->registry->collection('reports')->primaryKey('id')
+		$event->registry->collection('news_article')->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('team', 'string')->end();
-		$event->hooks->collection('reports')->policy(ReportAccess::class);
+		$event->hooks->collection('news_article')->policy(NewsAccess::class);
 	}
 }
 
-/** The application's existing role service knows nothing about collections. */
-final class ReportRoles implements AuthorizationServiceInterface
+final class NewsAuthorization extends AuthorizationService
 {
+	public function __construct(
+		PolicyGate $policies,
+		private AuthenticationServiceInterface $auth,
+		private Registry $registry,
+	) {
+		parent::__construct($policies, $auth);
+	}
+
+	protected function resolve(mixed $permission): ?OperationContext
+	{
+		$news = $this->registry->getCollection('news_article');
+		if ($permission !== 'news::read' || $news === null) {
+			return null;
+		}
+
+		return new OperationContext($news, Action::List, $this->auth->getIdentity());
+	}
+
+	public function can(mixed $permission): bool
+	{
+		if ($permission === 'dashboard') {
+			return $this->auth->hasIdentity();
+		}
+		if ($permission instanceof OperationContext && ($permission->user['suspended'] ?? false)) {
+			return false;
+		}
+
+		return parent::can($permission);
+	}
+
 	public function isAllowed(array $identity, string $permission): bool
 	{
 		$roles = $identity['roles'] ?? [];
 
 		return match ($permission) {
-			'report.read' => in_array('editor', $roles, true),
-			'report.publish' => in_array('publisher', $roles, true),
+			'news.read' => in_array('editor', $roles, true),
+			'news.publish' => in_array('publisher', $roles, true),
 			default => false,
 		};
 	}
 }
 
-final class ReportAccess extends AbstractPolicy implements ResourcePolicyInterface
+final class NewsAccess extends AbstractPolicy implements ResourcePolicyInterface
 {
-	public function __construct(private ReportRoles $roles)
+	public function __construct(private NewsAuthorization $roles)
 	{
 	}
 
 	public function can(ResourceOperation $operation): bool
 	{
-		return $operation->resource === 'reports' && $operation->action === 'publish'
-			&& is_array($operation->user) && $this->roles->isAllowed($operation->user, 'report.publish');
+		return $operation->resource === 'module:news' && $operation->action === 'publish'
+			&& is_array($operation->user) && $this->roles->isAllowed($operation->user, 'news.publish');
 	}
 
 	public function list(OperationContext $operation): bool
 	{
 		return is_array($operation->user) && isset($operation->user['team'])
-			&& $this->roles->isAllowed($operation->user, 'report.read');
+			&& $this->roles->isAllowed($operation->user, 'news.read');
 	}
 
 	public function scope(mixed $user, ScopeContext $scope): ?Scope

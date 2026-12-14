@@ -14,6 +14,8 @@ use function is_file;
 use function is_numeric;
 use function is_object;
 use ON\Application;
+use ON\Auth\AuthorizationService;
+use ON\Auth\AuthorizationServiceInterface;
 use ON\Cache\CacheClearerDefinition;
 use ON\Cache\CachePathCleaner;
 use ON\Cache\Container\FilesystemAdapterFactory;
@@ -155,6 +157,7 @@ class ContainerExtension extends AbstractExtension
 		$this->definitions = [];
 
 		// default dependencies
+		$this->definitions[AuthorizationServiceInterface::class] = get(AuthorizationService::class);
 		$this->definitions[ExecutorInterface::class] = factory(ExecutorFactory::class);
 
 		// Supply the application registry to services that also support standalone use.

@@ -8,8 +8,8 @@ use Closure;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
+use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PolicyGate;
 use ON\Auth\User\StandardUser;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -82,12 +82,12 @@ final class RepositoryManagerTest extends TestCase
 
 	public function testBehaviorCanRequireItsOwnPermissionWithoutExtendingCoreActions(): void
 	{
-		$gate = $this->service(PolicyGate::class);
+		$authorization = $this->service(AuthorizationServiceInterface::class);
 		$posts = $this->testApp()->registry()->getCollection('posts');
 		$other = new StandardUser(['id' => 8]);
-		$this->assertTrue($gate->can(new OperationContext($posts, Action::Create, $other)));
+		$this->assertTrue($authorization->can(new OperationContext($posts, Action::Create, $other)));
 		$this->assertDenied(fn () => $this->repository->create('posts', ['title' => 'Blocked'], $other));
-		$this->assertFalse($gate->can(new OperationContext($posts, PublishingPermission::Delete, $this->user)));
+		$this->assertFalse($authorization->can(new OperationContext($posts, PublishingPermission::Delete, $this->user)));
 
 		$this->repository->create('posts', ['title' => 'Allowed'], $this->user);
 		$this->assertSame(['Allowed'], $this->testApp()->pdo()->query('SELECT title FROM posts')->fetchAll(PDO::FETCH_COLUMN));
@@ -359,14 +359,14 @@ final class PublishingBehavior extends Behavior
 {
 	public function __construct(
 		private HookLog $log,
-		private PolicyGate $gate,
+		private AuthorizationServiceInterface $authorization,
 	) {
 	}
 
 	public function handle(OperationContext $operation, Closure $next, array $options): mixed
 	{
 		if ($operation->action === Action::Create) {
-			$this->gate->authorize(new OperationContext($operation->collection, PublishingPermission::Publish, $operation->user));
+			$this->authorization->authorize(new OperationContext($operation->collection, PublishingPermission::Publish, $operation->user));
 		}
 		$this->log->calls[] = 'inner in';
 		$result = $next();
