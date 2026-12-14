@@ -41,21 +41,6 @@ abstract class AbstractPolicy implements CollectionPolicyInterface
 		return false;
 	}
 
-	public function restore(OperationContext $operation): bool
-	{
-		return false;
-	}
-
-	public function forceDelete(OperationContext $operation): bool
-	{
-		return false;
-	}
-
-	public function viewTrashed(OperationContext $operation): bool
-	{
-		return false;
-	}
-
 	/** @return list<string> */
 	public function delegatesRelations(OperationContext $operation): array
 	{

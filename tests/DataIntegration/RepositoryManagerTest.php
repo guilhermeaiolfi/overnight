@@ -32,6 +32,7 @@ use ON\Init\Attribute\On;
 use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
 use ON\Validation\ValidationFailedException;
+use PDO;
 
 final class RepositoryManagerTest extends TestCase
 {
@@ -77,12 +78,20 @@ final class RepositoryManagerTest extends TestCase
 		$this->assertDenied(fn () => $this->repository->create('posts', ['comments' => [['owner' => 8]]], $this->user));
 		$this->assertDenied(fn () => $this->repository->create('posts', ['otherComments' => [['title' => 'x']]], $this->user));
 
+		$this->assertSame([], $this->repository->list('open'));
+	}
+
+	public function testBehaviorCanRequireItsOwnPermissionWithoutExtendingCoreActions(): void
+	{
 		$gate = $this->service(AuthorizationServiceInterface::class);
 		$posts = $this->testApp()->registry()->getCollection('posts');
-		foreach ([Action::Restore, Action::ViewTrashed, Action::ForceDelete] as $action) {
-			$this->assertFalse($gate->allows(new OperationContext($posts, $action, $this->user)));
-		}
-		$this->assertSame([], $this->repository->list('open'));
+		$other = new StandardUser(['id' => 8]);
+		$this->assertTrue($gate->allows(new OperationContext($posts, Action::Create, $other)));
+		$this->assertDenied(fn () => $this->repository->create('posts', ['title' => 'Blocked'], $other));
+		$this->assertFalse($gate->allows(new OperationContext($posts, PublishingPermission::Delete, $this->user)));
+
+		$this->repository->create('posts', ['title' => 'Allowed'], $this->user);
+		$this->assertSame(['Allowed'], $this->testApp()->pdo()->query('SELECT title FROM posts')->fetchAll(PDO::FETCH_COLUMN));
 	}
 
 	public function testMembershipScopesAndToOneScopesDoNotRemoveParents(): void
@@ -195,7 +204,7 @@ final class RepositoryDefinitions extends AbstractExtension
 	public function configure(DataDefinitionConfigureEvent $event): void
 	{
 		$event->hooks->use(ActiveBehavior::class, ['label' => 'outer'], only: ['posts', 'comments', 'membership']);
-		$event->hooks->collection('posts')->policy(PostPolicy::class)->use(InnerBehavior::class);
+		$event->hooks->collection('posts')->policy(PostPolicy::class)->use(PublishingBehavior::class);
 		$event->hooks->collection('comments')->policy(CommentPolicy::class);
 		$event->hooks->collection('open')->policy(AllowAllPolicy::class);
 		$event->hooks->collection('restricted')->policy(NoFieldsPolicy::class);
@@ -257,6 +266,10 @@ final class PostPolicy extends CommentPolicy
 {
 	public function before(OperationContext $operation): ?bool
 	{
+		if ($operation->action === PublishingPermission::Publish) {
+			return $operation->user?->getId() === 7;
+		}
+
 		return $operation->user === null ? false : null;
 	}
 
@@ -336,14 +349,26 @@ final class ActiveBehavior extends Behavior
 	}
 }
 
-final class InnerBehavior extends Behavior
+enum PublishingPermission: string
 {
-	public function __construct(private HookLog $log)
-	{
+	case Publish = 'publish';
+	// A matching backing value must never dispatch the repository's delete action.
+	case Delete = 'delete';
+}
+
+final class PublishingBehavior extends Behavior
+{
+	public function __construct(
+		private HookLog $log,
+		private AuthorizationServiceInterface $gate,
+	) {
 	}
 
 	public function handle(OperationContext $operation, Closure $next, array $options): mixed
 	{
+		if ($operation->action === Action::Create) {
+			$this->gate->authorize(new OperationContext($operation->collection, PublishingPermission::Publish, $operation->user));
+		}
 		$this->log->calls[] = 'inner in';
 		$result = $next();
 		$this->log->calls[] = 'inner out';

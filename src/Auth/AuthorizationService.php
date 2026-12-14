@@ -5,28 +5,26 @@ declare(strict_types=1);
 namespace ON\Auth;
 
 use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\User\UserInterface;
-use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Query\Scope\Scope;
-use ON\Data\Query\Scope\ScopeContext;
 use ON\DataIntegration\OperationContext;
-use Psr\Container\ContainerInterface;
 
 final readonly class AuthorizationService implements AuthorizationServiceInterface
 {
-	public function __construct(private ContainerInterface $container)
+	public function __construct(private CollectionPolicyResolver $policies)
 	{
 	}
 
 	public function allows(OperationContext $operation): bool
 	{
-		$policy = $this->policy($operation->collection);
+		$policy = $this->policies->forCollection($operation->collection);
 		if ($policy === null) {
 			return false;
 		}
 
-		$allowed = $policy->before($operation)
-			?? ($this->delegated($operation) || $policy->{$operation->action->value}($operation));
+		$action = $operation->action;
+		$allowed = $policy->before($operation);
+		if ($allowed === null && $action instanceof Action) {
+			$allowed = $this->delegated($operation) || $policy->{$action->value}($operation);
+		}
 		if (! $allowed) {
 			return false;
 		}
@@ -60,18 +58,13 @@ final readonly class AuthorizationService implements AuthorizationServiceInterfa
 
 	public function readableFields(OperationContext $operation): array
 	{
-		$allowed = $this->policy($operation->collection)?->readableFields($operation) ?? [];
+		$allowed = $this->policies->forCollection($operation->collection)?->readableFields($operation) ?? [];
 		$visible = $operation->collection->getVisibleFields();
 		foreach ($operation->collection->getRelations() as $relation) {
 			$visible[] = $relation->getName();
 		}
 
 		return in_array('*', $allowed, true) ? $visible : array_values(array_intersect($visible, $allowed));
-	}
-
-	public function scope(CollectionInterface $collection, ?UserInterface $user, ScopeContext $scope): ?Scope
-	{
-		return $this->policy($collection)?->scope($user, $scope);
 	}
 
 	private function delegated(OperationContext $operation): bool
@@ -90,16 +83,9 @@ final readonly class AuthorizationService implements AuthorizationServiceInterfa
 			Action::Create, Action::Update => Action::Create,
 			default => null,
 		};
-		$relations = $this->policy($parent->collection)?->delegatesRelations($parent) ?? [];
+		$relations = $this->policies->forCollection($parent->collection)?->delegatesRelations($parent) ?? [];
 
 		return $operation->action === $action && in_array($operation->relation, $relations, true)
 			&& $this->allows($parent);
-	}
-
-	private function policy(CollectionInterface $collection): ?CollectionPolicyInterface
-	{
-		$class = $collection->metadata('overnight.policy');
-
-		return $class === null ? null : $this->container->get($class);
 	}
 }

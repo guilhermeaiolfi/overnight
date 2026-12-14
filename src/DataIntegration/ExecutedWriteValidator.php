@@ -8,6 +8,7 @@ use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Validation\CollectionValidator;
 
+/** Check collection field rules after generated values and relation keys resolve, while rollback is possible. */
 final readonly class ExecutedWriteValidator
 {
 	public function __construct(private CollectionValidator $validator)

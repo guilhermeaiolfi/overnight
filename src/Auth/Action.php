@@ -11,7 +11,4 @@ enum Action: string
 	case Create = 'create';
 	case Update = 'update';
 	case Delete = 'delete';
-	case Restore = 'restore';
-	case ForceDelete = 'forceDelete';
-	case ViewTrashed = 'viewTrashed';
 }

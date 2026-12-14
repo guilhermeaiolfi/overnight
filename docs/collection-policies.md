@@ -64,13 +64,29 @@ final class PostPolicy extends AbstractPolicy
 ```
 
 - A collection needs an explicit policy. `AbstractPolicy` denies all actions until overridden. `AllowAllPolicy` opens every action. Use it only for deliberately public data or tests.
-- `before()` returns a decision or `null` to continue. The actions are `list`, `get`, `create`, `update`, `delete`, `restore`, `forceDelete` and `viewTrashed`. The last three are reserved for soft-delete support.
+- `before()` returns a decision or `null` to continue. Only the five repository actions dispatch to policy methods by name. These are `list`, `get`, `create`, `update` and `delete`.
 - Field lists default to `['*']` for an allowed action. Restrict `readableFields()` and `writableFields()` independently. Include relation names when granting access to them. Wildcards expand to readable, visible scalar fields. Explicit forbidden reads and writes throw `ON\Auth\Exception\AccessDeniedException` with code 401 for guests or 403 for authenticated users.
 - A to-one read checks the target's `get` action. A to-many read checks `list`. Nested inserts check `create`. To delegate an action through a specific relation, return its name from the parent's `delegatesRelations($operation)`. The target still needs a policy. Its `before()` veto, field permissions and row scopes still apply. Delegation does not grant direct access to the target.
 - The planner adds required `policy.*` and behavior `scope.*` predicates to the runtime scopes for selected collections, including membership tables. Use field-source predicates that work on both query and write targets. A scoped-out `get` returns `null`. Updates and deletes check the owner and guard the actual SQL write. For creates, use the policy's `create()` and `writableFields()` to control input, and a transform to supply trusted values.
 - Application identities implement `UserInterface::getId(): int|string`. A separate `ON\Auth\TenantResolverInterface` resolves the current tenant when needed. [Page hooks](extensions/auth.md#authorization) can inject the same authorization service.
 
 ## Compose behaviors
+
+A behavior can define its own permission enum and inject `AuthorizationServiceInterface`. For example, a publishing behavior can check a second permission in its operation middleware after the repository has authorized creation.
+
+```php
+enum PublishingPermission { case Publish; }
+
+// Inside the behavior's handle() method
+$this->gate->authorize(new OperationContext(
+    $operation->collection, PublishingPermission::Publish, $operation->user,
+));
+return $next();
+```
+
+Handle the enum case in the collection policy's `before()`. Returning `null` denies a custom permission, even when its backing value matches a repository action. The query planner obtains row predicates directly from the same collection policy through `scope()`.
+
+For a behavior that filters rows, implement the scope hook.
 
 ```php
 use ON\DataIntegration\Behavior;
@@ -113,5 +129,7 @@ $repositories->delete('posts', 42, $user);
 ```
 
 Each write stages one session and flushes once. The ORM owns the outermost transaction. An active caller transaction causes rejection. Keep session mutations and recursive flushes out of transforms. The repository validates final field values, including generated IDs and resolved foreign keys, against collection validation rules in `beforeCommit`. A validation exception rolls back the graph.
+
+`ExecutedWriteValidator` applies the collection's `validation()` rules to the values reported by each applied write. Inserts use the full ruleset. Updates check only fields present in the receipt. Deletes and skipped writes have no values to validate. For example, if a generated foreign key fails a child field rule, the parent insert rolls back too.
 
 The returned `FlushResult` contains internal execution receipts. They can include restricted values. Use a new authorized read for a client response. For commit-dependent work use the successful return from `$next()` or the ORM observer's `afterCommit()`.

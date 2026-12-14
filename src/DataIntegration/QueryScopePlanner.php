@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration;
 
-use ON\Auth\AuthorizationServiceInterface;
+use ON\Auth\CollectionPolicyResolver;
 use ON\Auth\User\UserInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\Scope\Scope;
@@ -15,7 +15,7 @@ final readonly class QueryScopePlanner
 {
 	public function __construct(
 		private BehaviorResolver $behaviors,
-		private AuthorizationServiceInterface $authorization,
+		private CollectionPolicyResolver $policies,
 	) {
 	}
 
@@ -36,7 +36,7 @@ final readonly class QueryScopePlanner
 					$scopes = $scopes->with($collection, $this->tag('scope', $scope));
 				}
 			}
-			$scope = $this->authorization->scope($collection, $user, new ScopeContext($scopes));
+			$scope = $this->policies->forCollection($collection)?->scope($user, new ScopeContext($scopes));
 			if ($scope !== null) {
 				$scopes = $scopes->with($collection, $this->tag('policy', $scope));
 			}

@@ -11,6 +11,7 @@ use ON\DataIntegration\OperationContext;
 
 interface CollectionPolicyInterface
 {
+	/** Return null to use the standard action rules. Unrecognized actions default to denial. */
 	public function before(OperationContext $operation): ?bool;
 
 	public function list(OperationContext $operation): bool;
@@ -22,12 +23,6 @@ interface CollectionPolicyInterface
 	public function update(OperationContext $operation): bool;
 
 	public function delete(OperationContext $operation): bool;
-
-	public function restore(OperationContext $operation): bool;
-
-	public function forceDelete(OperationContext $operation): bool;
-
-	public function viewTrashed(OperationContext $operation): bool;
 
 	/** @return list<string> */
 	public function delegatesRelations(OperationContext $operation): array;

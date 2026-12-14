@@ -12,7 +12,12 @@ use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 
-/** @internal An authorized selection tree, including any through collections needed for scopes. */
+/**
+ * Maps requested fields and nested relations to an authorized query selection.
+ * Export omits any keys selected only to let the ORM load relations.
+ *
+ * @internal
+ */
 final readonly class ReadProjection
 {
 	private array $fields;
