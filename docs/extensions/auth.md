@@ -229,7 +229,52 @@ class AdminPage
 
 ## Authorization
 
-Keep authentication in `isSecure()` and permission checks in `checkPermissions()` or the action-specific hook. With the data extension installed, a Page can inject the same gate used by the [collection repository](../collection-policies.md).
+Keep authentication in `isSecure()` and permission checks in `checkPermissions()` or the action-specific hook. Inject `AuthorizationServiceInterface` to check a named resource or a collection operation.
+
+### Named resources
+
+With `AuthExtension` installed, a Page or service can ask whether a user may perform an action on an application resource. This works without a registry or database.
+
+```php
+use ON\Auth\ResourceOperation;
+
+$publish = new ResourceOperation('module:news', 'publish', $user);
+$canPublish = $gate->allows($publish);
+$gate->authorize($publish);
+```
+
+`allows()` returns a boolean. Use `authorize()` to throw `AccessDeniedException` on denial, with code 401 for guests or 403 for an authenticated user. Pass the user explicitly on each call. Omitting the user requests guest access.
+
+Implement one application policy for named resources. It can delegate to an existing ACL. Resource names are strings and actions can be strings or enum cases.
+
+```php
+use ON\Auth\ResourceOperation;
+use ON\Auth\ResourcePolicyInterface;
+
+final class ApplicationPermissions implements ResourcePolicyInterface
+{
+    public function allows(ResourceOperation $operation): bool
+    {
+        return match ([$operation->resource, $operation->action]) {
+            ['module:news', 'read'] => true,
+            ['module:news', 'publish'] => $operation->user?->getId() === 7,
+            default => false,
+        };
+    }
+}
+```
+
+Register the policy in your extension's `ContainerConfigureEvent` listener.
+
+```php
+$event->containerConfig->addAlias(ResourcePolicyInterface::class, ApplicationPermissions::class);
+```
+
+Without a registered resource policy the gate denies all named resources. A resource and a collection may share a name. Each uses its own policy, so permission to open a module never implicitly grants access to its rows.
+
+### Collection operations
+
+With the data extension installed, a Page can inject the same gate used by the [collection repository](../collection-policies.md).
 
 ```php
 use ON\Auth\Action;

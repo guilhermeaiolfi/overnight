@@ -8,9 +8,9 @@ use ON\DataIntegration\OperationContext;
 
 interface AuthorizationServiceInterface
 {
-	public function allows(OperationContext $operation): bool;
+	public function allows(OperationContext|ResourceOperation $operation): bool;
 
-	public function authorize(OperationContext $operation): void;
+	public function authorize(OperationContext|ResourceOperation $operation): void;
 
 	/** @return list<string> */
 	public function readableFields(OperationContext $operation): array;

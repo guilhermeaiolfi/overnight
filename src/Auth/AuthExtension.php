@@ -24,6 +24,7 @@ class AuthExtension extends AbstractExtension
 	{
 		$containerConfig = $event->containerConfig;
 		$containerConfig->addAliases([
+			AuthorizationServiceInterface::class => AuthorizationService::class,
 			StorageInterface::class => SessionStorage::class,
 			AuthenticatorInterface::class => DummyAuthenticator::class,
 		]);

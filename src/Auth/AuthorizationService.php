@@ -9,12 +9,16 @@ use ON\DataIntegration\OperationContext;
 
 final readonly class AuthorizationService implements AuthorizationServiceInterface
 {
-	public function __construct(private CollectionPolicyResolver $policies)
+	public function __construct(private PolicyResolver $policies)
 	{
 	}
 
-	public function allows(OperationContext $operation): bool
+	public function allows(OperationContext|ResourceOperation $operation): bool
 	{
+		if ($operation instanceof ResourceOperation) {
+			return $this->policies->resourcePolicy()?->allows($operation) ?? false;
+		}
+
 		$policy = $this->policies->forCollection($operation->collection);
 		if ($policy === null) {
 			return false;
@@ -49,7 +53,7 @@ final readonly class AuthorizationService implements AuthorizationServiceInterfa
 		return true;
 	}
 
-	public function authorize(OperationContext $operation): void
+	public function authorize(OperationContext|ResourceOperation $operation): void
 	{
 		if (! $this->allows($operation)) {
 			throw new AccessDeniedException($operation->user);

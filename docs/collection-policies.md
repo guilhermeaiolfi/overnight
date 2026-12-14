@@ -4,6 +4,8 @@ Use `ON\DataIntegration\RepositoryManager` for collection operations that must e
 
 Direct `DataRuntime` calls, REST and GraphQL still use their existing execution paths. Registering a policy alone does not protect those entry points.
 
+For permissions such as opening an admin module or exporting a report, use a [named resource](extensions/auth.md#named-resources) with the same authorization service. No collection definition is needed.
+
 ## Register hooks with the collection definitions
 
 In an extension, use the same event as the [collection definitions](orm-entity-definition.md). The following examples assume `posts` has an integer `owner_id`, a `published` flag and a `comments` relation.

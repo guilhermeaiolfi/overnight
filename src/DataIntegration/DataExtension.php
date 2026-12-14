@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration;
 
+use ON\Auth\AuthExtension;
 use ON\Auth\AuthorizationService;
 use ON\Auth\AuthorizationServiceInterface;
 use ON\Cache\CacheClearerDefinition;
@@ -36,7 +37,9 @@ final class DataExtension extends AbstractExtension
 	#[On]
 	public function onContainerConfigure(ContainerConfigureEvent $event): void
 	{
-		$event->containerConfig->addAlias(AuthorizationServiceInterface::class, AuthorizationService::class);
+		if (! $this->app->hasExtension(AuthExtension::class)) {
+			$event->containerConfig->addAlias(AuthorizationServiceInterface::class, AuthorizationService::class);
+		}
 		$event->containerConfig->addFactories([
 			Registry::class => DefinitionRegistryProvider::class,
 			DefinitionCache::class => DefinitionCacheFactory::class,
