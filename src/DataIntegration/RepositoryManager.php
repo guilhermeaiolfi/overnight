@@ -7,9 +7,8 @@ namespace ON\DataIntegration;
 use Closure;
 use InvalidArgumentException;
 use ON\Auth\Action;
-use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\User\UserInterface;
+use ON\Auth\PolicyGate;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
@@ -21,38 +20,38 @@ final readonly class RepositoryManager
 	public function __construct(
 		private Registry $registry,
 		private DataRuntime $runtime,
-		private AuthorizationServiceInterface $authorization,
+		private PolicyGate $authorization,
 		private BehaviorResolver $behaviors,
 		private QueryScopePlanner $scopes,
 		private ExecutedWriteValidator $validate,
 	) {
 	}
 
-	public function list(string $collection, array $fields = ['*'], ?UserInterface $user = null): array
+	public function list(string $collection, array $fields = ['*'], mixed $user = null): array
 	{
 		return $this->read(new OperationContext($this->collection($collection), Action::List, $user, fields: $fields));
 	}
 
-	public function get(string $collection, Key|array|int|string $key, array $fields = ['*'], ?UserInterface $user = null): ?array
+	public function get(string $collection, Key|array|int|string $key, array $fields = ['*'], mixed $user = null): ?array
 	{
 		$source = $this->collection($collection);
 
 		return $this->read(new OperationContext($source, Action::Get, $user, $source->getKey($key), fields: $fields));
 	}
 
-	public function create(string $collection, array $data, ?UserInterface $user = null): FlushResult
+	public function create(string $collection, array $data, mixed $user = null): FlushResult
 	{
 		return $this->write(new OperationContext($this->collection($collection), Action::Create, $user, data: $data));
 	}
 
-	public function update(string $collection, Key|array|int|string $key, array $data, ?UserInterface $user = null): FlushResult
+	public function update(string $collection, Key|array|int|string $key, array $data, mixed $user = null): FlushResult
 	{
 		$source = $this->collection($collection);
 
 		return $this->write(new OperationContext($source, Action::Update, $user, $source->getKey($key), $data));
 	}
 
-	public function delete(string $collection, Key|array|int|string $key, ?UserInterface $user = null): FlushResult
+	public function delete(string $collection, Key|array|int|string $key, mixed $user = null): FlushResult
 	{
 		$source = $this->collection($collection);
 
@@ -62,16 +61,16 @@ final readonly class RepositoryManager
 	private function read(OperationContext $operation): ?array
 	{
 		return $this->run($operation, function () use ($operation) {
-			$projection = new ReadProjection($operation, $this->authorization);
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), $projection->collections(), $operation->user);
+			$selection = new AuthorizedSelection($operation, $this->authorization);
+			$scopes = $this->scopes->plan($this->runtime->getScopes(), $selection->collections(), $operation->user);
 			$query = $this->runtime->withScopes($scopes)->query($operation->collection);
-			$projection->select($query);
+			$selection->select($query);
 			if ($operation->key === null) {
-				return array_map($projection->export(...), $query->fetchAll());
+				return array_map($selection->export(...), $query->fetchAll());
 			}
 			$row = $query->fetchOne($operation->key);
 
-			return $row === null ? null : $projection->export($row);
+			return $row === null ? null : $selection->export($row);
 		});
 	}
 

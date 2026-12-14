@@ -111,6 +111,8 @@ Result::SUCCESS                       // Login successful
 
 ## User Interface
 
+`AuthenticationServiceInterface::getIdentity()` returns the application's identity. This may be an object, an array of claims, or another value. `null` denotes a guest. `UserInterface` is an optional marker. The ID and roles below belong to this example.
+
 ```php
 use ON\Auth\User\UserInterface;
 
@@ -229,23 +231,27 @@ class AdminPage
 
 ## Authorization
 
-Keep authentication in `isSecure()` and permission checks in `checkPermissions()` or the action-specific hook. Inject `AuthorizationServiceInterface` to check a named resource or a collection operation.
+Keep authentication in `isSecure()` and permission checks in `checkPermissions()` or the action-specific hook.
+
+`AuthorizationServiceInterface` is a marker for your application's service. Overnight leaves its container binding and methods to the application. A role-based service, an ACL, an attribute-based decision engine or an external provider can keep its existing API. Pages can inject that service directly.
+
+When using Overnight policies, inject `ON\Auth\PolicyGate`. This is the same gate used by `RepositoryManager`. Policy classes can delegate decisions to your existing service through constructor injection. The application defines role membership, priorities, resource names, action mappings and administrator exceptions. The repository enforces decisions on fields, rows and relations.
 
 ### Named resources
 
-With `AuthExtension` installed, a Page or service can ask whether a user may perform an action on an application resource. This works without a registry or database.
+A Page or service can check a named resource without a registry or database.
 
 ```php
 use ON\Auth\ResourceOperation;
 
 $publish = new ResourceOperation('module:news', 'publish', $user);
-$canPublish = $gate->allows($publish);
+$canPublish = $gate->can($publish);
 $gate->authorize($publish);
 ```
 
-`allows()` returns a boolean. Use `authorize()` to throw `AccessDeniedException` on denial, with code 401 for guests or 403 for an authenticated user. Pass the user explicitly on each call. Omitting the user requests guest access.
+`can()` returns a boolean. Use `authorize()` to throw `AccessDeniedException` on denial, with code 401 for guests or 403 for an authenticated user. Pass the identity explicitly on each call. Omitting it requests guest access.
 
-Implement one application policy for named resources. It can delegate to an existing ACL. Resource names are strings and actions can be strings or enum cases.
+Implement `ResourcePolicyInterface` to connect your application's rules to the gate. Resource names are strings and actions can be strings or enum cases. This example uses an application role service and an array of claims.
 
 ```php
 use ON\Auth\ResourceOperation;
@@ -253,11 +259,14 @@ use ON\Auth\ResourcePolicyInterface;
 
 final class ApplicationPermissions implements ResourcePolicyInterface
 {
-    public function allows(ResourceOperation $operation): bool
+    public function __construct(private RolePermissions $roles) {}
+
+    public function can(ResourceOperation $operation): bool
     {
         return match ([$operation->resource, $operation->action]) {
             ['module:news', 'read'] => true,
-            ['module:news', 'publish'] => $operation->user?->getId() === 7,
+            ['module:news', 'publish'] => is_array($operation->user)
+                && $this->roles->isAllowed($operation->user, 'news.publish'),
             default => false,
         };
     }
@@ -279,8 +288,7 @@ With the data extension installed, a Page can inject the same gate used by the [
 ```php
 use ON\Auth\Action;
 use ON\Auth\AuthenticationServiceInterface;
-use ON\Auth\AuthorizationServiceInterface;
-use ON\Auth\User\UserInterface;
+use ON\Auth\PolicyGate;
 use ON\Data\Definition\Registry;
 use ON\DataIntegration\OperationContext;
 
@@ -293,19 +301,19 @@ class PostsPage
 
     public function checkPermissions(
         AuthenticationServiceInterface $auth,
-        AuthorizationServiceInterface $gate,
+        PolicyGate $gate,
         Registry $registry,
     ): bool {
         $user = $auth->getIdentity();
         $posts = $registry->getCollection('posts');
 
-        return $user instanceof UserInterface && $posts !== null
-            && $gate->allows(new OperationContext($posts, Action::List, $user));
+        return $user !== null && $posts !== null
+            && $gate->can(new OperationContext($posts, Action::List, $user));
     }
 }
 ```
 
-The gate checks the requested action and fields. Use the repository for the actual operation so row predicates and nested permissions apply. Existing implementations of `AuthorizationServiceInterface` must now implement the gate methods. Collection rules can extend `AbstractPolicy`.
+The gate checks the requested action and fields. Use the repository for the actual operation so row predicates and nested permissions apply. Collection rules can extend `AbstractPolicy`.
 
 ## Complete Example
 

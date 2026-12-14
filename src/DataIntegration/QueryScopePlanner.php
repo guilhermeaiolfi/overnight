@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\DataIntegration;
 
 use ON\Auth\PolicyResolver;
-use ON\Auth\User\UserInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -20,7 +19,7 @@ final readonly class QueryScopePlanner
 	}
 
 	/** @param iterable<CollectionInterface> $collections */
-	public function plan(ScopeSet $base, iterable $collections, ?UserInterface $user): ScopeSet
+	public function plan(ScopeSet $base, iterable $collections, mixed $user): ScopeSet
 	{
 		$scopes = $base;
 		$seen = [];

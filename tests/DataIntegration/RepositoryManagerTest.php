@@ -8,10 +8,9 @@ use Closure;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
-use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
+use ON\Auth\PolicyGate;
 use ON\Auth\User\StandardUser;
-use ON\Auth\User\UserInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Exception\PersistenceException;
@@ -83,12 +82,12 @@ final class RepositoryManagerTest extends TestCase
 
 	public function testBehaviorCanRequireItsOwnPermissionWithoutExtendingCoreActions(): void
 	{
-		$gate = $this->service(AuthorizationServiceInterface::class);
+		$gate = $this->service(PolicyGate::class);
 		$posts = $this->testApp()->registry()->getCollection('posts');
 		$other = new StandardUser(['id' => 8]);
-		$this->assertTrue($gate->allows(new OperationContext($posts, Action::Create, $other)));
+		$this->assertTrue($gate->can(new OperationContext($posts, Action::Create, $other)));
 		$this->assertDenied(fn () => $this->repository->create('posts', ['title' => 'Blocked'], $other));
-		$this->assertFalse($gate->allows(new OperationContext($posts, PublishingPermission::Delete, $this->user)));
+		$this->assertFalse($gate->can(new OperationContext($posts, PublishingPermission::Delete, $this->user)));
 
 		$this->repository->create('posts', ['title' => 'Allowed'], $this->user);
 		$this->assertSame(['Allowed'], $this->testApp()->pdo()->query('SELECT title FROM posts')->fetchAll(PDO::FETCH_COLUMN));
@@ -246,7 +245,7 @@ final class NoFieldsPolicy extends AbstractPolicy
 
 class CommentPolicy extends AbstractPolicy
 {
-	public function scope(?UserInterface $user, ScopeContext $scope): ?Scope
+	public function scope(mixed $user, ScopeContext $scope): ?Scope
 	{
 		return new Scope('owner', static fn (FieldSourceInterface $s) => x()->eq($s->field('owner'), $user?->getId()));
 	}
@@ -325,7 +324,7 @@ final class ActiveBehavior extends Behavior
 		$collection->field('active', 'int')->end()->field('owner', 'int');
 	}
 
-	public function scope(?UserInterface $user, ScopeContext $scope, array $options): ?Scope
+	public function scope(mixed $user, ScopeContext $scope, array $options): ?Scope
 	{
 		return new Scope('active', static fn (FieldSourceInterface $s) => x()->eq($s->field('active'), 1));
 	}
@@ -360,7 +359,7 @@ final class PublishingBehavior extends Behavior
 {
 	public function __construct(
 		private HookLog $log,
-		private AuthorizationServiceInterface $gate,
+		private PolicyGate $gate,
 	) {
 	}
 

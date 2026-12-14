@@ -7,8 +7,8 @@ namespace Tests\ON\Auth;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
 use ON\Auth\AuthExtension;
-use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
+use ON\Auth\PolicyGate;
 use ON\Auth\ResourceOperation;
 use ON\Auth\ResourcePolicyInterface;
 use ON\Auth\User\StandardUser;
@@ -26,9 +26,9 @@ final class ResourceAuthorizationTest extends TestCase
 	public function testMissingResourcePolicyDeniesByDefault(): void
 	{
 		$app = $this->bootApp();
-		$gate = $app->service(AuthorizationServiceInterface::class);
+		$gate = $app->service(PolicyGate::class);
 		$operation = new ResourceOperation('module:news', 'publish');
-		$this->assertFalse($gate->allows($operation));
+		$this->assertFalse($gate->can($operation));
 		$this->expectException(AccessDeniedException::class);
 		$this->expectExceptionCode(401);
 		$gate->authorize($operation);
@@ -39,13 +39,13 @@ final class ResourceAuthorizationTest extends TestCase
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withExtension(ResourcePermissions::class));
 		$this->assertFalse($app->app()->hasExtension(DataExtension::class));
-		$gate = $app->service(AuthorizationServiceInterface::class);
+		$gate = $app->service(PolicyGate::class);
 		$editor = new StandardUser(['id' => 'editor']);
 		$publish = new ResourceOperation('module:news', 'publish', $editor);
-		$this->assertTrue($gate->allows($publish));
+		$this->assertTrue($gate->can($publish));
 		$gate->authorize($publish);
-		$this->assertFalse($gate->allows(new ResourceOperation('module:news', 'publish')));
-		$this->assertFalse($gate->allows(new ResourceOperation('module:reports', 'publish', $editor)));
+		$this->assertFalse($gate->can(new ResourceOperation('module:news', 'publish')));
+		$this->assertFalse($gate->can(new ResourceOperation('module:reports', 'publish', $editor)));
 		$this->expectException(AccessDeniedException::class);
 		$this->expectExceptionCode(403);
 		$gate->authorize(new ResourceOperation('module:news', 'remove', $editor));
@@ -55,22 +55,22 @@ final class ResourceAuthorizationTest extends TestCase
 	{
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withData()->withoutDatabase()->withExtension(ResourcePermissions::class));
-		$gate = $app->service(AuthorizationServiceInterface::class);
+		$gate = $app->service(PolicyGate::class);
 		$registry = $app->registry();
 		foreach (['publications', 'reports'] as $name) {
 			$resource = new ResourceOperation($name, ReportPermission::Export);
 			$collection = new OperationContext($registry->getCollection($name), ReportPermission::Export);
-			$this->assertSame($name === 'reports', $gate->allows($resource));
-			$this->assertSame($name === 'publications', $gate->allows($collection));
+			$this->assertSame($name === 'reports', $gate->can($resource));
+			$this->assertSame($name === 'publications', $gate->can($collection));
 		}
 	}
 
-	public function testDataExtensionStillSuppliesGateWithoutAuthExtension(): void
+	public function testPolicyGateWorksWithoutAuthExtension(): void
 	{
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withoutExtension(AuthExtension::class)->withData()->withoutDatabase()->withExtension(ResourcePermissions::class));
-		$gate = $app->service(AuthorizationServiceInterface::class);
-		$this->assertTrue($gate->allows(new OperationContext($app->registry()->getCollection('publications'), Action::List)));
+		$gate = $app->service(PolicyGate::class);
+		$this->assertTrue($gate->can(new OperationContext($app->registry()->getCollection('publications'), Action::List)));
 	}
 }
 
@@ -98,7 +98,7 @@ final class ResourcePermissions extends AbstractExtension
 
 final class TestResourcePolicy implements ResourcePolicyInterface
 {
-	public function allows(ResourceOperation $operation): bool
+	public function can(ResourceOperation $operation): bool
 	{
 		return match ($operation->resource) {
 			'module:news' => $operation->action === 'publish' && $operation->user?->getId() === 'editor',

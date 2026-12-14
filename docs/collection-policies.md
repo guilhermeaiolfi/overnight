@@ -1,10 +1,10 @@
 # Collection policies and behaviors
 
-Use `ON\DataIntegration\RepositoryManager` for collection operations that must enforce policies and run behaviors. Install the data and database extensions and inject the manager into an application service. Pass the current `UserInterface` explicitly on each call. Omitting it means guest access.
+Use `ON\DataIntegration\RepositoryManager` for collection operations that must enforce policies and run behaviors. Install the data and database extensions and inject the manager into an application service. Pass the current identity explicitly on each call. Omitting it means guest access.
 
 Direct `DataRuntime` calls, REST and GraphQL still use their existing execution paths. Registering a policy alone does not protect those entry points.
 
-For permissions such as opening an admin module or exporting a report, use a [named resource](extensions/auth.md#named-resources) with the same authorization service. No collection definition is needed.
+For permissions such as opening an admin module or exporting a report, use a [named resource](extensions/auth.md#named-resources) with the same `ON\Auth\PolicyGate`. No collection definition is needed.
 
 ## Register hooks with the collection definitions
 
@@ -33,7 +33,7 @@ A collection's `use(Handler::class, ['option' => 'value'])` replaces that handle
 
 ```php
 use ON\Auth\AbstractPolicy;
-use ON\Auth\User\UserInterface;
+use ON\Auth\User\StandardUser;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -44,12 +44,12 @@ final class PostPolicy extends AbstractPolicy
 {
     public function list(OperationContext $operation): bool
     {
-        return $operation->user !== null;
+        return $operation->user instanceof StandardUser;
     }
 
     public function get(OperationContext $operation): bool
     {
-        return $operation->user !== null;
+        return $operation->user instanceof StandardUser;
     }
 
     public function readableFields(OperationContext $operation): array
@@ -57,10 +57,12 @@ final class PostPolicy extends AbstractPolicy
         return ['id', 'title', 'comments'];
     }
 
-    public function scope(?UserInterface $user, ScopeContext $scope): ?Scope
+    public function scope(mixed $user, ScopeContext $scope): ?Scope
     {
+        $ownerId = $user instanceof StandardUser ? $user->getId() : null;
+
         return new Scope('owner', static fn (FieldSourceInterface $row) =>
-            x()->eq($row->field('owner_id'), $user?->getId()));
+            x()->eq($row->field('owner_id'), $ownerId));
     }
 }
 ```
@@ -70,11 +72,11 @@ final class PostPolicy extends AbstractPolicy
 - Field lists default to `['*']` for an allowed action. Restrict `readableFields()` and `writableFields()` independently. Include relation names when granting access to them. Wildcards expand to readable, visible scalar fields. Explicit forbidden reads and writes throw `ON\Auth\Exception\AccessDeniedException` with code 401 for guests or 403 for authenticated users.
 - A to-one read checks the target's `get` action. A to-many read checks `list`. Nested inserts check `create`. To delegate an action through a specific relation, return its name from the parent's `delegatesRelations($operation)`. The target still needs a policy. Its `before()` veto, field permissions and row scopes still apply. Delegation does not grant direct access to the target.
 - The planner adds required `policy.*` and behavior `scope.*` predicates to the runtime scopes for selected collections, including membership tables. Use field-source predicates that work on both query and write targets. A scoped-out `get` returns `null`. Updates and deletes check the owner and guard the actual SQL write. For creates, use the policy's `create()` and `writableFields()` to control input, and a transform to supply trusted values.
-- Application identities implement `UserInterface::getId(): int|string`. A separate `ON\Auth\TenantResolverInterface` resolves the current tenant when needed. [Page hooks](extensions/auth.md#authorization) can inject the same authorization service.
+- The example uses `StandardUser` for ownership checks. Your policies can use the same identity shape as your authentication service and delegate decisions to an application ACL or role service. A separate `ON\Auth\TenantResolverInterface` resolves the current tenant when needed.
 
 ## Compose behaviors
 
-A behavior can define its own permission enum and inject `AuthorizationServiceInterface`. For example, a publishing behavior can check a second permission in its operation middleware after the repository has authorized creation.
+A behavior can define its own permission enum and inject `ON\Auth\PolicyGate`. For example, a publishing behavior can check a second permission in its operation middleware after the repository has authorized creation.
 
 ```php
 enum PublishingPermission { case Publish; }
@@ -95,7 +97,7 @@ use ON\DataIntegration\Behavior;
 
 final class Published extends Behavior
 {
-    public function scope(?UserInterface $user, ScopeContext $scope, array $options): ?Scope
+    public function scope(mixed $user, ScopeContext $scope, array $options): ?Scope
     {
         return new Scope('published', static fn (FieldSourceInterface $row) =>
             x()->eq($row->field('published'), true));

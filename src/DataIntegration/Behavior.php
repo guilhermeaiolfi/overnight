@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\DataIntegration;
 
 use Closure;
-use ON\Auth\User\UserInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\Query\Scope\Scope;
@@ -18,7 +17,7 @@ abstract class Behavior
 	{
 	}
 
-	public function scope(?UserInterface $user, ScopeContext $scope, array $options): ?Scope
+	public function scope(mixed $user, ScopeContext $scope, array $options): ?Scope
 	{
 		return null;
 	}

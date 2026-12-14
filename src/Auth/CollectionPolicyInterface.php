@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Auth;
 
-use ON\Auth\User\UserInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\DataIntegration\OperationContext;
@@ -33,5 +32,5 @@ interface CollectionPolicyInterface
 	/** @return list<string> */
 	public function writableFields(OperationContext $operation): array;
 
-	public function scope(?UserInterface $user, ScopeContext $scope): ?Scope;
+	public function scope(mixed $user, ScopeContext $scope): ?Scope;
 }

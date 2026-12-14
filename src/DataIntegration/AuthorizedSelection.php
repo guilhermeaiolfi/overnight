@@ -6,7 +6,7 @@ namespace ON\DataIntegration;
 
 use InvalidArgumentException;
 use ON\Auth\Action;
-use ON\Auth\AuthorizationServiceInterface;
+use ON\Auth\PolicyGate;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Query\Relation\RelationRef;
@@ -18,7 +18,7 @@ use ON\Data\Query\SelectQuery;
  *
  * @internal
  */
-final readonly class ReadProjection
+final readonly class AuthorizedSelection
 {
 	private array $fields;
 
@@ -27,7 +27,7 @@ final readonly class ReadProjection
 
 	public function __construct(
 		private OperationContext $operation,
-		AuthorizationServiceInterface $authorization,
+		PolicyGate $authorization,
 	) {
 		$collection = $operation->collection;
 		$children = [];
