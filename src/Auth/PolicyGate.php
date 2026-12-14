@@ -4,21 +4,25 @@ declare(strict_types=1);
 
 namespace ON\Auth;
 
+use ON\Auth\Exception\AccessDeniedException;
 use ON\DataIntegration\OperationContext;
 
-/** Evaluates typed operations on behalf of an authorization service. */
+/** Evaluates the registered policy for a collection operation. */
 final readonly class PolicyGate
 {
 	public function __construct(private PolicyResolver $policies)
 	{
 	}
 
-	public function check(OperationContext|ResourceOperation $operation, PermissionAuthorizationInterface $authorization): bool
+	public function authorize(OperationContext $operation): void
 	{
-		if ($operation instanceof ResourceOperation) {
-			return $this->policies->resourcePolicy()?->can($operation) ?? false;
+		if (! $this->can($operation)) {
+			throw new AccessDeniedException($operation->user);
 		}
+	}
 
+	public function can(OperationContext $operation): bool
+	{
 		$policy = $this->policies->forCollection($operation->collection);
 		if ($policy === null) {
 			return false;
@@ -27,7 +31,7 @@ final readonly class PolicyGate
 		$action = $operation->action;
 		$allowed = $policy->before($operation);
 		if ($allowed === null && $action instanceof Action) {
-			$allowed = $this->delegated($operation, $authorization) || $policy->{$action->value}($operation);
+			$allowed = $this->delegated($operation) || $policy->{$action->value}($operation);
 		}
 		if (! $allowed) {
 			return false;
@@ -53,7 +57,7 @@ final readonly class PolicyGate
 		return true;
 	}
 
-	private function delegated(OperationContext $operation, PermissionAuthorizationInterface $authorization): bool
+	private function delegated(OperationContext $operation): bool
 	{
 		$parent = $operation->parent;
 		if ($parent === null || $operation->relation === null || $parent->user !== $operation->user) {
@@ -72,6 +76,6 @@ final readonly class PolicyGate
 		$relations = $this->policies->forCollection($parent->collection)?->delegatesRelations($parent) ?? [];
 
 		return $operation->action === $action && in_array($operation->relation, $relations, true)
-			&& $authorization->can($parent);
+			&& $this->can($parent);
 	}
 }

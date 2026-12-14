@@ -21,13 +21,6 @@ final readonly class PolicyResolver
 		return $class === null ? null : $this->container->get($class);
 	}
 
-	public function resourcePolicy(): ?ResourcePolicyInterface
-	{
-		return $this->container->has(ResourcePolicyInterface::class)
-			? $this->container->get(ResourcePolicyInterface::class)
-			: null;
-	}
-
 	/** @return list<string> */
 	public function readableFields(OperationContext $operation): array
 	{

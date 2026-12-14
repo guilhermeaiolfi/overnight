@@ -6,7 +6,7 @@ namespace ON\DataIntegration;
 
 use InvalidArgumentException;
 use ON\Auth\Action;
-use ON\Auth\PermissionAuthorizationInterface;
+use ON\Auth\PolicyGate;
 use ON\Auth\PolicyResolver;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
@@ -28,7 +28,7 @@ final readonly class AuthorizedSelection
 
 	public function __construct(
 		private OperationContext $operation,
-		PermissionAuthorizationInterface $authorization,
+		PolicyGate $authorization,
 		PolicyResolver $policies,
 	) {
 		$collection = $operation->collection;

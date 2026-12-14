@@ -10,13 +10,8 @@ use ON\Auth\Action;
 use ON\Auth\AuthenticationServiceInterface;
 use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PermissionAuthorizationInterface;
-use ON\Auth\PolicyAuthorizationService;
 use ON\Auth\PolicyGate;
-use ON\Auth\ResourceOperation;
-use ON\Auth\ResourcePolicyInterface;
 use ON\Container\Init\Event\ContainerConfigureEvent;
-use ON\Data\Definition\Registry;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -25,7 +20,6 @@ use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\DataIntegration\OperationContext;
 use ON\DataIntegration\RepositoryManager;
 use ON\Extension\AbstractExtension;
-use ON\Init\Attribute\Before;
 use ON\Init\Attribute\On;
 use ON\Router\RouterExtension;
 use ON\Testing\TestApplicationBuilder;
@@ -41,64 +35,26 @@ final class ApplicationAuthorizationTest extends TestCase
 				$router->get('/acl', AclPage::class . '::index');
 			}));
 		$this->assertInstanceOf(ApplicationAcl::class, $app->service(AuthorizationServiceInterface::class));
-		$this->assertFalse($app->container()->has(PermissionAuthorizationInterface::class));
 		$app->actingAs(42)->getJson('/acl')->assertOk();
 		$app->actingAs(43)->getJson('/acl')->assertForbidden();
 	}
 
-	public function testDeniedAliasUsesTheCurrentIdentity(): void
+	public function testRepositoryUsesTheApplicationAclThroughTheRegisteredPolicy(): void
 	{
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
-			->withData()->withoutDatabase()->withExtension(NewsPermissions::class));
-		$authorization = $app->service(PermissionAuthorizationInterface::class);
-		$this->assertFalse($authorization->can('news::read'));
-		$app->actingAs(['roles' => ['publisher'], 'team' => 'north']);
-		$this->expectException(AccessDeniedException::class);
-		$this->expectExceptionCode(403);
-		$authorization->authorize('news::read');
-	}
-
-	public function testControllerAndRepositoryUseTheSameApplicationService(): void
-	{
-		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
-			->withSqlite()->withExtension(NewsPermissions::class)
-			->withRoutes(static function (RouterExtension $router): void {
-				$router->get('/news', NewsPage::class . '::index');
-			}));
+			->withSqlite()->withExtension(AclBindings::class)->withExtension(NewsPermissions::class));
 		$app->pdo()->exec("INSERT INTO news_article (id, team) VALUES (1, 'north'), (2, 'south')");
-
-		$authorization = $app->service(PermissionAuthorizationInterface::class);
-		$this->assertInstanceOf(NewsAuthorization::class, $authorization);
-		$this->assertSame($authorization, $app->service(AuthorizationServiceInterface::class));
-		$editor = ['roles' => ['editor'], 'team' => 'north'];
-		$app->actingAs($editor);
+		$editor = ['id' => 42, 'team' => 'north'];
 		$news = $app->registry()->getCollection('news_article');
-		$this->assertTrue($authorization->can(new OperationContext($news, Action::List, $editor)));
-		$this->assertFalse($authorization->can(new OperationContext($news, Action::Get, $editor)));
-		$this->assertTrue($authorization->can('news::read'));
-		$authorization->authorize('news::read');
-		$this->assertFalse($authorization->can('news::unknown'));
-		$this->assertFalse($authorization->can(new ResourceOperation('module:news', 'publish', $editor)));
-		$app->getJson('/news')->assertOk();
-
+		$gate = $app->service(PolicyGate::class);
+		$this->assertTrue($gate->can(new OperationContext($news, Action::List, $editor)));
+		$this->assertFalse($gate->can(new OperationContext($news, Action::Get, $editor)));
 		$repository = $app->service(RepositoryManager::class);
 		$this->assertSame([['id' => 1]], $repository->list('news_article', ['id'], $editor));
 
-		$publisher = ['roles' => ['publisher'], 'team' => 'north'];
-		$app->actingAs($publisher);
-		$this->assertTrue($authorization->can('dashboard'));
-		$authorization->authorize('dashboard');
-		$this->assertTrue($authorization->can(new ResourceOperation('module:news', 'publish', $publisher)));
-		$this->assertFalse($authorization->can('news::read'));
-		$app->getJson('/news')->assertForbidden();
-
-		// The collection policy alone would allow this editor. The service veto must apply everywhere.
-		$suspended = $editor + ['suspended' => true];
-		$app->actingAs($suspended);
-		$app->getJson('/news')->assertForbidden();
 		$this->expectException(AccessDeniedException::class);
 		$this->expectExceptionCode(403);
-		$repository->list('news_article', ['id'], $suspended);
+		$repository->list('news_article', ['id'], ['id' => 43, 'team' => 'north']);
 	}
 }
 
@@ -133,30 +89,8 @@ final class AclPage
 	}
 }
 
-final class NewsPage
-{
-	public function checkPermissions(PermissionAuthorizationInterface $authorization): bool
-	{
-		return $authorization->can('news::read');
-	}
-
-	public function index(): JsonResponse
-	{
-		return new JsonResponse(['news' => true]);
-	}
-}
-
 final class NewsPermissions extends AbstractExtension
 {
-	#[Before]
-	public function configure(ContainerConfigureEvent $event): void
-	{
-		$event->containerConfig->addAliases([
-			PermissionAuthorizationInterface::class => NewsAuthorization::class,
-			ResourcePolicyInterface::class => NewsAccess::class,
-		]);
-	}
-
 	#[On]
 	public function collections(DataDefinitionConfigureEvent $event): void
 	{
@@ -167,66 +101,16 @@ final class NewsPermissions extends AbstractExtension
 	}
 }
 
-final class NewsAuthorization extends PolicyAuthorizationService
+final class NewsAccess extends AbstractPolicy
 {
-	public function __construct(
-		PolicyGate $policies,
-		private AuthenticationServiceInterface $auth,
-		private Registry $registry,
-	) {
-		parent::__construct($policies, $auth);
-	}
-
-	protected function resolve(mixed $permission): ?OperationContext
+	public function __construct(private ApplicationAcl $acl)
 	{
-		$news = $this->registry->getCollection('news_article');
-		if ($permission !== 'news::read' || $news === null) {
-			return null;
-		}
-
-		return new OperationContext($news, Action::List, $this->auth->getIdentity());
-	}
-
-	public function can(mixed $permission): bool
-	{
-		if ($permission === 'dashboard') {
-			return $this->auth->hasIdentity();
-		}
-		if ($permission instanceof OperationContext && ($permission->user['suspended'] ?? false)) {
-			return false;
-		}
-
-		return parent::can($permission);
-	}
-
-	public function isAllowed(array $identity, string $permission): bool
-	{
-		$roles = $identity['roles'] ?? [];
-
-		return match ($permission) {
-			'news.read' => in_array('editor', $roles, true),
-			'news.publish' => in_array('publisher', $roles, true),
-			default => false,
-		};
-	}
-}
-
-final class NewsAccess extends AbstractPolicy implements ResourcePolicyInterface
-{
-	public function __construct(private NewsAuthorization $roles)
-	{
-	}
-
-	public function can(ResourceOperation $operation): bool
-	{
-		return $operation->resource === 'module:news' && $operation->action === 'publish'
-			&& is_array($operation->user) && $this->roles->isAllowed($operation->user, 'news.publish');
 	}
 
 	public function list(OperationContext $operation): bool
 	{
-		return is_array($operation->user) && isset($operation->user['team'])
-			&& $this->roles->isAllowed($operation->user, 'news.read');
+		return isset($operation->user['id'], $operation->user['team'])
+			&& $this->acl->isAllowed($operation->user['id'], 'module:news', 'read');
 	}
 
 	public function scope(mixed $user, ScopeContext $scope): ?Scope

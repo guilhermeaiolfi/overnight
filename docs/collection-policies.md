@@ -4,7 +4,7 @@ Use `ON\DataIntegration\RepositoryManager` for collection operations that must e
 
 Direct `DataRuntime` calls, REST and GraphQL still use their existing execution paths. Registering a policy alone does not protect those entry points.
 
-For permissions such as opening an admin module or exporting a report, use a [named resource](extensions/auth.md#named-resources) with the same `ON\Auth\PermissionAuthorizationInterface`. No collection definition is needed.
+For permissions such as opening an admin module or exporting a report, call the [application authorization service](extensions/auth.md#authorization) directly. Collection policies can inject the same service.
 
 ## Register hooks with the collection definitions
 
@@ -76,7 +76,7 @@ final class PostPolicy extends AbstractPolicy
 
 ## Compose behaviors
 
-A behavior can define its own permission enum and inject `ON\Auth\PermissionAuthorizationInterface`. For example, a publishing behavior can check a second permission in its operation middleware after the repository has authorized creation.
+A behavior can define its own permission enum and inject `ON\Auth\PolicyGate`. For example, a publishing behavior can check a second permission in its operation middleware after the repository has authorized creation.
 
 ```php
 enum PublishingPermission { case Publish; }

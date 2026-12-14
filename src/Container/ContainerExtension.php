@@ -14,9 +14,6 @@ use function is_file;
 use function is_numeric;
 use function is_object;
 use ON\Application;
-use ON\Auth\AuthorizationServiceInterface;
-use ON\Auth\PermissionAuthorizationInterface;
-use ON\Auth\PolicyAuthorizationService;
 use ON\Cache\CacheClearerDefinition;
 use ON\Cache\CachePathCleaner;
 use ON\Cache\Container\FilesystemAdapterFactory;
@@ -196,12 +193,6 @@ class ContainerExtension extends AbstractExtension
 
 		foreach ($config->get('definitions.aliases', []) as $alias => $target) {
 			$this->definitions[$alias] = get((string) $target);
-		}
-
-		// A custom authorization service chooses whether to expose permission checks.
-		if (! isset($this->definitions[AuthorizationServiceInterface::class])) {
-			$this->definitions[PermissionAuthorizationInterface::class] ??= get(PolicyAuthorizationService::class);
-			$this->definitions[AuthorizationServiceInterface::class] = get(PermissionAuthorizationInterface::class);
 		}
 
 		foreach ($config->get('definitions.delegators', []) as $name => $delegators) {

@@ -6,7 +6,7 @@ namespace Tests\ON\DataIntegration;
 
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
-use ON\Auth\PermissionAuthorizationInterface;
+use ON\Auth\PolicyGate;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\DataIntegration\Behavior;
 use ON\DataIntegration\BehaviorResolver;
@@ -62,7 +62,7 @@ final class BehaviorCompilerTest extends TestCase
 				[[$warm->service(DefineField::class), ['field' => 'local']]],
 				$warm->service(BehaviorResolver::class)->forCollection($collection)
 			);
-			$this->assertTrue($warm->service(PermissionAuthorizationInterface::class)->can(new OperationContext($collection, Action::Get)));
+			$this->assertTrue($warm->service(PolicyGate::class)->can(new OperationContext($collection, Action::Get)));
 			$this->assertSame(0, $warm->service(DefinitionCounter::class)->calls);
 
 			$rebuilt = $warm->service(DefinitionRegistryProvider::class)->warm($warm->container());

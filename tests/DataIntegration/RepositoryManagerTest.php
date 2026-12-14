@@ -9,7 +9,7 @@ use ON\Auth\AbstractPolicy;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
 use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PermissionAuthorizationInterface;
+use ON\Auth\PolicyGate;
 use ON\Auth\User\StandardUser;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -82,7 +82,7 @@ final class RepositoryManagerTest extends TestCase
 
 	public function testBehaviorCanRequireItsOwnPermissionWithoutExtendingCoreActions(): void
 	{
-		$authorization = $this->service(PermissionAuthorizationInterface::class);
+		$authorization = $this->service(PolicyGate::class);
 		$posts = $this->testApp()->registry()->getCollection('posts');
 		$other = new StandardUser(['id' => 8]);
 		$this->assertTrue($authorization->can(new OperationContext($posts, Action::Create, $other)));
@@ -359,7 +359,7 @@ final class PublishingBehavior extends Behavior
 {
 	public function __construct(
 		private HookLog $log,
-		private PermissionAuthorizationInterface $authorization,
+		private PolicyGate $authorization,
 	) {
 	}
 
