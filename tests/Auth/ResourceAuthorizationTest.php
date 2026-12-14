@@ -7,8 +7,8 @@ namespace Tests\ON\Auth;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
 use ON\Auth\AuthExtension;
-use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
+use ON\Auth\PermissionAuthorizationInterface;
 use ON\Auth\ResourceOperation;
 use ON\Auth\ResourcePolicyInterface;
 use ON\Auth\User\StandardUser;
@@ -26,7 +26,7 @@ final class ResourceAuthorizationTest extends TestCase
 	public function testMissingResourcePolicyDeniesByDefault(): void
 	{
 		$app = $this->bootApp();
-		$authorization = $app->service(AuthorizationServiceInterface::class);
+		$authorization = $app->service(PermissionAuthorizationInterface::class);
 		$this->assertFalse($authorization->can('news::read'));
 		$operation = new ResourceOperation('module:news', 'publish');
 		$this->assertFalse($authorization->can($operation));
@@ -40,7 +40,7 @@ final class ResourceAuthorizationTest extends TestCase
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withExtension(ResourcePermissions::class));
 		$this->assertFalse($app->app()->hasExtension(DataExtension::class));
-		$authorization = $app->service(AuthorizationServiceInterface::class);
+		$authorization = $app->service(PermissionAuthorizationInterface::class);
 		$editor = new StandardUser(['id' => 'editor']);
 		$publish = new ResourceOperation('module:news', 'publish', $editor);
 		$this->assertTrue($authorization->can($publish));
@@ -56,7 +56,7 @@ final class ResourceAuthorizationTest extends TestCase
 	{
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withData()->withoutDatabase()->withExtension(ResourcePermissions::class));
-		$authorization = $app->service(AuthorizationServiceInterface::class);
+		$authorization = $app->service(PermissionAuthorizationInterface::class);
 		$registry = $app->registry();
 		foreach (['publications', 'reports'] as $name) {
 			$resource = new ResourceOperation($name, ReportPermission::Export);
@@ -70,7 +70,7 @@ final class ResourceAuthorizationTest extends TestCase
 	{
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withoutExtension(AuthExtension::class)->withData()->withoutDatabase()->withExtension(ResourcePermissions::class));
-		$authorization = $app->service(AuthorizationServiceInterface::class);
+		$authorization = $app->service(PermissionAuthorizationInterface::class);
 		$this->assertTrue($authorization->can(new OperationContext($app->registry()->getCollection('publications'), Action::List)));
 	}
 }

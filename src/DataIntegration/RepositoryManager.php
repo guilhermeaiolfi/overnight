@@ -7,8 +7,8 @@ namespace ON\DataIntegration;
 use Closure;
 use InvalidArgumentException;
 use ON\Auth\Action;
-use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
+use ON\Auth\PermissionAuthorizationInterface;
 use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -21,7 +21,7 @@ final readonly class RepositoryManager
 	public function __construct(
 		private Registry $registry,
 		private DataRuntime $runtime,
-		private AuthorizationServiceInterface $authorization,
+		private PermissionAuthorizationInterface $authorization,
 		private PolicyResolver $policies,
 		private BehaviorResolver $behaviors,
 		private QueryScopePlanner $scopes,

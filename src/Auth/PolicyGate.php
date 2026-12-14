@@ -13,7 +13,7 @@ final readonly class PolicyGate
 	{
 	}
 
-	public function check(OperationContext|ResourceOperation $operation, AuthorizationServiceInterface $authorization): bool
+	public function check(OperationContext|ResourceOperation $operation, PermissionAuthorizationInterface $authorization): bool
 	{
 		if ($operation instanceof ResourceOperation) {
 			return $this->policies->resourcePolicy()?->can($operation) ?? false;
@@ -53,7 +53,7 @@ final readonly class PolicyGate
 		return true;
 	}
 
-	private function delegated(OperationContext $operation, AuthorizationServiceInterface $authorization): bool
+	private function delegated(OperationContext $operation, PermissionAuthorizationInterface $authorization): bool
 	{
 		$parent = $operation->parent;
 		if ($parent === null || $operation->relation === null || $parent->user !== $operation->user) {

@@ -233,20 +233,22 @@ class AdminPage
 
 Keep authentication in `isSecure()` and permission checks in `checkPermissions()` or the action-specific hook.
 
-Inject `ON\Auth\AuthorizationServiceInterface` in Pages, behaviors and application services. The repository uses the same binding for root and nested operations. Use `can($permission)` for a boolean result and `authorize($permission)` to throw on denial.
+`ON\Auth\AuthorizationServiceInterface` is a marker. An application can keep its own API, including role checks or an existing `isAllowed($userId, $resource, $action)` method with a cached ACL. The optional `AuthorizationService` base class has no policy or database dependencies.
 
-The default `AuthorizationService` uses `PolicyGate` to evaluate collection and resource operations. An application can extend this service or implement both methods itself. If your application previously implemented the empty interface, add both methods or inherit them when upgrading. Keep existing ACL or role checks, identity types and administrator rules in the application. When implementing the interface directly, delegate typed operations to `$policies->check($operation, $this)` to retain the framework's policy and field checks.
+Inject `ON\Auth\PermissionAuthorizationInterface` when you need `can($permission)` for a boolean result or `authorize($permission)` to throw on denial. The repository requires this interface for root and nested operations. Its default implementation, `PolicyAuthorizationService`, uses `PolicyGate` for typed operations. You can extend it or implement the interface directly and call `$policies->check($operation, $this)` to reuse the policy and field checks.
+
+If you register only the permission interface, the marker resolves to that same instance. If you already bind the marker to an application service, Overnight leaves that binding alone and installs no parallel permission service. To use the repository, explicitly bind the permission interface to your implementation. Existing Pages using only your own API need no changes.
 
 ### Permission names in controllers
 
 A Page can ask for a permission without knowing the collection name, the current user or the REST event that would trigger the same check.
 
 ```php
-use ON\Auth\AuthorizationServiceInterface;
+use ON\Auth\PermissionAuthorizationInterface;
 
 class NewsPage
 {
-    public function checkPermissions(AuthorizationServiceInterface $authorization): bool
+    public function checkPermissions(PermissionAuthorizationInterface $authorization): bool
     {
         return $authorization->can('news::read');
     }
@@ -258,12 +260,12 @@ Define the translation in the application's authorization service. Here the news
 ```php
 use ON\Auth\Action;
 use ON\Auth\AuthenticationServiceInterface;
-use ON\Auth\AuthorizationService;
+use ON\Auth\PolicyAuthorizationService;
 use ON\Auth\PolicyGate;
 use ON\Data\Definition\Registry;
 use ON\DataIntegration\OperationContext;
 
-final class NewsAuthorization extends AuthorizationService
+final class NewsAuthorization extends PolicyAuthorizationService
 {
     public function __construct(
         PolicyGate $policies,
@@ -288,7 +290,7 @@ final class NewsAuthorization extends AuthorizationService
 Bind the application service in a `ContainerConfigureEvent` listener.
 
 ```php
-$event->containerConfig->addAlias(AuthorizationServiceInterface::class, NewsAuthorization::class);
+$event->containerConfig->addAlias(PermissionAuthorizationInterface::class, NewsAuthorization::class);
 ```
 
 The default service denies unknown names. A translation may also return a `ResourceOperation` for a permission unrelated to a collection. Inside a collection policy, call the application's underlying ACL method, such as `isAllowed($userId, 'module:news', 'read')`. Calling `can('news::read')` from that same list policy would re-enter the policy.
@@ -344,7 +346,7 @@ With the data extension installed, a Page can pass a typed operation to the same
 ```php
 use ON\Auth\Action;
 use ON\Auth\AuthenticationServiceInterface;
-use ON\Auth\AuthorizationServiceInterface;
+use ON\Auth\PermissionAuthorizationInterface;
 use ON\Data\Definition\Registry;
 use ON\DataIntegration\OperationContext;
 
@@ -357,7 +359,7 @@ class PostsPage
 
     public function checkPermissions(
         AuthenticationServiceInterface $auth,
-        AuthorizationServiceInterface $authorization,
+        PermissionAuthorizationInterface $authorization,
         Registry $registry,
     ): bool {
         $user = $auth->getIdentity();

@@ -8,9 +8,10 @@ use Laminas\Diactoros\Response\JsonResponse;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\Action;
 use ON\Auth\AuthenticationServiceInterface;
-use ON\Auth\AuthorizationService;
 use ON\Auth\AuthorizationServiceInterface;
 use ON\Auth\Exception\AccessDeniedException;
+use ON\Auth\PermissionAuthorizationInterface;
+use ON\Auth\PolicyAuthorizationService;
 use ON\Auth\PolicyGate;
 use ON\Auth\ResourceOperation;
 use ON\Auth\ResourcePolicyInterface;
@@ -32,11 +33,24 @@ use ON\Testing\TestCase;
 
 final class ApplicationAuthorizationTest extends TestCase
 {
+	public function testExistingAclServiceCanKeepItsOwnApiWithoutPolicyChecks(): void
+	{
+		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
+			->withExtension(AclBindings::class)
+			->withRoutes(static function (RouterExtension $router): void {
+				$router->get('/acl', AclPage::class . '::index');
+			}));
+		$this->assertInstanceOf(ApplicationAcl::class, $app->service(AuthorizationServiceInterface::class));
+		$this->assertFalse($app->container()->has(PermissionAuthorizationInterface::class));
+		$app->actingAs(42)->getJson('/acl')->assertOk();
+		$app->actingAs(43)->getJson('/acl')->assertForbidden();
+	}
+
 	public function testDeniedAliasUsesTheCurrentIdentity(): void
 	{
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withData()->withoutDatabase()->withExtension(NewsPermissions::class));
-		$authorization = $app->service(AuthorizationServiceInterface::class);
+		$authorization = $app->service(PermissionAuthorizationInterface::class);
 		$this->assertFalse($authorization->can('news::read'));
 		$app->actingAs(['roles' => ['publisher'], 'team' => 'north']);
 		$this->expectException(AccessDeniedException::class);
@@ -53,8 +67,9 @@ final class ApplicationAuthorizationTest extends TestCase
 			}));
 		$app->pdo()->exec("INSERT INTO news_article (id, team) VALUES (1, 'north'), (2, 'south')");
 
-		$authorization = $app->service(AuthorizationServiceInterface::class);
+		$authorization = $app->service(PermissionAuthorizationInterface::class);
 		$this->assertInstanceOf(NewsAuthorization::class, $authorization);
+		$this->assertSame($authorization, $app->service(AuthorizationServiceInterface::class));
 		$editor = ['roles' => ['editor'], 'team' => 'north'];
 		$app->actingAs($editor);
 		$news = $app->registry()->getCollection('news_article');
@@ -87,9 +102,40 @@ final class ApplicationAuthorizationTest extends TestCase
 	}
 }
 
+final class AclBindings extends AbstractExtension
+{
+	#[On]
+	public function configure(ContainerConfigureEvent $event): void
+	{
+		$event->containerConfig->addAlias(AuthorizationServiceInterface::class, ApplicationAcl::class);
+	}
+}
+
+final class ApplicationAcl implements AuthorizationServiceInterface
+{
+	public function isAllowed(int $userId, string $resource, string $action): bool
+	{
+		return [$userId, $resource, $action] === [42, 'module:news', 'read'];
+	}
+}
+
+final class AclPage
+{
+	public function checkPermissions(AuthenticationServiceInterface $auth, AuthorizationServiceInterface $authorization): bool
+	{
+		return $authorization instanceof ApplicationAcl
+			&& $authorization->isAllowed($auth->getIdentity(), 'module:news', 'read');
+	}
+
+	public function index(): JsonResponse
+	{
+		return new JsonResponse(['news' => true]);
+	}
+}
+
 final class NewsPage
 {
-	public function checkPermissions(AuthorizationServiceInterface $authorization): bool
+	public function checkPermissions(PermissionAuthorizationInterface $authorization): bool
 	{
 		return $authorization->can('news::read');
 	}
@@ -106,7 +152,7 @@ final class NewsPermissions extends AbstractExtension
 	public function configure(ContainerConfigureEvent $event): void
 	{
 		$event->containerConfig->addAliases([
-			AuthorizationServiceInterface::class => NewsAuthorization::class,
+			PermissionAuthorizationInterface::class => NewsAuthorization::class,
 			ResourcePolicyInterface::class => NewsAccess::class,
 		]);
 	}
@@ -121,7 +167,7 @@ final class NewsPermissions extends AbstractExtension
 	}
 }
 
-final class NewsAuthorization extends AuthorizationService
+final class NewsAuthorization extends PolicyAuthorizationService
 {
 	public function __construct(
 		PolicyGate $policies,

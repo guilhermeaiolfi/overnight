@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace ON\Auth;
 
-/** Applications choose their permission vocabulary and decision mechanism. */
+/**
+ * Marker interface for application-defined authorization services.
+ *
+ * Overnight intentionally does not prescribe an authorization API. Applications
+ * are free to expose ACLs, policies, helper methods, or any other permission
+ * model that best fits their needs.
+ */
 interface AuthorizationServiceInterface
 {
-	public function can(mixed $permission): bool;
-
-	public function authorize(mixed $permission): void;
 }
