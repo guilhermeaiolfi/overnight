@@ -65,7 +65,7 @@ final class RepositoryManagerTest extends TestCase
 		$this->assertSame(['policy.owner'], array_column((new ScopeContext($scopes))->without('*')->activeFor($posts), 'name'));
 	}
 
-	public function testDeniedActionsFieldsAndNonDelegatedRelations(): void
+	public function testDeniedActionsFieldsAndUncoveredRelations(): void
 	{
 		$this->assertDenied(fn () => $this->repository->list('unconfigured'), 401);
 		$this->assertDenied(fn () => $this->repository->list('posts'), 401);
@@ -302,7 +302,7 @@ final class PostPolicy extends CommentPolicy
 		return ['id', 'title', 'comments', 'otherComments', 'items'];
 	}
 
-	public function delegatesRelations(OperationContext $operation): array
+	public function covers(OperationContext $operation): array
 	{
 		return ['comments'];
 	}

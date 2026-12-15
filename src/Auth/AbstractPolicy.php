@@ -41,7 +41,7 @@ abstract class AbstractPolicy implements CollectionPolicyInterface
 	}
 
 	/** @return list<string> */
-	public function delegatesRelations(OperationContext $operation): array
+	public function covers(OperationContext $operation): array
 	{
 		return [];
 	}

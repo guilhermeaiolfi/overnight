@@ -31,7 +31,7 @@ final readonly class PolicyGate
 		$action = $operation->action;
 		$allowed = $policy->before($operation);
 		if ($allowed === null && $action instanceof Action) {
-			$allowed = $this->delegated($operation) || $policy->{$action->value}($operation);
+			$allowed = $this->isCoveredByParent($operation) || $policy->{$action->value}($operation);
 		}
 		if (! $allowed) {
 			return false;
@@ -57,7 +57,7 @@ final readonly class PolicyGate
 		return true;
 	}
 
-	private function delegated(OperationContext $operation): bool
+	private function isCoveredByParent(OperationContext $operation): bool
 	{
 		$parent = $operation->parent;
 		if ($parent === null || $operation->relation === null || $parent->user !== $operation->user) {
@@ -73,7 +73,7 @@ final readonly class PolicyGate
 			Action::Create, Action::Update => Action::Create,
 			default => null,
 		};
-		$relations = $this->policies->forCollection($parent->collection)?->delegatesRelations($parent) ?? [];
+		$relations = $this->policies->forCollection($parent->collection)?->covers($parent) ?? [];
 
 		return $operation->action === $action && in_array($operation->relation, $relations, true)
 			&& $this->can($parent);

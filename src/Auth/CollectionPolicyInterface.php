@@ -23,8 +23,12 @@ interface CollectionPolicyInterface
 
 	public function delete(OperationContext $operation): bool;
 
-	/** @return list<string> */
-	public function delegatesRelations(OperationContext $operation): array;
+	/**
+	 * List the relations whose nested action checks this authorized operation can satisfy.
+	 *
+	 * @return list<string>
+	 */
+	public function covers(OperationContext $operation): array;
 
 	/** @return list<string> */
 	public function readableFields(OperationContext $operation): array;
