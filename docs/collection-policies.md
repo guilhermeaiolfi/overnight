@@ -1,8 +1,8 @@
 # Collection policies and behaviors
 
-Use `ON\DataIntegration\RepositoryManager` or `RestApiExtension` for collection operations that must enforce policies and run behaviors. Install the data and database extensions and inject `RepositoryManager` into application services (passing the current identity explicitly on each call; omitting it means guest access). `RestApi` resolves the current identity automatically from `AuthenticationServiceInterface` (or `null` for guests).
+Use `ON\DataIntegration\RepositoryManager`, `RestApiExtension`, or `GraphQLExtension` for collection operations that must enforce policies and run behaviors. Install the data and database extensions and inject `RepositoryManager` into application services (passing the current identity explicitly on each call; omitting it means guest access). `RestApi` and `GraphQL` resolve the current identity automatically from `AuthenticationServiceInterface` (or `null` for guests).
 
-Direct `DataRuntime` calls and GraphQL still use their existing execution paths. Registering a policy alone does not protect those entry points.
+Direct `DataRuntime` calls remain low-level and do not enforce collection policies. Registering a policy alone does not protect direct `DataRuntime` queries or sessions.
 
 For permissions such as opening an admin module or exporting a report, call the [application authorization service](extensions/auth.md#authorization) directly. Collection policies can inject the same service.
 
@@ -256,6 +256,31 @@ $config->get(RestApiConfig::class)
 ```
 
 `PerformAction` resolves the claiming behavior via `BehaviorResolver::operationFor()`, enforces the policy permission, applies `operationScope()`, and never accepts caller-supplied write payloads.
+
+## GraphQL integration
+
+`GraphQLExtension` (`SqlResolver`, `GraphQLRegistryGenerator`, `GraphQLMiddleware`, `GraphQLContext`, and `GenericDataLoader`) enforces the same collection policies, query scopes, behaviors, and `ExecutedWriteValidator` checks as `RepositoryManager` and `RestApi`:
+
+- **Default-deny:** Collections without a registered policy deny all GraphQL queries, mutations, and custom `gql::resolver::*` overrides (`UNAUTHENTICATED` for guests, `FORBIDDEN` for authenticated users). `GraphQLMiddleware` resolves the caller identity from `AuthenticationServiceInterface` into an operation-local `GraphQLContext`.
+- **Fields, directives, filters, and write reload:** Requested selections are evaluated with `@skip`/`@include` directives, inline/named fragments, and aliases resolved to canonical field names. Explicit unreadable fields in selections, filter arguments, or `sort` fail with `UNAUTHENTICATED`/`FORBIDDEN`. Mutation inputs enforce `writableFields()`. Create and update responses reload through a fresh `Action::Get` read (returning `null` when the caller lacks `Action::Get`); delete returns an authorized pre-delete snapshot (or `null` when unreadable).
+- **Row scopes and relation batching:** `policy.*` and behavior `scope.*` predicates apply across root `list`/`totalCount`, `by_id`, filters, mutations, nested relations (`HasMany`, `HasOne`, `BelongsTo`, `FirstOfMany`, and `M2M` membership collections via `MembershipCollectionsInterface`), and operation-local `GenericDataLoader` batches. Relation resolvers chain parent `OperationContext` so `covers()` and target vetoes apply across arbitrary nesting depths.
+- **Single-session writes and `RevisionAddon` parity:** Mutations stage root and nested creates (`HasOne`, `HasMany`, `BelongsTo`, `M2M` on create and update; occupied `HasOne` updates and conflicting scalar `BelongsTo` FKs are rejected) onto one `Session`, populate `OperationContext::$recordParents`, validate pre-SQL available fields and `beforeCommit` executed writes via `ExecutedWriteValidator`, and invoke `Behavior::afterCommit()` / `afterFlushCommit()`.
+- **Opt-in behavior permission operations:** Register generic GraphQL queries/mutations without coupling core GraphQL to individual behaviors:
+
+```php
+use ON\DataIntegration\Behavior\SoftDeletePermission;
+use ON\GraphQL\GraphQLExtension;
+
+$app->install(GraphQLExtension::class, [
+    'permissionOperations' => [
+        'trashed' => SoftDeletePermission::ViewTrashed,
+        'restore' => SoftDeletePermission::Restore,
+        'force_delete' => SoftDeletePermission::ForceDelete,
+    ],
+]);
+```
+
+For each collection where a registered behavior claims the permission via `BehaviorResolver::operationFor()`, the schema exposes `trashed_<collection>` (`Action::List`), `<prefix>_<collection>_by_id` (`Action::Get`), or payload-free `restore_<collection>(id: ID!)` / `force_delete_<collection>(id: ID!)` (`Action::Update`/`Action::Delete`), all routed through `PolicyGate` and `operationScope()`.
 
 ## Trusted mode
 

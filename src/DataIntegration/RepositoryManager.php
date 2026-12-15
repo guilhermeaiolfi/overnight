@@ -153,6 +153,7 @@ final readonly class RepositoryManager
 				$graph = new WriteGraph($session, $this->runtime, $this->authorization, $this->authorize);
 				// Pending representation intents are weakly held until admitted.
 				$session->sync($graph->stage($context, $authorized));
+				$graph->populateRecordParents($context);
 			}
 
 			$hooks = new FlushHooks($this->behaviors, $context, $scopes);
@@ -171,11 +172,8 @@ final readonly class RepositoryManager
 		if ($this->authorize) {
 			$this->authorization->authorize($context);
 		}
-		foreach (array_reverse($this->behaviors->forCollection($context->collection)) as [$handler, $options]) {
-			$next = static fn () => $handler->handle($context, $next, $options);
-		}
 
-		return $next();
+		return $this->behaviors->run($context, $next);
 	}
 
 	private function collection(string $name): CollectionInterface

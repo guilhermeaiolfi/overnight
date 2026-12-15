@@ -7,17 +7,18 @@ The GraphQL extension provides GraphQL API support for the Overnight framework. 
 1. [Installation](#installation)
 2. [Quick Start](#quick-start)
 3. [Resolver Architecture](#resolver-architecture)
-4. [Queries](#queries)
-5. [Mutations](#mutations)
-6. [File Uploads](#file-uploads)
-7. [Mutation Events](#mutation-events)
-8. [Enum Fields](#enum-fields)
-9. [Validation](#validation)
-9. [Error Handling](#error-handling)
-10. [Schema Caching](#schema-caching)
-11. [Custom Resolvers](#custom-resolvers)
-12. [Configuration](#configuration)
-13. [API Reference](#api-reference)
+4. [Policies, Behaviors & Permission Operations](#policies-behaviors--permission-operations)
+5. [Queries](#queries)
+6. [Mutations](#mutations)
+7. [File Uploads](#file-uploads)
+8. [Lifecycle Events](#lifecycle-events)
+9. [Enum Fields](#enum-fields)
+10. [Validation](#validation)
+11. [Error Handling](#error-handling)
+12. [Schema Caching](#schema-caching)
+13. [Custom Resolvers](#custom-resolvers)
+14. [Configuration](#configuration)
+15. [API Reference](#api-reference)
 
 ---
 
@@ -75,18 +76,21 @@ $registry->collection("post")
     ->end();
 ```
 
-### Step 2: Choose a Resolver
+### Step 2: Register Policies & Build the Schema
 
-Pass the `SqlResolver` to the generator:
+Collections are **default-deny** in GraphQL. Register a collection policy (see [Collection Policies and Behaviors](../collection-policies.md)) and let `GraphQLExtension` wire `SqlResolver` onto `DataRuntime`, `PolicyGate`, `PolicyResolver`, `BehaviorResolver`, `QueryScopePlanner`, and `ExecutedWriteValidator`:
 
 ```php
-use ON\GraphQL\GraphQLRegistryGenerator;
-use ON\GraphQL\Resolver\SqlResolver;
+use ON\Auth\AllowAllPolicy;
+use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
+use ON\Init\Attribute\On;
 
-// SqlResolver — raw PDO/SQL queries via Overnight DatabaseInterface
-$resolver = new SqlResolver($registry, $database);
-$generator = new GraphQLRegistryGenerator($registry, $resolver);
-$schema = $generator->generate();
+#[On]
+public function configure(DataDefinitionConfigureEvent $event): void
+{
+    $event->hooks->collection('user')->policy(AllowAllPolicy::class);
+    $event->hooks->collection('post')->policy(AllowAllPolicy::class);
+}
 ```
 
 ### Step 3: Query Your API
@@ -131,8 +135,10 @@ The generator accepts an optional `GraphQLResolverInterface` that handles all da
 new GraphQLRegistryGenerator(
     Registry $ormRegistry,
     ?GraphQLResolverInterface $resolver = null,
-    ?EventDispatcherInterface $eventDispatcher = null,
-    ?CollectionValidator $validator = null
+    ?PolicyGate $authorization = null,
+    ?PolicyResolver $policies = null,
+    ?BehaviorResolver $behaviors = null,
+    array $permissionOperations = [],
 );
 ```
 
@@ -140,37 +146,59 @@ new GraphQLRegistryGenerator(
 
 | Resolver | Backend | Use Case |
 |----------|---------|----------|
-| `SqlResolver` | PDO/SQL via `DatabaseInterface` | Default SQL query & mutation resolution |
+| `SqlResolver` | `ON\Data\DataRuntime` + `Session` | Default policy-enforcing, behavior-aware SQL query & mutation resolution |
 
 ### SqlResolver
 
-Uses SQL via `DatabaseInterface`. Handles filtering, sorting, pagination, nested creates, and relation batching via the built-in DataLoader.
-
-```php
-use ON\GraphQL\Resolver\SqlResolver;
-
-$resolver = new SqlResolver($registry, $database);
-```
+Executes queries and single-session graph writes through `ON\Data\DataRuntime`, enforcing `PolicyGate`, `PolicyResolver` (`readableFields`/`writableFields`), `QueryScopePlanner` (`policy.*` and behavior `scope.*` predicates), `BehaviorResolver` / `FlushHooks`, `ExecutedWriteValidator` (`beforeCommit`), and operation-local `GenericDataLoader` relation batching.
 
 ### Custom Resolver
 
 Implement `GraphQLResolverInterface` for full control:
 
 ```php
-use ON\GraphQL\Resolver\GraphQLResolverInterface;
-use ON\Data\Definition\Collection\Collection;
+use GraphQL\Type\Definition\ResolveInfo;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\GraphQL\Resolver\GraphQLResolverInterface;
+use UnitEnum;
 
 class MyResolver implements GraphQLResolverInterface
 {
-    public function resolveCollection(Collection $collection, array $args = []): array;
-    public function resolveById(Collection $collection, string $id): ?object;
-    public function resolveCreate(Collection $collection, array $input): ?object;
-    public function resolveUpdate(Collection $collection, string $id, array $input): ?object;
-    public function resolveDelete(Collection $collection, string $id): bool;
-    public function resolveNestedCreate(Collection $collection, array $input, array $nestedInput): ?object;
-    public function resolveRelation(mixed $source, RelationInterface $relation): mixed;
+    public function resolveCollection(CollectionInterface $collection, array $args = [], mixed $context = null, ?ResolveInfo $info = null): array;
+    public function resolveById(CollectionInterface $collection, string $id, mixed $context = null, ?ResolveInfo $info = null): ?object;
+    public function resolveCreate(CollectionInterface $collection, array $input, mixed $context = null, ?ResolveInfo $info = null): ?object;
+    public function resolveUpdate(CollectionInterface $collection, string $id, array $input, mixed $context = null, ?ResolveInfo $info = null): ?object;
+    public function resolveDelete(CollectionInterface $collection, string $id, mixed $context = null, ?ResolveInfo $info = null): ?object;
+    public function resolvePerform(CollectionInterface $collection, UnitEnum $permission, array $args = [], mixed $context = null, ?ResolveInfo $info = null): mixed;
+    public function resolveRelation(mixed $source, RelationInterface $relation, mixed $context = null, ?ResolveInfo $info = null): mixed;
+    public function clearCache(): void;
 }
+```
+
+---
+
+## Policies, Behaviors & Permission Operations
+
+GraphQL uses the shared `ON\Auth\PolicyGate` and `ON\DataIntegration\Behavior` pipeline documented in [Collection Policies and Behaviors](../collection-policies.md):
+
+- Collections without a policy fail closed (`UNAUTHENTICATED` for guests, `FORBIDDEN` for authenticated users).
+- `GraphQLMiddleware` resolves the current identity from `AuthenticationServiceInterface` into an operation-local `GraphQLContext`.
+- `readableFields()` and `writableFields()` are enforced across selections (including `@skip`/`@include` directives, fragments, and aliases), filter arguments, `sort` fields, and mutation inputs.
+- All registered behaviors (`Timestamps`, `Blameable`, `TenantScoped`, `SoftDeletes`, `Slug`, `Auditable`, `RevisionAddon`, and custom behaviors) run automatically.
+- Expose behavior-owned permissions via `permissionOperations` (or `$generator->addPermissionOperation()`):
+
+```php
+use ON\DataIntegration\Behavior\SoftDeletePermission;
+use ON\GraphQL\GraphQLExtension;
+
+$app->install(GraphQLExtension::class, [
+    'permissionOperations' => [
+        'trashed' => SoftDeletePermission::ViewTrashed,
+        'restore' => SoftDeletePermission::Restore,
+        'force_delete' => SoftDeletePermission::ForceDelete,
+    ],
+]);
 ```
 
 ---
@@ -275,7 +303,7 @@ All non-hidden collections automatically get `create`, `update`, and `delete` mu
 
 ### Create
 
-Create mutations use a `FooInput` input type. Required fields from the collection definition are preserved as non-nullable:
+Create mutations use a `FooInput` input type (with nullable fields so behavior-populated fields, defaults, field generators, and `CollectionValidator` rules run cleanly):
 
 ```graphql
 mutation {
@@ -304,15 +332,18 @@ mutation {
 
 ```graphql
 mutation {
-  delete_user(id: "1")
+  delete_user(id: "1") {
+    id
+    name
+  }
 }
 ```
 
-Returns `true` if the record was deleted, `false` if not found.
+Returns an authorized snapshot of the deleted record, or `null` if not found, out of scope, or the caller lacks `Action::Get` permission.
 
 ### Nested Mutations
 
-Create mutations accept nested relation data. The foreign key is set automatically:
+Create and update mutations accept nested relation creates (`HasOne`, `HasMany`, `BelongsTo`, and `M2M`) staged in a single `ON\Data\ORM\Session` flush. Derived relations (`FirstOfMany`) stay read-only, occupied `HasOne` replacements on updates are rejected, and conflicting scalar `BelongsTo` FKs + nested relation objects are rejected:
 
 ```graphql
 mutation {
@@ -334,15 +365,15 @@ mutation {
 }
 ```
 
-Nested input types (`FooNestedInput`) have all fields nullable since the parent sets the foreign key.
+Nested input types (`FooNestedInput`) have all scalar fields nullable since relation keys and behavior-managed fields resolve during flush.
 
 ### Input Types Summary
 
 | Type | Used By | Field Nullability |
 |------|---------|-------------------|
-| `FooInput` | `create_foo` | Preserves required/nullable from definition |
+| `FooInput` | `create_foo` | All fields nullable (validated by `ExecutedWriteValidator`) |
 | `FooUpdateInput` | `update_foo` | All fields nullable |
-| `FooNestedInput` | Nested creates | All fields nullable |
+| `FooNestedInput` | Nested creates | All scalar fields nullable |
 
 ---
 
@@ -425,9 +456,7 @@ map: { "0": ["variables.avatar"], "1": ["variables.cover"] }
 
 ### Handling Uploads
 
-File uploads are best handled via mutation events. See [Mutation Events](#mutation-events) for the recommended approach.
-
-For simple cases, you can also handle files in a custom metadata resolver:
+`UploadType` and multipart request parsing deliver PSR-7 `UploadedFileInterface` values directly to behaviors (`Behavior::handle()`) and custom metadata resolvers:
 
 ```php
 $registry->collection('document')
@@ -453,106 +482,15 @@ The `Upload` scalar is input-only — it cannot be serialized in query responses
 
 ---
 
-## Mutation Events
+## Lifecycle Events
 
-The GraphQL extension dispatches events before and after each mutation, allowing modules to hook into the mutation lifecycle.
-
-### Event Types
-
-| Event | When | Can Modify Input |
-|-------|------|-----------------|
-| `BeforeMutation` (`graphql.mutation.before`) | Before resolver executes | Yes — call `$event->setInput(...)` |
-| `AfterMutation` (`graphql.mutation.after`) | After resolver executes | No — read-only |
-
-### BeforeMutation
-
-Dispatched before create, update, and delete operations. Listeners can inspect and modify the input data.
-
-```php
-use ON\GraphQL\Event\BeforeMutation;
-
-$events->registerListener('graphql.mutation.before', function (BeforeMutation $event) {
-    $collection = $event->getCollection();
-    $operation = $event->getOperation(); // 'create', 'update', or 'delete'
-
-    // Only handle your module's collections
-    if ($collection->getName() !== 'post') {
-        return;
-    }
-
-    $input = $event->getInput();
-
-    // Modify input before it reaches the resolver
-    $input['updated_at'] = date('Y-m-d H:i:s');
-    $event->setInput($input);
-});
-```
-
-### AfterMutation
-
-Dispatched after the resolver completes. Useful for logging, cache invalidation, or notifications.
-
-```php
-use ON\GraphQL\Event\AfterMutation;
-
-$events->registerListener('graphql.mutation.after', function (AfterMutation $event) {
-    $collection = $event->getCollection();
-    $operation = $event->getOperation();
-    $result = $event->getResult();
-
-    // Log the mutation
-    logger()->info("GraphQL {$operation} on {$collection->getName()}", [
-        'result_id' => $result->id ?? null,
-    ]);
-});
-```
-
-### File Upload Handling via Events
-
-Instead of handling file uploads in custom resolvers, use a `BeforeMutation` listener to process uploaded files before they reach the database:
-
-```php
-use ON\GraphQL\Event\BeforeMutation;
-use Psr\Http\Message\UploadedFileInterface;
-
-$events->registerListener('graphql.mutation.before', function (BeforeMutation $event) {
-    $collection = $event->getCollection();
-
-    // Only handle collections that have file fields
-    if (!in_array($collection->getName(), ['post', 'document'])) {
-        return;
-    }
-
-    $input = $event->getInput();
-    $modified = false;
-
-    foreach ($input as $key => $value) {
-        if ($value instanceof UploadedFileInterface) {
-            // Save the file and replace with the stored path
-            $filename = uniqid() . '_' . $value->getClientFilename();
-            $path = "uploads/{$collection->getName()}/{$filename}";
-            $value->moveTo($path);
-
-            $input[$key] = $path;
-            $modified = true;
-        }
-    }
-
-    if ($modified) {
-        $event->setInput($input);
-    }
-});
-```
-
-This approach keeps file handling out of the GraphQL extension and lets each module decide how to process its files.
+For domain mutation hooks (timestamps, auditing, slugs, revisions, custom workflows), register collection `Behavior` handlers via `DataDefinitionConfigureEvent::$hooks` (see [Collection Policies and Behaviors](../collection-policies.md)).
 
 ### Available Events
 
-| Event Name | Class | When | Can Modify |
-|------------|-------|------|------------|
-| `graphql.mutation.before` | `BeforeMutation` | Before create/update/delete | Yes — `$event->setInput(...)` |
-| `graphql.mutation.after` | `AfterMutation` | After create/update/delete | No |
-| `graphql.query.complete` | `QueryComplete` | After every query/batch execution | No |
+| Event Name | Class | When |
+|------------|-------|------|
+| `graphql.query.complete` | `QueryComplete` | After every query/batch HTTP execution (clears fallback caches) |
 
 See [Events Extension](events.md) for how to register listeners and use `EventSubscriberInterface`.
 
@@ -667,7 +605,11 @@ The extension uses `GraphQLUserError` for structured, client-safe errors with ex
 
 | Code | Meaning |
 |------|---------|
-| `VALIDATION_ERROR` | Input validation failed (includes `validationErrors` map) |
+| `UNAUTHENTICATED` | Guest caller denied by collection policy |
+| `FORBIDDEN` | Authenticated caller denied by collection policy or behavior guard |
+| `INVALID_INPUT` | Unsupported nested relation, occupied `HasOne` update, or conflicting input |
+| `INVALID_OPERATION` | Unsupported traversal (e.g., self-referencing M2M from a custom-permission root) |
+| `VALIDATION_ERROR` | Input or `beforeCommit` `ExecutedWriteValidator` validation failed (includes `validationErrors` map) |
 | `DUPLICATE` | Unique constraint violation |
 | `REQUIRED_FIELD` | NOT NULL constraint violation |
 | `FOREIGN_KEY_VIOLATION` | Referenced record does not exist |
@@ -804,8 +746,11 @@ $registry->collection("user")
 
 ```php
 $app->install(\ON\GraphQL\GraphQLExtension::class, [
-    'path' => '/graphql',     // GraphQL endpoint path (default: '/graphql')
-    'enabled' => true,        // Enable/disable extension
+    'path' => '/graphql',             // GraphQL endpoint path (default: '/graphql')
+    'enabled' => true,                // Enable/disable extension
+    'permissionOperations' => [],     // Map of prefix => behavior permission UnitEnum
+    'validationMessages' => [],       // Custom validation messages
+    'validationLang' => 'en',         // Validation language
 ]);
 ```
 
@@ -848,29 +793,19 @@ $generator->invalidate();
 $generator->isCached();
 ```
 
-### GraphQLSchemaFactory
-
-Used internally by the extension to create the schema from the container:
-
-```php
-use ON\GraphQL\GraphQLSchemaFactory;
-
-$factory = new GraphQLSchemaFactory($container);
-$schema = $factory->create($config);
-```
-
 ### GraphQLResolverInterface
 
 ```php
 interface GraphQLResolverInterface
 {
-    public function resolveCollection(Collection $collection, array $args = []): array;
-    public function resolveById(Collection $collection, string $id): ?object;
-    public function resolveCreate(Collection $collection, array $input): ?object;
-    public function resolveUpdate(Collection $collection, string $id, array $input): ?object;
-    public function resolveDelete(Collection $collection, string $id): bool;
-    public function resolveNestedCreate(Collection $collection, array $input, array $nestedInput): ?object;
-    public function resolveRelation(mixed $source, RelationInterface $relation): mixed;
+    public function resolveCollection(CollectionInterface $collection, array $args = [], mixed $context = null, ?ResolveInfo $info = null): array;
+    public function resolveById(CollectionInterface $collection, string $id, mixed $context = null, ?ResolveInfo $info = null): ?object;
+    public function resolveCreate(CollectionInterface $collection, array $input, mixed $context = null, ?ResolveInfo $info = null): ?object;
+    public function resolveUpdate(CollectionInterface $collection, string $id, array $input, mixed $context = null, ?ResolveInfo $info = null): ?object;
+    public function resolveDelete(CollectionInterface $collection, string $id, mixed $context = null, ?ResolveInfo $info = null): ?object;
+    public function resolvePerform(CollectionInterface $collection, UnitEnum $permission, array $args = [], mixed $context = null, ?ResolveInfo $info = null): mixed;
+    public function resolveRelation(mixed $source, RelationInterface $relation, mixed $context = null, ?ResolveInfo $info = null): mixed;
+    public function clearCache(): void;
 }
 ```
 

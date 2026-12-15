@@ -162,16 +162,27 @@ class GenericDataLoader
 
 	public function normalizeKey(string $entity, array|int|string $keys): string
 	{
-		$pkColumns = $this->getPrimaryKeyColumns($entity);
+		$hasCollection = $this->registry->hasCollection($entity);
+		$pkColumns = $hasCollection ? $this->getPrimaryKeyColumns($entity) : ['id'];
 
 		if (! is_array($keys)) {
 			$pkColumn = $pkColumns[0] ?? 'id';
 			$normalized = [$pkColumn => (string) $keys];
 		} else {
 			$sorted = [];
-			foreach ($pkColumns as $col) {
-				if (array_key_exists($col, $keys)) {
-					$sorted[$col] = is_scalar($keys[$col]) ? (string) $keys[$col] : $keys[$col];
+			if ($hasCollection) {
+				$allPresent = true;
+				foreach ($pkColumns as $col) {
+					if (! array_key_exists($col, $keys)) {
+						$allPresent = false;
+
+						break;
+					}
+				}
+				if ($allPresent) {
+					foreach ($pkColumns as $col) {
+						$sorted[$col] = is_scalar($keys[$col]) ? (string) $keys[$col] : $keys[$col];
+					}
 				}
 			}
 

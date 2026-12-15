@@ -13,8 +13,6 @@ use ON\DataIntegration\BehaviorCompiler;
 use ON\Event\EventDispatcher;
 use ON\Event\EventsExtension;
 use ON\Event\NamedEvent;
-use ON\GraphQL\Event\AfterMutation;
-use ON\GraphQL\Event\BeforeMutation;
 use ON\GraphQL\Event\QueryComplete;
 use ON\RestApi\Event\RequestComplete;
 use ON\Testing\Event\TestingEventDispatcher;
@@ -41,10 +39,13 @@ final class RestApiAndGraphQLTest extends TestCase
 		});
 
 		$this->getJson('/api/widget')->assertUnauthorized();
+		$this->graphql('{ widget { totalCount } }', path: '/query')
+			->assertJsonPath('errors.0.extensions.code', 'UNAUTHENTICATED');
+
 		$this->actingAs(new StandardUser('u1'));
 		$this->getJson('/api/widget')->assertForbidden();
 		$this->graphql('{ widget { totalCount } }', path: '/query')
-			->assertGraphQLData('widget.totalCount', 0);
+			->assertJsonPath('errors.0.extensions.code', 'FORBIDDEN');
 	}
 
 	public function testRestApiCrudValidationRelationsAndQueryCounting(): void
@@ -155,7 +156,7 @@ final class RestApiAndGraphQLTest extends TestCase
 			->assertQueryCountAtMost(4)
 			->assertNoDuplicateQueries();
 
-		// GraphQL mutation dispatches BeforeMutation, AfterMutation, QueryComplete
+		// GraphQL mutation runs through DataRuntime + policies and dispatches QueryComplete
 		$mutation = $this->graphql(
 			'mutation CreatePost($input: PostInput!) { create_post(input: $input) { id title } }',
 			['input' => ['title' => 'GraphQL Created', 'price' => 10.5, 'published' => true, 'author_id' => $ada['id']]]
@@ -166,8 +167,6 @@ final class RestApiAndGraphQLTest extends TestCase
 			->assertGraphQLData('create_post.title', 'GraphQL Created');
 
 		$this->events()
-			->assertDispatched(BeforeMutation::class)
-			->assertDispatched(AfterMutation::class)
 			->assertDispatchedTimes(QueryComplete::class, 2);
 
 		// Invalid GraphQL query surfaces GraphQL error assertion

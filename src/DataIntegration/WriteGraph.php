@@ -11,13 +11,16 @@ use ON\Data\DataRuntime;
 use ON\Data\ORM\Session;
 
 /** @internal Nested input declares new records. Existing identities are never inferred from input fields. */
-final readonly class WriteGraph
+final class WriteGraph
 {
+	/** @var list<array{child: object, parent: object}> */
+	private array $parentEdges = [];
+
 	public function __construct(
-		private Session $session,
-		private DataRuntime $runtime,
-		private PolicyGate $authorization,
-		private bool $authorize = true,
+		private readonly Session $session,
+		private readonly DataRuntime $runtime,
+		private readonly PolicyGate $authorization,
+		private readonly bool $authorize = true,
 	) {
 	}
 
@@ -69,6 +72,7 @@ final readonly class WriteGraph
 					$this->authorization->authorize($child);
 				}
 				$target = $this->stage($child);
+				$this->parentEdges[] = ['child' => $target, 'parent' => $row];
 				if ($many) {
 					$editor->attach($target);
 				} else {
@@ -78,5 +82,18 @@ final readonly class WriteGraph
 		}
 
 		return $row;
+	}
+
+	/** Populate child => parent RecordState hashes on the root OperationContext after Session::sync(). */
+	public function populateRecordParents(OperationContext $rootContext): void
+	{
+		$representations = $this->session->getRepresentations();
+		foreach ($this->parentEdges as $edge) {
+			$childHash = $representations->get($edge['child'])?->getSingleRecord()?->getStateHash();
+			$parentHash = $representations->get($edge['parent'])?->getSingleRecord()?->getStateHash();
+			if ($childHash !== null && $parentHash !== null && $childHash !== $parentHash) {
+				$rootContext->recordParents[$childHash] ??= $parentHash;
+			}
+		}
 	}
 }

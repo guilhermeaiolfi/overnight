@@ -39,7 +39,6 @@ final class MutationCoordinatorFactory
 			$container->get(BehaviorResolver::class),
 			$container->get(QueryScopePlanner::class),
 			new ExecutedWriteValidator($validator),
-			$validator,
 		);
 	}
 }

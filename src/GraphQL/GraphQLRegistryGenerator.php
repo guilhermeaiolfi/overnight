@@ -4,30 +4,33 @@ declare(strict_types=1);
 
 namespace ON\GraphQL;
 
-use Closure;
 use GraphQL\Type\Definition\EnumType;
 use GraphQL\Type\Definition\InputObjectType;
 use GraphQL\Type\Definition\NonNull;
 use GraphQL\Type\Definition\ObjectType;
+use GraphQL\Type\Definition\ResolveInfo;
 use GraphQL\Type\Definition\Type;
 use GraphQL\Type\Schema;
+use InvalidArgumentException;
 use LogicException;
+use ON\Auth\Action;
+use ON\Auth\Exception\AccessDeniedException;
+use ON\Auth\PolicyGate;
+use ON\Auth\PolicyResolver;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\DataIntegration\BehaviorResolver;
+use ON\DataIntegration\OperationContext;
 use ON\GraphQL\Error\GraphQLUserError;
-use ON\GraphQL\Event\AfterMutation;
-use ON\GraphQL\Event\BeforeMutation;
 use ON\GraphQL\Resolver\GraphQLResolverInterface;
 use ON\GraphQL\Resolver\NestedCreateRelations;
+use ON\GraphQL\Resolver\SelectionExtractor;
 use ON\GraphQL\Resolver\SqlResolver;
 use ON\GraphQL\Type\UploadType;
-use ON\Validation\CollectionValidator;
-use ON\Validation\ValidationFailedException;
-use Psr\EventDispatcher\EventDispatcherInterface;
-use ReflectionMethod;
 use RuntimeException;
+use UnitEnum;
 
 class GraphQLRegistryGenerator
 {
@@ -37,18 +40,45 @@ class GraphQLRegistryGenerator
 	/** @var array<string, array<string, string>> */
 	protected array $enumNames = [];
 	protected static ?UploadType $uploadType = null;
-	protected CollectionValidator $validator;
-	protected ?Closure $authorizer = null;
 
+	/** @var array<string, UnitEnum> prefix => behavior permission enum */
+	protected array $permissionOperations = [];
+
+	/**
+	 * @param array<string, UnitEnum> $permissionOperations
+	 */
 	public function __construct(
 		protected Registry $ormRegistry,
 		protected ?GraphQLResolverInterface $resolver = null,
-		protected ?EventDispatcherInterface $eventDispatcher = null,
-		?CollectionValidator $validator = null,
-		?callable $authorizer = null,
+		protected ?PolicyGate $authorization = null,
+		protected ?PolicyResolver $policies = null,
+		protected ?BehaviorResolver $behaviors = null,
+		array $permissionOperations = [],
 	) {
-		$this->validator = $validator ?? new CollectionValidator();
-		$this->authorizer = $authorizer !== null ? $authorizer(...) : null;
+		foreach ($permissionOperations as $prefix => $permission) {
+			$this->addPermissionOperation($prefix, $permission);
+		}
+	}
+
+	/**
+	 * Register a generic, behavior-independent GraphQL query/mutation family backed by
+	 * BehaviorResolver::operationFor() and PolicyGate.
+	 */
+	public function addPermissionOperation(string $prefix, UnitEnum $permission): self
+	{
+		if ($permission instanceof Action) {
+			throw new InvalidArgumentException('Permission operations require a behavior-owned permission enum, not a CRUD Action.');
+		}
+		if (preg_match('/^[_A-Za-z][_0-9A-Za-z]*$/D', $prefix) !== 1) {
+			throw new InvalidArgumentException("Invalid GraphQL permission operation prefix '{$prefix}'.");
+		}
+		if (isset($this->permissionOperations[$prefix]) && $this->permissionOperations[$prefix] !== $permission) {
+			throw new InvalidArgumentException("Permission operation prefix '{$prefix}' is already registered.");
+		}
+
+		$this->permissionOperations[$prefix] = $permission;
+
+		return $this;
 	}
 
 	public function generate(): Schema
@@ -140,13 +170,25 @@ class GraphQLRegistryGenerator
 		}
 
 		$resolver = $field->metadata('gql::resolver');
+		$fieldName = $field->getName();
+		$column = $field->getColumn();
 
 		return [
 			'type' => $graphqlType,
-			'description' => $field->getDescription() ?? $field->getColumn(),
+			'description' => $field->getDescription() ?? $column,
 			'resolve' => $resolver !== null
-				? $this->wrapResolver($resolver)
-				: fn ($source) => $source->{$field->getColumn()} ?? $source->{$field->getName()} ?? null,
+				? function ($source, array $args = [], mixed $context = null, ?ResolveInfo $info = null) use ($resolver, $fieldName) {
+					$this->assertFieldReadable($source, $fieldName);
+
+					return ($this->wrapResolver($resolver))($source, $args, $context);
+				}
+				: static function ($source) use ($fieldName, $column) {
+					if (is_array($source)) {
+						return $source[$fieldName] ?? $source[$column] ?? null;
+					}
+
+					return $source->{$fieldName} ?? $source->{$column} ?? null;
+				},
 		];
 	}
 
@@ -173,21 +215,21 @@ class GraphQLRegistryGenerator
 
 		return [
 			'type' => $type,
-			'resolve' => function ($source, array $args = [], mixed $context = null) use ($relation, $customResolver) {
-				$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
-				if ($targetCollection !== null) {
-					$this->authorize($targetCollection, 'relation', $args, $context);
-				}
-
+			'resolve' => function ($source, array $args = [], mixed $context = null, ?ResolveInfo $info = null) use ($relation, $customResolver) {
 				if ($customResolver !== null) {
+					$this->authorizeRelation($source, $relation, $context, $info);
+
 					return $customResolver($source, $args, $context);
 				}
+
 				if ($this->resolver !== null) {
-					return $this->resolver->resolveRelation($source, $relation);
+					return $this->resolver->resolveRelation($source, $relation, $context, $info);
 				}
 
+				$this->authorizeRelation($source, $relation, $context, $info);
+
 				$property = $relation->getName();
-				$value = $source->{$property} ?? null;
+				$value = is_array($source) ? ($source[$property] ?? null) : ($source->{$property} ?? null);
 
 				return $relation->getCardinality()->isSingle() && is_array($value)
 					? ($value[0] ?? null)
@@ -227,7 +269,6 @@ class GraphQLRegistryGenerator
 		$type = $field->getType();
 		$isNonNull = ! $field->isNullable();
 
-		// Check for enum values via metadata
 		$enumValues = $field->metadata('enum');
 		if (is_array($enumValues)) {
 			$graphqlType = $this->buildEnumType($field, $enumValues);
@@ -375,7 +416,6 @@ class GraphQLRegistryGenerator
 
 			$typeName = $this->getTypeName($collection->getName());
 			$type = $this->types[$typeName] ?? Type::string();
-
 			$connectionType = $this->buildConnectionType($typeName, $type);
 
 			$findAllResolver = $collection->metadata('gql::resolver::findAll');
@@ -383,15 +423,13 @@ class GraphQLRegistryGenerator
 				'type' => $connectionType,
 				'args' => $this->buildQueryArgs($collection),
 				'resolve' => $findAllResolver !== null
-					? $this->wrapCollectionResolver($collection, 'findAll', $findAllResolver)
-					: function ($root, $args, $context = null, $info = null) use ($collection) {
-						$this->authorize($collection, 'findAll', $args ?? [], $context);
-
+					? $this->wrapCustomCollectionResolver($collection, Action::List, $findAllResolver)
+					: function ($root, $args, $context = null, ?ResolveInfo $info = null) use ($collection) {
 						if ($this->resolver === null) {
 							throw new RuntimeException('No resolver configured. Pass a GraphQLResolverInterface to GraphQLRegistryGenerator.');
 						}
 
-						return $this->resolver->resolveCollection($collection, $args ?? []);
+						return $this->resolver->resolveCollection($collection, $args ?? [], $context, $info);
 					},
 			];
 
@@ -400,17 +438,60 @@ class GraphQLRegistryGenerator
 				'type' => $type,
 				'args' => ['id' => Type::nonNull(Type::id())],
 				'resolve' => $findByIdResolver !== null
-					? $this->wrapCollectionResolver($collection, 'findById', $findByIdResolver)
-					: function ($root, $args, $context = null, $info = null) use ($collection) {
-						$this->authorize($collection, 'findById', $args ?? [], $context);
-
+					? $this->wrapCustomCollectionResolver($collection, Action::Get, $findByIdResolver)
+					: function ($root, $args, $context = null, ?ResolveInfo $info = null) use ($collection) {
 						if ($this->resolver === null) {
 							throw new RuntimeException('No resolver configured. Pass a GraphQLResolverInterface to GraphQLRegistryGenerator.');
 						}
 
-						return $this->resolver->resolveById($collection, $args['id'] ?? '');
+						return $this->resolver->resolveById($collection, (string) ($args['id'] ?? ''), $context, $info);
 					},
 			];
+		}
+
+		if ($this->behaviors !== null && $this->permissionOperations !== []) {
+			foreach ($this->ormRegistry->getCollections() as $collection) {
+				if ($collection->isHidden()) {
+					continue;
+				}
+
+				$typeName = $this->getTypeName($collection->getName());
+				$type = $this->types[$typeName] ?? Type::string();
+				$connectionType = $this->buildConnectionType($typeName, $type);
+
+				foreach ($this->permissionOperations as $prefix => $permission) {
+					$action = $this->behaviors->operationFor($collection, $permission);
+					if ($action === Action::List) {
+						$fieldName = $prefix . '_' . $collection->getName();
+						$this->assertNoFieldCollision('Query', $fieldName, $fields);
+						$fields[$fieldName] = [
+							'type' => $connectionType,
+							'args' => $this->buildQueryArgs($collection),
+							'resolve' => function ($root, $args, $context = null, ?ResolveInfo $info = null) use ($collection, $permission) {
+								if ($this->resolver === null) {
+									throw new RuntimeException('No resolver configured. Pass a GraphQLResolverInterface to GraphQLRegistryGenerator.');
+								}
+
+								return $this->resolver->resolvePerform($collection, $permission, $args ?? [], $context, $info);
+							},
+						];
+					} elseif ($action === Action::Get) {
+						$fieldName = $prefix . '_' . $collection->getName() . '_by_id';
+						$this->assertNoFieldCollision('Query', $fieldName, $fields);
+						$fields[$fieldName] = [
+							'type' => $type,
+							'args' => ['id' => Type::nonNull(Type::id())],
+							'resolve' => function ($root, $args, $context = null, ?ResolveInfo $info = null) use ($collection, $permission) {
+								if ($this->resolver === null) {
+									throw new RuntimeException('No resolver configured. Pass a GraphQLResolverInterface to GraphQLRegistryGenerator.');
+								}
+
+								return $this->resolver->resolvePerform($collection, $permission, $args ?? [], $context, $info);
+							},
+						];
+					}
+				}
+			}
 		}
 
 		return $fields;
@@ -427,14 +508,13 @@ class GraphQLRegistryGenerator
 
 		$fields = [];
 		foreach ($collection->getFields() as $fieldName => $field) {
-			if ($field->isPrimaryKey()) {
-				continue;
-			}
-			if ($field->isHidden()) {
+			if ($field->isPrimaryKey() || $field->isHidden()) {
 				continue;
 			}
 			$fieldType = $this->mapOrmTypeToGraphQL($field);
-			if ($forUpdate && $fieldType instanceof NonNull) {
+			// Input scalar fields are nullable so behavior-populated columns, defaults,
+			// generators, BelongsTo FKs, and CollectionValidator rules run consistently.
+			if ($fieldType instanceof NonNull) {
 				$fieldType = $fieldType->getWrappedType();
 			}
 			$fields[$fieldName] = [
@@ -442,32 +522,29 @@ class GraphQLRegistryGenerator
 			];
 		}
 
-		// Add nested relation fields for create input types (not update)
-		if (! $forUpdate) {
-			$usesBuiltInNestedCreate = $this->usesBuiltInNestedCreate($collection);
-			foreach ($collection->getRelations() as $relationName => $relation) {
-				if ($usesBuiltInNestedCreate && ! NestedCreateRelations::supports($relation)) {
-					continue;
-				}
+		$usesBuiltInNestedCreate = $forUpdate
+			? $collection->metadata('gql::resolver::update') === null
+			: $collection->metadata('gql::resolver::create') === null;
 
-				$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
-
-				if ($targetCollection === null || $targetCollection->isHidden()) {
-					continue;
-				}
-
-				// Build a nested input type for the target collection (without its own relations to avoid infinite recursion)
-				$nestedInputType = $this->buildNestedInputType($targetCollection);
-
-				if ($relation->getCardinality()->isMany()) {
-					$fields[$relationName] = ['type' => Type::listOf($nestedInputType)];
-				} else {
-					$fields[$relationName] = ['type' => $nestedInputType];
-				}
+		foreach ($collection->getRelations() as $relationName => $relation) {
+			if ($usesBuiltInNestedCreate && ! NestedCreateRelations::supports($relation)) {
+				continue;
 			}
+
+			$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
+			if ($targetCollection === null || $targetCollection->isHidden()) {
+				continue;
+			}
+
+			$nestedInputType = $this->buildNestedInputType($targetCollection);
+			$fields[$relationName] = [
+				'type' => $relation->getCardinality()->isMany()
+					? Type::listOf($nestedInputType)
+					: $nestedInputType,
+			];
 		}
 
-		if (empty($fields)) {
+		if ($fields === []) {
 			$fields['_empty'] = ['type' => Type::string()];
 		}
 
@@ -481,23 +558,6 @@ class GraphQLRegistryGenerator
 		return $inputType;
 	}
 
-	protected function usesBuiltInNestedCreate(CollectionInterface $collection): bool
-	{
-		return $collection->metadata('gql::resolver::create') === null
-			&& ($this->resolver === null || $this->builtInNestedCreateResolver() !== null);
-	}
-
-	private function builtInNestedCreateResolver(): ?SqlResolver
-	{
-		if (! $this->resolver instanceof SqlResolver) {
-			return null;
-		}
-
-		$declaringClass = (new ReflectionMethod($this->resolver, 'resolveNestedCreate'))->getDeclaringClass()->getName();
-
-		return $declaringClass === SqlResolver::class ? $this->resolver : null;
-	}
-
 	protected function buildMutationFields(): array
 	{
 		$fields = [];
@@ -509,7 +569,7 @@ class GraphQLRegistryGenerator
 
 			$typeName = $this->getTypeName($collection->getName());
 			$type = $this->types[$typeName] ?? Type::string();
-			$createInputType = $this->buildInputType($collection);
+			$createInputType = $this->buildInputType($collection, false);
 			$updateInputType = $this->buildInputType($collection, true);
 
 			$createResolver = $collection->metadata('gql::resolver::create');
@@ -517,49 +577,13 @@ class GraphQLRegistryGenerator
 				'type' => $type,
 				'args' => ['input' => Type::nonNull($createInputType)],
 				'resolve' => $createResolver !== null
-					? $this->wrapCollectionResolver($collection, 'create', $createResolver)
-					: function ($root, $args, $context = null, $info = null) use ($collection) {
-						$this->authorize($collection, 'create', $args ?? [], $context);
-
+					? $this->wrapCustomCollectionResolver($collection, Action::Create, $createResolver)
+					: function ($root, $args, $context = null, ?ResolveInfo $info = null) use ($collection) {
 						if ($this->resolver === null) {
 							throw new RuntimeException('No resolver configured.');
 						}
-						$input = $args['input'] ?? [];
-						[$scalarInput, $nestedInput] = $this->separateNestedInput($collection, $input);
 
-						$this->validateInput($collection, $scalarInput);
-						$builtInResolver = $this->builtInNestedCreateResolver();
-						if ($builtInResolver === null) {
-							$this->validateNestedInput($collection, $nestedInput, $context);
-						}
-
-						// Dispatch before event — listeners can modify input (e.g., process file uploads)
-						if ($this->eventDispatcher !== null) {
-							$event = new BeforeMutation($collection, 'create', $scalarInput);
-							$this->eventDispatcher->dispatch($event);
-							$scalarInput = $event->getInput();
-						}
-
-						if ($nestedInput === []) {
-							$result = $this->resolver->resolveCreate($collection, $scalarInput);
-						} elseif ($builtInResolver !== null) {
-							$result = $builtInResolver->resolveNestedCreateWithChildPreparation(
-								$collection,
-								$scalarInput,
-								$nestedInput,
-								fn (string $relationName, int|string $index, RelationInterface $relation, array $effectiveInput)
-									=> $this->validateEffectiveChild($relationName, $index, $relation, $effectiveInput, $context),
-							);
-						} else {
-							$result = $this->resolver->resolveNestedCreate($collection, $scalarInput, $nestedInput);
-						}
-
-						// Dispatch after event
-						if ($this->eventDispatcher !== null) {
-							$this->eventDispatcher->dispatch(new AfterMutation($collection, 'create', $result));
-						}
-
-						return $result;
+						return $this->resolver->resolveCreate($collection, $args['input'] ?? [], $context, $info);
 					},
 			];
 
@@ -571,29 +595,13 @@ class GraphQLRegistryGenerator
 					'input' => Type::nonNull($updateInputType),
 				],
 				'resolve' => $updateResolver !== null
-					? $this->wrapCollectionResolver($collection, 'update', $updateResolver)
-					: function ($root, $args, $context = null, $info = null) use ($collection) {
-						$this->authorize($collection, 'update', $args ?? [], $context);
-
+					? $this->wrapCustomCollectionResolver($collection, Action::Update, $updateResolver)
+					: function ($root, $args, $context = null, ?ResolveInfo $info = null) use ($collection) {
 						if ($this->resolver === null) {
 							throw new RuntimeException('No resolver configured.');
 						}
-						$input = $args['input'] ?? [];
-						$this->validateInput($collection, $input, partial: true);
 
-						if ($this->eventDispatcher !== null) {
-							$event = new BeforeMutation($collection, 'update', $input);
-							$this->eventDispatcher->dispatch($event);
-							$input = $event->getInput();
-						}
-
-						$result = $this->resolver->resolveUpdate($collection, $args['id'] ?? '', $input);
-
-						if ($this->eventDispatcher !== null) {
-							$this->eventDispatcher->dispatch(new AfterMutation($collection, 'update', $result));
-						}
-
-						return $result;
+						return $this->resolver->resolveUpdate($collection, (string) ($args['id'] ?? ''), $args['input'] ?? [], $context, $info);
 					},
 			];
 
@@ -602,28 +610,47 @@ class GraphQLRegistryGenerator
 				'type' => $type,
 				'args' => ['id' => Type::nonNull(Type::id())],
 				'resolve' => $deleteResolver !== null
-					? $this->wrapCollectionResolver($collection, 'delete', $deleteResolver)
-					: function ($root, $args, $context = null, $info = null) use ($collection) {
-						$this->authorize($collection, 'delete', $args ?? [], $context);
-
+					? $this->wrapCustomCollectionResolver($collection, Action::Delete, $deleteResolver)
+					: function ($root, $args, $context = null, ?ResolveInfo $info = null) use ($collection) {
 						if ($this->resolver === null) {
 							throw new RuntimeException('No resolver configured.');
 						}
 
-						if ($this->eventDispatcher !== null) {
-							$event = new BeforeMutation($collection, 'delete', ['id' => $args['id'] ?? '']);
-							$this->eventDispatcher->dispatch($event);
-						}
-
-						$result = $this->resolver->resolveDelete($collection, $args['id'] ?? '');
-
-						if ($this->eventDispatcher !== null) {
-							$this->eventDispatcher->dispatch(new AfterMutation($collection, 'delete', $result));
-						}
-
-						return $result;
+						return $this->resolver->resolveDelete($collection, (string) ($args['id'] ?? ''), $context, $info);
 					},
 			];
+		}
+
+		if ($this->behaviors !== null && $this->permissionOperations !== []) {
+			foreach ($this->ormRegistry->getCollections() as $collection) {
+				if ($collection->isHidden()) {
+					continue;
+				}
+
+				$typeName = $this->getTypeName($collection->getName());
+				$type = $this->types[$typeName] ?? Type::string();
+
+				foreach ($this->permissionOperations as $prefix => $permission) {
+					$action = $this->behaviors->operationFor($collection, $permission);
+					if ($action !== Action::Update && $action !== Action::Delete) {
+						continue;
+					}
+
+					$fieldName = $prefix . '_' . $collection->getName();
+					$this->assertNoFieldCollision('Mutation', $fieldName, $fields);
+					$fields[$fieldName] = [
+						'type' => $type,
+						'args' => ['id' => Type::nonNull(Type::id())],
+						'resolve' => function ($root, $args, $context = null, ?ResolveInfo $info = null) use ($collection, $permission) {
+							if ($this->resolver === null) {
+								throw new RuntimeException('No resolver configured.');
+							}
+
+							return $this->resolver->resolvePerform($collection, $permission, $args ?? [], $context, $info);
+						},
+					];
+				}
+			}
 		}
 
 		return $fields;
@@ -675,21 +702,17 @@ class GraphQLRegistryGenerator
 
 		$fields = [];
 		foreach ($collection->getFields() as $fieldName => $field) {
-			if ($field->isPrimaryKey()) {
-				continue;
-			}
-			if ($field->isHidden()) {
+			if ($field->isPrimaryKey() || $field->isHidden()) {
 				continue;
 			}
 			$fieldType = $this->mapOrmTypeToGraphQL($field);
-			// All nested fields are nullable (the parent sets the FK)
 			if ($fieldType instanceof NonNull) {
 				$fieldType = $fieldType->getWrappedType();
 			}
 			$fields[$fieldName] = ['type' => $fieldType];
 		}
 
-		if (empty($fields)) {
+		if ($fields === []) {
 			$fields['_empty'] = ['type' => Type::string()];
 		}
 
@@ -703,165 +726,151 @@ class GraphQLRegistryGenerator
 		return $inputType;
 	}
 
-	protected function separateNestedInput(CollectionInterface $collection, array $input): array
-	{
-		$scalarInput = [];
-		$nestedInput = [];
-
-		$relationNames = [];
-		foreach ($collection->getRelations() as $name => $relation) {
-			$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
-			if ($targetCollection !== null && $targetCollection->isHidden()) {
-				continue;
-			}
-			$relationNames[$name] = true;
-		}
-
-		foreach ($input as $key => $value) {
-			if (isset($relationNames[$key]) && is_array($value)) {
-				$nestedInput[$key] = $value;
-			} else {
-				$scalarInput[$key] = $value;
-			}
-		}
-
-		return [$scalarInput, $nestedInput];
-	}
-
-	/**
-	 * Validate input against field validation rules defined on the collection.
-	 * Throws GraphQLUserError if validation fails.
-	 */
-	protected function validateInput(CollectionInterface $collection, array $input, bool $partial = false): void
-	{
-		try {
-			$this->validator->validate($collection, $input, partial: $partial, skipPrimaryKey: true);
-		} catch (ValidationFailedException $e) {
-			throw GraphQLUserError::validationFailed($e->getErrors());
-		}
-	}
-
-	/**
-	 * Validate nested child inputs against each target collection's validation rules.
-	 */
-	protected function validateNestedInput(
+	protected function wrapCustomCollectionResolver(
 		CollectionInterface $collection,
-		array $nestedInput,
-		mixed $context,
-		bool $validate = true,
-	): void {
-		$allErrors = [];
+		Action $action,
+		callable $resolver,
+	): callable {
+		return function ($source, array $args = [], mixed $context = null, ?ResolveInfo $info = null) use ($collection, $action, $resolver) {
+			$user = $this->extractUser($context);
+			$input = is_array($args['input'] ?? null) ? $args['input'] : [];
+			$requestedFields = match ($action) {
+				Action::List => SelectionExtractor::extractConnectionSelection($info)['items'] ?? [],
+				Action::Get => SelectionExtractor::extractFields($info) ?? [],
+				default => [],
+			};
 
-		foreach ($nestedInput as $relationName => $relationData) {
-			if (! $collection->getRelations()->has($relationName)) {
-				continue;
-			}
+			$operation = new OperationContext(
+				$collection,
+				$action,
+				$user,
+				data: ($action === Action::Create || $action === Action::Update) ? $input : [],
+				fields: $requestedFields,
+			);
+			$this->authorizeOperation($operation);
 
-			$relation = $collection->getRelations()->get($relationName);
-			$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
-
-			if ($targetCollection === null || $targetCollection->isHidden()) {
-				continue;
-			}
-
-			$isMany = $relation->getCardinality()->isMany();
-			$children = $isMany ? $relationData : [$relationData];
-			foreach ($children as $index => $childInput) {
-				if (! is_array($childInput)) {
-					continue;
-				}
-				$this->authorize($targetCollection, 'create', ['input' => $childInput], $context);
-
-				if ($validate) {
-					try {
-						$outerKeys = $relation->getOuterKeys();
-					} catch (LogicException) {
-						$outerKeys = [];
-					}
-					$this->collectNestedValidationErrors(
-						$targetCollection,
-						$childInput,
-						$outerKeys,
-						$isMany ? "{$relationName}.{$index}" : $relationName,
-						$allErrors,
-					);
-				}
-			}
-		}
-
-		if ($allErrors !== []) {
-			throw GraphQLUserError::validationFailed($allErrors);
-		}
-	}
-
-	private function validateEffectiveChild(
-		string $relationName,
-		int|string $index,
-		RelationInterface $relation,
-		array $input,
-		mixed $context,
-	): void {
-		$target = $this->ormRegistry->getCollection($relation->getCollectionName());
-		if ($target === null || $target->isHidden()) {
-			throw new GraphQLUserError('Nested create is not supported for this relation.', 'INVALID_INPUT', $relationName);
-		}
-
-		$this->authorize($target, 'create', ['input' => $input], $context);
-
-		$errors = [];
-		$prefix = $relation->getCardinality()->isMany() ? "{$relationName}.{$index}" : $relationName;
-		$this->collectNestedValidationErrors($target, $input, [], $prefix, $errors);
-		if ($errors !== []) {
-			throw GraphQLUserError::validationFailed($errors);
-		}
-	}
-
-	/**
-	 * @param array<string, array<int, string>|string> $allErrors
-	 */
-	protected function collectNestedValidationErrors(
-		CollectionInterface $targetCollection,
-		array $childInput,
-		array $outerFieldNames,
-		string $prefix,
-		array &$allErrors,
-	): void {
-		try {
-			$this->validator->validate($targetCollection, $childInput, partial: false, skipPrimaryKey: true);
-		} catch (ValidationFailedException $e) {
-			foreach ($e->getErrors() as $field => $messages) {
-				// The parent sets the relation's outerKey FK after creating the parent row
-				if (in_array($field, $outerFieldNames, true) && ! array_key_exists($field, $childInput)) {
-					continue;
-				}
-				$allErrors["{$prefix}.{$field}"] = $messages;
-			}
-		}
-	}
-
-	protected function wrapCollectionResolver(CollectionInterface $collection, string $operation, callable $resolver): callable
-	{
-		return function ($source, array $args = [], mixed $context = null) use ($collection, $operation, $resolver) {
-			$this->authorize($collection, $operation, $args, $context);
-			if ($operation === 'create' && is_array($args['input'] ?? null)) {
-				[, $nestedInput] = $this->separateNestedInput($collection, $args['input']);
-				// The application resolver owns checks against the final values it persists.
-				$this->validateNestedInput($collection, $nestedInput, $context, validate: false);
+			if (($action === Action::Create || $action === Action::Update) && $input !== []) {
+				$this->authorizeCustomNestedInput($collection, $input, $operation);
 			}
 
 			return $resolver($args, $context);
 		};
 	}
 
-	protected function authorize(CollectionInterface $collection, string $operation, array $args, mixed $context): void
-	{
-		if ($this->authorizer !== null && ($this->authorizer)($collection, $operation, $args, $context) !== true) {
-			throw new GraphQLUserError('Access denied.', 'FORBIDDEN');
+	/**
+	 * @param array<string, mixed> $input
+	 */
+	private function authorizeCustomNestedInput(
+		CollectionInterface $collection,
+		array $input,
+		OperationContext $parentOperation,
+	): void {
+		foreach ($input as $name => $value) {
+			if (! is_array($value) || ! $collection->hasRelation((string) $name)) {
+				continue;
+			}
+			$relation = $collection->getRelation((string) $name);
+			$target = $this->ormRegistry->getCollection($relation->getCollectionName());
+			if ($target === null || $target->isHidden()) {
+				continue;
+			}
+			$children = $relation->getCardinality()->isMany() ? $value : [$value];
+			foreach ($children as $childInput) {
+				if (! is_array($childInput)) {
+					continue;
+				}
+				$this->authorizeOperation(new OperationContext(
+					$target,
+					Action::Create,
+					$parentOperation->user,
+					data: $childInput,
+					parent: $parentOperation,
+					relation: (string) $name,
+				));
+			}
+		}
+	}
+
+	private function authorizeRelation(
+		mixed $source,
+		RelationInterface $relation,
+		mixed $context,
+		?ResolveInfo $info,
+	): void {
+		$target = $this->ormRegistry->getCollection($relation->getCollectionName());
+		if ($target === null) {
+			return;
 		}
 
-		$collectionAuthorizer = $collection->metadata('gql::authorize');
-		if ($collectionAuthorizer !== null && (! is_callable($collectionAuthorizer) || $collectionAuthorizer($collection, $operation, $args, $context) !== true)) {
-			throw new GraphQLUserError('Access denied.', 'FORBIDDEN');
+		$parentContext = (is_object($source) && $this->resolver instanceof SqlResolver)
+			? $this->resolver->getNodeOperationContext($source)
+			: null;
+		$user = $parentContext !== null ? $parentContext->user : $this->extractUser($context);
+		$action = $relation->getCardinality()->isMany() ? Action::List : Action::Get;
+		$requestedFields = SelectionExtractor::extractFields($info) ?? [];
+
+		$this->authorizeOperation(new OperationContext(
+			$target,
+			$action,
+			$user,
+			fields: $requestedFields,
+			parent: $parentContext,
+			relation: $relation->getName(),
+		));
+	}
+
+	private function assertFieldReadable(
+		mixed $source,
+		string $fieldName,
+	): void {
+		if ($this->policies === null) {
+			return;
+		}
+		$parentContext = (is_object($source) && $this->resolver instanceof SqlResolver)
+			? $this->resolver->getNodeOperationContext($source)
+			: null;
+		if ($parentContext === null) {
+			return;
+		}
+
+		$readable = $this->policies->readableFields($parentContext);
+		if (! in_array($fieldName, $readable, true)) {
+			throw GraphQLUserError::fromAccessDenied(new AccessDeniedException($parentContext->user));
+		}
+	}
+
+	private function authorizeOperation(OperationContext $operation): void
+	{
+		if ($this->authorization === null) {
+			throw GraphQLUserError::fromAccessDenied(new AccessDeniedException($operation->user));
+		}
+
+		try {
+			$this->authorization->authorize($operation);
+		} catch (AccessDeniedException $exception) {
+			throw GraphQLUserError::fromAccessDenied($exception);
+		}
+	}
+
+	private function extractUser(mixed $context): mixed
+	{
+		if ($context instanceof GraphQLContext) {
+			return $context->getUser();
+		}
+		if (is_array($context) && array_key_exists('user', $context)) {
+			return $context['user'];
+		}
+
+		return null;
+	}
+
+	/**
+	 * @param array<string, mixed> $fields
+	 */
+	private function assertNoFieldCollision(string $rootType, string $fieldName, array $fields): void
+	{
+		if (isset($fields[$fieldName])) {
+			throw new LogicException("GraphQL {$rootType} field '{$fieldName}' collides with an existing field.");
 		}
 	}
 }

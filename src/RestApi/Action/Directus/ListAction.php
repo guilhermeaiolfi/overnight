@@ -123,11 +123,7 @@ final class ListAction implements RestActionInterface
 			return $result;
 		};
 
-		foreach (array_reverse($this->behaviors->forCollection($collection)) as [$handler, $behaviorOptions]) {
-			$next = static fn (): array => $handler->handle($operation, $next, $behaviorOptions);
-		}
-
-		return $next();
+		return $this->behaviors->run($operation, $next);
 	}
 
 	/**
