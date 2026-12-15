@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration;
 
-use Closure;
 use InvalidArgumentException;
 use LogicException;
 use ON\Auth\Action;
@@ -20,6 +19,9 @@ use UnitEnum;
 
 final readonly class RepositoryManager
 {
+	private CollectionReader $reader;
+	private CollectionWriter $writer;
+
 	public function __construct(
 		private Registry $registry,
 		private DataRuntime $runtime,
@@ -30,6 +32,8 @@ final readonly class RepositoryManager
 		private ExecutedWriteValidator $validate,
 		private bool $authorize = true,
 	) {
+		$this->reader = new CollectionReader($runtime, $authorization, $policies, $behaviors, $scopes);
+		$this->writer = new CollectionWriter($authorization, $behaviors, $validate);
 	}
 
 	/** Return an immutable manager that bypasses collection policies while keeping behaviors and validation active. */
@@ -113,25 +117,37 @@ final readonly class RepositoryManager
 
 	private function read(OperationContext $context): ?array
 	{
-		return $this->run($context, function () use ($context) {
-			$selection = new AuthorizedSelection($context, $this->authorization, $this->policies, $this->authorize);
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), $selection->collections(), $context->user, $context, $this->authorize);
-			$query = $this->runtime->withScopes($scopes)->query($context->collection);
-			$selection->select($query);
-			if ($context->key === null) {
-				return array_map($selection->export(...), $query->fetchAll());
-			}
-			$row = $query->fetchOne($context->key);
+		return $this->reader->run(
+			$context,
+			static function ($query, AuthorizedSelection $selection, array $relationScopes) use ($context): ?array {
+				$selection->select($query, $relationScopes, $context->collection);
+				if ($context->key === null) {
+					return array_map(
+						static function (array $row) use ($selection): array {
+							$exported = $selection->export($row);
+							assert(is_array($exported));
 
-			return $row === null ? null : $selection->export($row);
-		});
+							return $exported;
+						},
+						$query->fetchAll(),
+					);
+				}
+				$row = $query->fetchOne($context->key);
+				if ($row === null) {
+					return null;
+				}
+				$exported = $selection->export($row);
+				assert(is_array($exported));
+
+				return $exported;
+			},
+			$this->authorize,
+		);
 	}
 
 	private function write(OperationContext $context): FlushResult
 	{
-		$authorized = clone $context;
-
-		return $this->run($context, function () use ($context, $authorized) {
+		return $this->writer->run($context, function (OperationContext $authorized) use ($context): FlushResult {
 			$collection = $context->collection;
 			$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $context->user, $context, $this->authorize);
 			if ($context->key !== null) {
@@ -150,32 +166,16 @@ final readonly class RepositoryManager
 				if ($context->permission !== $context->operation && $context->operation === Action::Update && $context->data === []) {
 					throw new LogicException("Behavior permission '{$context->permission->name}' must supply write data.");
 				}
-				$graph = new WriteGraph($session, $this->runtime, $this->authorization, $this->authorize);
+				$graph = new WriteGraph($session, $this->authorization, $this->authorize);
 				// Pending representation intents are weakly held until admitted.
-				$session->sync($graph->stage($context, $authorized));
+				$root = $graph->stage($context, $authorized);
+				$session->sync();
+				$graph->populateRecordParents($context);
+				unset($root);
 			}
 
-			$hooks = new FlushHooks($this->behaviors, $context, $scopes);
-			$result = $session->flush(
-				transformer: $hooks,
-				beforeCommit: ($this->validate)(...),
-			);
-			$hooks->afterCommit($result);
-
-			return $result;
-		});
-	}
-
-	private function run(OperationContext $context, Closure $next): mixed
-	{
-		if ($this->authorize) {
-			$this->authorization->authorize($context);
-		}
-		foreach (array_reverse($this->behaviors->forCollection($context->collection)) as [$handler, $options]) {
-			$next = static fn () => $handler->handle($context, $next, $options);
-		}
-
-		return $next();
+			return $this->writer->flush($session, $context, $scopes, validateDraft: false);
+		}, $this->authorize);
 	}
 
 	private function collection(string $name): CollectionInterface

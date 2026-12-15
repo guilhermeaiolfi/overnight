@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration;
 
+use Closure;
 use InvalidArgumentException;
 use ON\Auth\Action;
 use ON\Auth\PolicyGate;
@@ -11,6 +12,7 @@ use ON\Auth\PolicyResolver;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\SelectQuery;
 
 /**
@@ -21,6 +23,7 @@ use ON\Data\Query\SelectQuery;
  */
 final readonly class AuthorizedSelection
 {
+	/** @var list<string> */
 	private array $fields;
 
 	/** @var array<string, self> */
@@ -65,8 +68,13 @@ final readonly class AuthorizedSelection
 			}
 			$children[$name] = new self($child, $authorization, $policies, $authorize);
 		}
-		$this->fields = array_unique($fields);
+		$this->fields = array_values(array_unique($fields));
 		$this->children = $children;
+	}
+
+	public function getContext(): OperationContext
+	{
+		return $this->context;
 	}
 
 	/** @return iterable<CollectionInterface> */
@@ -82,28 +90,85 @@ final readonly class AuthorizedSelection
 		}
 	}
 
-	public function select(SelectQuery|RelationRef $source): void
+	/** Whether the root collection also appears as a target in any nested relation selection. */
+	public function rootReappearsInRelations(): bool
 	{
+		return $this->containsCollectionInChildren($this->context->collection);
+	}
+
+	/**
+	 * @param list<Scope> $relationScopes
+	 */
+	public function select(
+		SelectQuery|RelationRef $source,
+		array $relationScopes = [],
+		?CollectionInterface $scopedRoot = null,
+	): void {
 		// A relation-only selection would otherwise retain the ORM's default star.
 		$fields = $this->fields ?: $this->context->collection->getPrimaryKey();
 		$source->select(...array_map($source->field(...), $fields));
 		foreach ($this->children as $name => $child) {
-			$child->select($source->relation($name));
+			$relRef = $source->relation($name);
+			if ($scopedRoot !== null && $relationScopes !== [] && $child->context->collection === $scopedRoot) {
+				foreach ($relationScopes as $scope) {
+					$relRef->where($scope->condition($relRef));
+				}
+			}
+			$child->select($relRef, $relationScopes, $scopedRoot);
 		}
 	}
 
-	public function export(array $row): array
-	{
-		$result = array_intersect_key($row, array_flip($this->fields));
+	/**
+	 * Export a hydrated row, stripping any internal keys added for relation correlation.
+	 *
+	 * @param array<string, mixed> $row
+	 * @param (Closure(CollectionInterface, array<string, mixed>): array<string, mixed>)|null $mapScalars
+	 * @param (Closure(object, OperationContext): void)|null $onObject
+	 * @return array<string, mixed>|object
+	 */
+	public function export(
+		array $row,
+		?Closure $mapScalars = null,
+		bool $asObject = false,
+		?Closure $onObject = null,
+	): array|object {
+		$scalars = array_intersect_key($row, array_flip($this->fields));
+		if ($mapScalars !== null && $scalars !== []) {
+			$scalars = $mapScalars($this->context->collection, $scalars);
+		}
+		$result = $scalars;
 		foreach ($this->children as $name => $child) {
 			$related = $row[$name] ?? null;
 			$result[$name] = match (true) {
 				$related === null => null,
-				$child->context->operation === Action::List => array_map($child->export(...), $related),
-				default => $child->export($related),
+				$child->context->operation === Action::List => array_map(
+					static fn (array $item): array|object => $child->export($item, $mapScalars, $asObject, $onObject),
+					$related,
+				),
+				default => $child->export($related, $mapScalars, $asObject, $onObject),
 			};
 		}
 
-		return $result;
+		if (! $asObject) {
+			return $result;
+		}
+
+		$node = (object) $result;
+		if ($onObject !== null) {
+			$onObject($node, $this->context);
+		}
+
+		return $node;
+	}
+
+	private function containsCollectionInChildren(CollectionInterface $target): bool
+	{
+		foreach ($this->children as $child) {
+			if ($child->context->collection === $target || $child->containsCollectionInChildren($target)) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

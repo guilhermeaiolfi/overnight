@@ -48,16 +48,34 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 	}
 
 	/**
-	 * Compute a hash of the current registry state to detect changes.
+	 * Compute a hash of the current registry state, behaviors, and permission operations to detect changes.
 	 */
 	protected function computeRegistryHash(): string
 	{
 		$parts = [];
+
+		$permissionFingerprints = [];
+		foreach ($this->permissionOperations as $prefix => $permission) {
+			$permissionFingerprints[$prefix] = $permission::class . '::' . $permission->name;
+		}
+		$parts[] = ['permissions', $permissionFingerprints];
+
 		foreach ($this->ormRegistry->getCollections() as $collection) {
 			$parts[] = $collection->getName();
 			$parts[] = $collection->isHidden() ? '1' : '0';
-			$usesBuiltInNestedCreate = $this->usesBuiltInNestedCreate($collection);
-			$parts[] = $usesBuiltInNestedCreate ? 'default-create' : 'custom-create';
+			$usesBuiltInCreate = $collection->metadata('gql::resolver::create') === null;
+			$usesBuiltInUpdate = $collection->metadata('gql::resolver::update') === null;
+			$parts[] = $usesBuiltInCreate ? 'default-create' : 'custom-create';
+			$parts[] = $usesBuiltInUpdate ? 'default-update' : 'custom-update';
+			$parts[] = ['behaviors', $collection->metadata('overnight.behaviors') ?? []];
+
+			if ($this->behaviors !== null && $this->permissionOperations !== []) {
+				$resolvedOps = [];
+				foreach ($this->permissionOperations as $prefix => $permission) {
+					$resolvedOps[$prefix] = $this->behaviors->operationFor($collection, $permission)?->value;
+				}
+				$parts[] = ['resolvedOps', $resolvedOps];
+			}
 
 			foreach ($collection->getFields() as $name => $field) {
 				$enumMetadata = $field->metadata('enum');
@@ -79,12 +97,14 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 			}
 
 			foreach ($collection->getRelations() as $name => $relation) {
+				$supportsNested = NestedCreateRelations::supports($relation);
 				$parts[] = [
 					'rel',
 					$name,
 					$relation->getCollectionName(),
 					$relation::class,
-					! $usesBuiltInNestedCreate || NestedCreateRelations::supports($relation) ? 'create' : 'read-only',
+					! $usesBuiltInCreate || $supportsNested ? 'create' : 'read-only',
+					! $usesBuiltInUpdate || $supportsNested ? 'update' : 'read-only',
 					$relation->getCardinality()->name,
 					$relation->isJunction() ? 'j' : 'nj',
 				];

@@ -4,617 +4,742 @@ declare(strict_types=1);
 
 namespace ON\GraphQL\Resolver;
 
+use Closure;
+use GraphQL\Type\Definition\ResolveInfo;
+use InvalidArgumentException;
 use LogicException;
+use ON\Auth\Action;
+use ON\Auth\Exception\AccessDeniedException;
+use ON\Auth\PolicyGate;
+use ON\Auth\PolicyResolver;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\FirstOfManyRelation;
+use ON\Data\Definition\Relation\HasOneRelation;
+use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\DB\DatabaseInterface;
-use ON\GraphQL\DataLoader\GenericDataLoader;
+use ON\Data\Key;
+use function ON\Data\Mapper\map;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\WireRepresentation;
+use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Representation\State\RepresentationState;
+use ON\Data\ORM\Session;
+use ON\Data\Query\Relation\RelationKeyQuery;
+use ON\Data\Query\Scope\ScopeSet;
+use ON\Data\Query\SelectQuery;
+use ON\DataIntegration\AuthorizedSelection;
+use ON\DataIntegration\BehaviorResolver;
+use ON\DataIntegration\CollectionReader;
+use ON\DataIntegration\CollectionWriter;
+use ON\DataIntegration\ExecutedWriteValidator;
+use ON\DataIntegration\OperationContext;
+use ON\DataIntegration\QueryScopePlanner;
+use ON\DataIntegration\WriteGraph;
 use ON\GraphQL\Error\GraphQLUserError;
-use PDO;
-use PDOException;
+use ON\GraphQL\GraphQLContext;
+use ON\Validation\ValidationFailedException;
+use stdClass;
 use Throwable;
+use UnitEnum;
+use WeakMap;
 
-class SqlResolver implements GraphQLResolverInterface
+/**
+ * Thin GraphQL adapter over ON\DataIntegration's shared CollectionReader, CollectionWriter,
+ * AuthorizedSelection, and WriteGraph.
+ */
+final class SqlResolver implements GraphQLResolverInterface
 {
-	protected GenericDataLoader $dataLoader;
+	private readonly CollectionReader $reader;
+	private readonly CollectionWriter $writer;
+	private readonly GraphQLQueryArguments $queryArgs;
+	private readonly GraphQLMutationInput $mutationInput;
+
+	/** @var WeakMap<object, OperationContext> */
+	private WeakMap $eagerNodes;
 
 	public function __construct(
-		protected Registry $ormRegistry,
-		protected DatabaseInterface $database,
-		protected int $defaultLimit = 100,
-		protected int $maxLimit = 1000,
+		private readonly DataRuntime $runtime,
+		private readonly PolicyGate $authorization,
+		private readonly PolicyResolver $policies,
+		private readonly BehaviorResolver $behaviors,
+		private readonly QueryScopePlanner $scopes,
+		ExecutedWriteValidator $validate,
+		int $defaultLimit = 100,
+		int $maxLimit = 1000,
 	) {
-		$this->dataLoader = new GenericDataLoader($ormRegistry);
+		$this->reader = new CollectionReader($runtime, $authorization, $policies, $behaviors, $scopes);
+		$this->writer = new CollectionWriter($authorization, $behaviors, $validate);
+		$this->queryArgs = new GraphQLQueryArguments($defaultLimit, $maxLimit);
+		$this->mutationInput = new GraphQLMutationInput();
+		$this->eagerNodes = new WeakMap();
 	}
 
-	public function resolveCollection(CollectionInterface $collection, array $args = []): array
-	{
-		$table = $collection->getTable();
-		$where = $this->buildWhereClause($collection, $args);
-		$orderBy = $this->buildOrderBy($collection, $args);
-		$pagination = $this->buildPaginationClause($args);
-
-		$quotedTable = $this->quoteIdentifier($table);
-		$selectColumns = $this->buildSelectColumns($collection);
-
-		$countSql = "SELECT COUNT(*) as cnt FROM {$quotedTable} {$where}";
-		$values = $this->extractFilterValues($collection, $args);
-
-		$countStmt = $this->database->getConnection()->prepare($countSql);
-		$countStmt->execute($values);
-		$countRow = $countStmt->fetch(PDO::FETCH_OBJ);
-		$totalCount = $countRow ? (int) $countRow->cnt : 0;
-
-		$sql = "SELECT {$selectColumns} FROM {$quotedTable} {$where} {$orderBy}{$pagination}";
-		$stmt = $this->database->getConnection()->prepare($sql);
-		$stmt->execute($values);
-		$items = $stmt->fetchAll(PDO::FETCH_OBJ) ?: [];
-
-		return [
-			'items' => $items,
-			'totalCount' => $totalCount,
-		];
-	}
-
-	public function resolveById(CollectionInterface $collection, string $id): ?object
-	{
-		$table = $collection->getTable();
-		$pkColumn = $this->getPrimaryKeyColumn($collection);
-
-		$quotedTable = $this->quoteIdentifier($table);
-		$quotedPk = $this->quoteIdentifier($pkColumn);
-		$selectColumns = $this->buildSelectColumns($collection);
-		$sql = "SELECT {$selectColumns} FROM {$quotedTable} WHERE {$quotedPk} = ?";
-
-		$stmt = $this->database->getConnection()->prepare($sql);
-		$stmt->execute([$id]);
-
-		return $stmt->fetch(PDO::FETCH_OBJ) ?: null;
-	}
-
-	public function resolveCreate(CollectionInterface $collection, array $input): ?object
-	{
-		$object = $this->insertRecord($collection, $input);
-		$this->dataLoader->clearResults();
-
-		return $object;
-	}
-
-	public function resolveUpdate(CollectionInterface $collection, string $id, array $input): ?object
-	{
-		$columnData = $this->filterWritableInput($collection, $input);
-
-		if ($columnData === []) {
-			return $this->resolveById($collection, $id);
-		}
-
-		try {
-			$table = $collection->getTable();
-			$pkColumn = $this->getPrimaryKeyColumn($collection);
-
-			$sets = [];
-			foreach (array_keys($columnData) as $column) {
-				$sets[] = $this->quoteIdentifier($column) . ' = ?';
-			}
-
-			$quotedTable = $this->quoteIdentifier($table);
-			$quotedPk = $this->quoteIdentifier($pkColumn);
-			$sql = sprintf(
-				'UPDATE %s SET %s WHERE %s = ?',
-				$quotedTable,
-				implode(', ', $sets),
-				$quotedPk
-			);
-
-			$values = array_values($columnData);
-			$values[] = $id;
-
-			$stmt = $this->database->getConnection()->prepare($sql);
-			$stmt->execute($values);
-			if ($stmt->rowCount() > 0) {
-				$this->dataLoader->clearResults();
-			}
-
-			return $this->resolveById($collection, $id);
-		} catch (PDOException $e) {
-			throw $this->convertDatabaseError($e, $collection);
-		}
-	}
-
-	public function resolveDelete(CollectionInterface $collection, string $id): ?object
-	{
-		try {
-			// Fetch the object before deleting
-			$object = $this->resolveById($collection, $id);
-
-			if ($object === null) {
-				return null;
-			}
-
-			$table = $collection->getTable();
-			$pkColumn = $this->getPrimaryKeyColumn($collection);
-
-			$quotedTable = $this->quoteIdentifier($table);
-			$quotedPk = $this->quoteIdentifier($pkColumn);
-			$sql = "DELETE FROM {$quotedTable} WHERE {$quotedPk} = ?";
-
-			$stmt = $this->database->getConnection()->prepare($sql);
-			$stmt->execute([$id]);
-
-			if ($stmt->rowCount() === 0) {
-				return null;
-			}
-
-			$this->dataLoader->clearResults();
-
-			return $object;
-		} catch (PDOException $e) {
-			throw $this->convertDatabaseError($e, $collection);
-		}
-	}
-
-	public function resolveNestedCreate(CollectionInterface $collection, array $input, array $nestedInput): ?object
-	{
-		return $this->createNestedRecords($collection, $input, $nestedInput, null);
-	}
-
-	public function resolveNestedCreateWithChildPreparation(
+	public function resolveCollection(
 		CollectionInterface $collection,
-		array $input,
-		array $nestedInput,
-		callable $prepareChild,
+		array $args = [],
+		mixed $context = null,
+		?ResolveInfo $info = null,
+	): array {
+		return $this->executeList($collection, $args, $context, $info);
+	}
+
+	public function resolveById(
+		CollectionInterface $collection,
+		string $id,
+		mixed $context = null,
+		?ResolveInfo $info = null,
 	): ?object {
-		return $this->createNestedRecords($collection, $input, $nestedInput, $prepareChild);
+		return $this->executeGet($collection, $id, $context, $info);
 	}
 
-	private function createNestedRecords(
+	public function resolveCreate(
 		CollectionInterface $collection,
 		array $input,
-		array $nestedInput,
-		?callable $prepareChild,
-	): object {
-		$relations = NestedCreateRelations::resolve($collection, $nestedInput);
-		$connection = $this->database->getConnection();
-		$savepoint = null;
-		if ($connection->inTransaction()) {
-			$savepoint = 'graphql_' . bin2hex(random_bytes(8));
-			$connection->exec("SAVEPOINT {$savepoint}");
-		} else {
-			$connection->beginTransaction();
-		}
+		mixed $context = null,
+		?ResolveInfo $info = null,
+	): ?object {
+		$user = $this->extractUser($context);
+		$data = $this->mutationInput->prepareRoot($collection, $input, allowPrimaryKey: false);
+		$operation = new OperationContext($collection, Action::Create, $user, data: $data);
 
-		try {
-			$parentId = $this->insertRecordId($collection, $input);
-			$parent = $this->resolveById($collection, $parentId);
-			if ($parent === null) {
-				throw new GraphQLUserError('Created record could not be loaded.', 'DATABASE_ERROR');
-			}
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $operation, $context, $info): ?object {
+			return $this->writer->run($operation, function (OperationContext $authorized) use ($collection, $operation, $context, $info): ?object {
+				$operation->data = $this->mutationInput->prepareNested($collection, $operation->data);
+				$touched = WriteGraph::touchedCollections($collection, $operation->data);
+				$scopes = $this->scopes->plan($this->runtime->getScopes(), $touched, $operation->user, $operation);
 
-			foreach ($relations as $relationName => $relation) {
-				$relationData = $nestedInput[$relationName];
-				$targetCollection = $relation->getCollection();
+				$session = $this->runtime->session();
+				$graph = new WriteGraph($session, $this->authorization);
+				$rootRep = $graph->stage($operation, $authorized);
+				$session->sync();
+				$rootRecord = $this->requireRecord($session, $rootRep);
+				$graph->populateRecordParents($operation);
 
-				// Cycle convention: innerKey is on source (parent), outerKey is on target (child)
-				$innerKeyColumn = $relation->getInnerField()->getColumn();
-				$outerField = $relation->getOuterField();
-				$outerKeyColumn = $outerField->getColumn();
-				$parentKeyValue = $parent->{$innerKeyColumn} ?? null;
+				$this->flushGraph($session, $operation, $scopes, $graph);
+				$this->clearLoaderResults($context);
 
-				$children = $relation->getCardinality()->isMany() ? $relationData : [$relationData];
-				foreach ($children as $childIndex => $childInput) {
-					if (! is_array($childInput)) {
-						continue;
+				$key = $this->resolveKeyAfterFlush($session, $collection, $rootRep, $rootRecord)
+					?? throw new LogicException("Unable to determine primary key after creating '{$collection->getName()}'.");
+
+				return $this->reloadAuthorized($collection, $key, $operation->user, $info);
+			});
+		});
+	}
+
+	public function resolveUpdate(
+		CollectionInterface $collection,
+		string $id,
+		array $input,
+		mixed $context = null,
+		?ResolveInfo $info = null,
+	): ?object {
+		$user = $this->extractUser($context);
+		$key = $this->mutationInput->parseKey($collection, $id);
+		$data = $this->mutationInput->prepareRoot($collection, $input, allowPrimaryKey: true);
+		$operation = new OperationContext($collection, Action::Update, $user, $key, data: $data);
+
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $key, $operation, $context, $info): ?object {
+			return $this->writer->run($operation, function (OperationContext $authorized) use ($collection, $key, $operation, $context, $info): ?object {
+				$operation->data = $this->mutationInput->prepareNested($collection, $operation->data);
+				$touched = WriteGraph::touchedCollections($collection, $operation->data);
+				$scopes = $this->scopes->plan($this->runtime->getScopes(), $touched, $operation->user, $operation);
+				$scopedRuntime = $this->runtime->withScopes($scopes);
+
+				$session = $this->runtime->session();
+				$query = $scopedRuntime->query($collection);
+				foreach (array_keys($operation->data) as $name) {
+					$relation = $collection->getRelation((string) $name);
+					if ($relation instanceof HasOneRelation) {
+						$relRef = $query->relation((string) $name);
+						$relRef->select(...array_map($relRef->field(...), $relation->getCollection()->getPrimaryKey()));
 					}
-					if ($parentKeyValue === null) {
-						throw new GraphQLUserError('Nested create requires a parent relation key.', 'INVALID_INPUT', $relation->getName());
-					}
-					$childInput[$outerField->getName()] = $parentKeyValue;
-					if ($prepareChild !== null) {
-						$prepareChild($relationName, $childIndex, $relation, $childInput);
-					}
-					$this->insertRecord($targetCollection, $childInput, [$outerKeyColumn => $parentKeyValue]);
 				}
-			}
+				$rootRep = $query->to(stdClass::class)->writable($session)->fetchOne($key);
+				if (! is_object($rootRep)) {
+					return null;
+				}
+				$rootRecord = $this->requireRecord($session, $rootRep);
 
-			$parent = $this->resolveById($collection, $parentId);
-			if ($parent === null) {
-				throw new GraphQLUserError('Created record could not be loaded.', 'DATABASE_ERROR');
-			}
+				$graph = new WriteGraph($session, $this->authorization);
 
-			if ($savepoint === null) {
-				$connection->commit();
-			} else {
-				$connection->exec("RELEASE SAVEPOINT {$savepoint}");
-			}
+				try {
+					$graph->stageIntoExisting($rootRep, $rootRecord, $operation, $authorized);
+				} catch (InvalidArgumentException $exception) {
+					throw new GraphQLUserError($exception->getMessage(), 'INVALID_INPUT', previous: $exception);
+				}
+				$session->sync();
+				$graph->populateRecordParents($operation);
 
-			$this->dataLoader->clearResults();
+				$this->flushGraph($session, $operation, $scopes, $graph);
+				$this->clearLoaderResults($context);
 
-			return $parent;
-		} catch (Throwable $e) {
-			$this->rollbackNestedCreate($connection, $savepoint);
-
-			if ($e instanceof GraphQLUserError) {
-				throw $e;
-			}
-
-			if ($e instanceof PDOException) {
-				throw $this->convertDatabaseError($e, $collection);
-			}
-
-			throw $e;
-		}
+				return $this->reloadAuthorized($collection, $key, $operation->user, $info);
+			});
+		});
 	}
 
-	private function rollbackNestedCreate(PDO $connection, ?string $savepoint): void
-	{
-		if (! $connection->inTransaction()) {
-			return;
-		}
+	public function resolveDelete(
+		CollectionInterface $collection,
+		string $id,
+		mixed $context = null,
+		?ResolveInfo $info = null,
+	): ?object {
+		$user = $this->extractUser($context);
+		$key = $this->mutationInput->parseKey($collection, $id);
+		$operation = new OperationContext($collection, Action::Delete, $user, $key);
 
-		if ($savepoint === null) {
-			$connection->rollBack();
-		} else {
-			$connection->exec("ROLLBACK TO SAVEPOINT {$savepoint}");
-			$connection->exec("RELEASE SAVEPOINT {$savepoint}");
-		}
+		return $this->executeDelete($collection, $key, $operation, $context, $info);
 	}
 
-	public function resolveRelation(mixed $source, RelationInterface $relation): mixed
-	{
-		$collection = $relation->getCollection();
+	public function resolvePerform(
+		CollectionInterface $collection,
+		UnitEnum $permission,
+		array $args = [],
+		mixed $context = null,
+		?ResolveInfo $info = null,
+	): mixed {
+		$user = $this->extractUser($context);
+		$action = $this->behaviors->operationFor($collection, $permission);
+		if ($action === null) {
+			throw GraphQLUserError::fromAccessDenied(new AccessDeniedException($user));
+		}
+
+		return match ($action) {
+			Action::List => $this->executeList($collection, $args, $context, $info, $permission),
+			Action::Get => $this->executeGet($collection, (string) ($args['id'] ?? ''), $context, $info, $permission),
+			Action::Update => $this->executePerformUpdate($collection, $permission, (string) ($args['id'] ?? ''), $context, $info),
+			Action::Delete => (function () use ($collection, $permission, $args, $user, $context, $info): ?object {
+				$key = $this->mutationInput->parseKey($collection, (string) ($args['id'] ?? ''));
+
+				return $this->executeDelete(
+					$collection,
+					$key,
+					new OperationContext($collection, Action::Delete, $user, $key, permission: $permission),
+					$context,
+					$info,
+				);
+			})(),
+			default => throw new InvalidArgumentException("Unsupported permission operation '{$action->value}' for '{$permission->name}'."),
+		};
+	}
+
+	public function resolveRelation(
+		mixed $source,
+		RelationInterface $relation,
+		mixed $context = null,
+		?ResolveInfo $info = null,
+	): mixed {
+		$target = $relation->getCollection();
 		$isSingle = $relation->getCardinality()->isSingle();
-
-		if ($collection->isHidden()) {
+		if ($target->isHidden()) {
 			return $isSingle ? null : [];
 		}
 
-		$collectionName = $collection->getName();
-		$innerKey = $relation->getInnerField()->getColumn();
-		$outerKey = $relation->getOuterField()->getColumn();
-
-		// innerKey is on the source entity, outerKey is on the target entity (Cycle convention)
-		$sourceId = is_array($source)
-			? ($source[$innerKey] ?? null)
-			: ($source->{$innerKey} ?? null);
-
-		if ($sourceId === null) {
-			return $isSingle ? null : [];
+		$name = $relation->getName();
+		if (is_object($source) && isset($this->eagerNodes[$source]) && property_exists($source, $name)) {
+			return $source->{$name};
 		}
 
-		$table = $collection->getTable();
-		$cardinality = $isSingle ? 'single' : 'many';
-		$entityKey = $collectionName . ':' . $outerKey . ':' . $cardinality;
-		$selectColumns = $this->buildSelectColumns($collection, [$outerKey]);
+		// Fallback for detached/custom-resolver parent objects or direct unit calls.
+		$parentContext = is_object($source) ? ($this->eagerNodes[$source] ?? null) : null;
+		$user = $parentContext !== null ? $parentContext->user : $this->extractUser($context);
+		$tree = SelectionExtractor::extractTree($info, $target);
+		$childContext = new OperationContext(
+			$target,
+			$isSingle ? Action::Get : Action::List,
+			$user,
+			fields: $tree['fields'] ?? ['*'],
+			parent: $parentContext,
+			relation: $name,
+		);
 
-		return $this->dataLoader->load($entityKey, $sourceId, function (array $batchKeys) use ($table, $outerKey, $isSingle, $selectColumns) {
-			$placeholders = implode(', ', array_fill(0, count($batchKeys), '?'));
-			$flatKeys = [];
-			foreach ($batchKeys as $keySet) {
-				$flatKeys[] = is_array($keySet) ? reset($keySet) : $keySet;
+		return $this->runWithErrorTranslation($target, function () use ($source, $relation, $target, $isSingle, $tree, $childContext): mixed {
+			$afterAuthorize = $this->assertCustomRelationsReadable($tree['customRelations'], $childContext->user);
+
+			if ($relation instanceof MembershipCollectionsInterface || $relation instanceof FirstOfManyRelation) {
+				return $this->resolveDetachedParentRelation($source, $relation, $childContext, $afterAuthorize);
 			}
 
-			$quotedTable = $this->quoteIdentifier($table);
-			$quotedOuterKey = $this->quoteIdentifier($outerKey);
-			$sql = "SELECT {$selectColumns} FROM {$quotedTable} WHERE {$quotedOuterKey} IN ({$placeholders})";
-			$stmt = $this->database->getConnection()->prepare($sql);
-			$stmt->execute($flatKeys);
+			$pairing = $relation->getKeyPairing();
+			$reference = $this->extractSourceFields($source, $pairing->getLeftFields());
+			if ($reference === null) {
+				$this->authorization->authorize($childContext);
 
-			$allResults = $stmt->fetchAll(PDO::FETCH_OBJ) ?: [];
-
-			$grouped = [];
-			foreach ($allResults as $row) {
-				$key = $row->{$outerKey} ?? null;
-				if ($key !== null) {
-					$grouped[(string) $key][] = $row;
-				}
+				return $isSingle ? null : [];
 			}
 
-			$results = [];
-			foreach ($flatKeys as $i => $keyValue) {
-				$rows = $grouped[(string) $keyValue] ?? [];
-				if ($isSingle) {
-					$results[$i] = $rows[0] ?? null;
-				} else {
-					$results[$i] = $rows;
-				}
-			}
+			return $this->reader->run(
+				$childContext,
+				function (SelectQuery $query, AuthorizedSelection $selection, array $relationScopes) use ($pairing, $reference, $target, $isSingle): mixed {
+					$condition = RelationKeyQuery::referencesCondition($pairing, $query, [$reference]);
+					if ($condition === null) {
+						return $isSingle ? null : [];
+					}
+					$selection->select($query, $relationScopes, $target);
+					$query->where($condition);
+					if ($isSingle) {
+						$row = $query->limit(1)->fetchOne();
 
-			return $results;
+						return is_array($row) ? $this->exportObject($selection, $row) : null;
+					}
+
+					return array_map(
+						fn (array $row): object => $this->exportObject($selection, $row),
+						$query->fetchAll(),
+					);
+				},
+				afterAuthorize: $afterAuthorize,
+			);
 		});
 	}
 
 	public function clearCache(): void
 	{
-		$this->dataLoader->clear();
+		$this->eagerNodes = new WeakMap();
 	}
 
 	/**
-	 * @param array<string, mixed> $forcedColumns Column name => value enforced internally (e.g. parent FK on nested create)
+	 * @internal Used by GraphQLRegistryGenerator to resolve parent OperationContext for custom field/relation resolvers.
 	 */
-	protected function insertRecord(CollectionInterface $collection, array $input, array $forcedColumns = []): ?object
+	public function getNodeOperationContext(object $node): ?OperationContext
 	{
-		$id = $this->insertRecordId($collection, $input, $forcedColumns);
-
-		try {
-			return $this->resolveById($collection, $id);
-		} catch (PDOException $e) {
-			throw $this->convertDatabaseError($e, $collection);
-		}
-	}
-
-	private function insertRecordId(CollectionInterface $collection, array $input, array $forcedColumns = []): string
-	{
-		$columnData = $this->filterWritableInput($collection, $input);
-
-		foreach ($forcedColumns as $column => $value) {
-			$columnData[$column] = $value;
-		}
-
-		if ($columnData === []) {
-			throw new GraphQLUserError('No valid fields provided.', 'INVALID_INPUT');
-		}
-
-		try {
-			$table = $collection->getTable();
-			$columns = array_keys($columnData);
-			$quotedColumns = array_map(fn (string $col) => $this->quoteIdentifier($col), $columns);
-			$placeholders = array_fill(0, count($columns), '?');
-
-			$quotedTable = $this->quoteIdentifier($table);
-			$sql = sprintf(
-				'INSERT INTO %s (%s) VALUES (%s)',
-				$quotedTable,
-				implode(', ', $quotedColumns),
-				implode(', ', $placeholders)
-			);
-
-			$connection = $this->database->getConnection();
-			$stmt = $connection->prepare($sql);
-			$stmt->execute(array_values($columnData));
-
-			return (string) $connection->lastInsertId();
-		} catch (PDOException $e) {
-			throw $this->convertDatabaseError($e, $collection);
-		}
+		return $this->eagerNodes[$node] ?? null;
 	}
 
 	/**
-	 * Whitelist input keys strictly against non-hidden, non-PK collection fields
-	 * and map each field name to its backing database column.
-	 *
+	 * @param array<string, mixed> $args
+	 * @return array{items: list<object>, totalCount: int}
+	 */
+	private function executeList(
+		CollectionInterface $collection,
+		array $args,
+		mixed $context,
+		?ResolveInfo $info,
+		?UnitEnum $permission = null,
+	): array {
+		$user = $this->extractUser($context);
+		$conn = SelectionExtractor::extractConnectionSelection($info, $collection);
+		$fields = $info === null ? ['*'] : ($conn['items'] ?? []);
+		if ($permission !== null) {
+			$this->assertNoSelfM2M($collection, $fields);
+		}
+
+		$operation = new OperationContext($collection, Action::List, $user, fields: $fields, permission: $permission);
+
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $args, $info, $conn, $operation): array {
+			return $this->reader->run(
+				$operation,
+				function (SelectQuery $query, AuthorizedSelection $selection, array $relationScopes) use ($collection, $args, $info, $conn): array {
+					$this->queryArgs->applyFilters($query, $collection, $args);
+					$totalCount = $conn['totalCount'] ? $query->count() : 0;
+
+					if ($info !== null && $conn['items'] === null) {
+						return ['items' => [], 'totalCount' => $totalCount];
+					}
+
+					$selection->select($query, $relationScopes, $collection);
+					$this->queryArgs->applyOrderAndPagination($query, $collection, $args);
+
+					$items = array_map(
+						fn (array $row): object => $this->exportObject($selection, $row),
+						$query->fetchAll(),
+					);
+
+					return ['items' => $items, 'totalCount' => $totalCount];
+				},
+				afterAuthorize: function (AuthorizedSelection $selection, array $readable) use ($collection, $args, $conn, $operation): void {
+					$this->queryArgs->assertReadable($collection, $args, $readable, $operation->user);
+					($this->assertCustomRelationsReadable($conn['customRelations'], $operation->user))($selection, $readable);
+				},
+			);
+		});
+	}
+
+	private function executeGet(
+		CollectionInterface $collection,
+		string $id,
+		mixed $context,
+		?ResolveInfo $info,
+		?UnitEnum $permission = null,
+	): ?object {
+		$user = $this->extractUser($context);
+		$key = $this->mutationInput->parseKey($collection, $id);
+		$tree = SelectionExtractor::extractTree($info, $collection);
+		$fields = $tree['fields'] ?? ['*'];
+		if ($permission !== null) {
+			$this->assertNoSelfM2M($collection, $fields);
+		}
+
+		$operation = new OperationContext($collection, Action::Get, $user, $key, fields: $fields, permission: $permission);
+
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $key, $tree, $operation): ?object {
+			return $this->reader->run(
+				$operation,
+				function (SelectQuery $query, AuthorizedSelection $selection, array $relationScopes) use ($collection, $key): ?object {
+					$selection->select($query, $relationScopes, $collection);
+					$row = $query->fetchOne($key);
+
+					return is_array($row) ? $this->exportObject($selection, $row) : null;
+				},
+				afterAuthorize: $this->assertCustomRelationsReadable($tree['customRelations'], $operation->user),
+			);
+		});
+	}
+
+	private function executePerformUpdate(
+		CollectionInterface $collection,
+		UnitEnum $permission,
+		string $id,
+		mixed $context,
+		?ResolveInfo $info,
+	): ?object {
+		$user = $this->extractUser($context);
+		$key = $this->mutationInput->parseKey($collection, $id);
+		$operation = new OperationContext($collection, Action::Update, $user, $key, permission: $permission);
+
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $permission, $key, $operation, $context, $info): ?object {
+			return $this->writer->run($operation, function () use ($collection, $permission, $key, $operation, $context, $info): ?object {
+				if ($operation->data === []) {
+					throw new LogicException("Behavior permission '{$permission->name}' must supply write data.");
+				}
+				foreach (array_keys($operation->data) as $name) {
+					if (! $collection->hasField((string) $name)) {
+						throw new InvalidArgumentException("Behavior permission '{$permission->name}' does not support nested relation writes.");
+					}
+				}
+
+				$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $operation->user, $operation);
+				$scopedRuntime = $this->runtime->withScopes($scopes);
+
+				$session = $this->runtime->session();
+				$rootRep = $scopedRuntime->query($collection)->to(stdClass::class)->writable($session)->fetchOne($key);
+				if (! is_object($rootRep)) {
+					return null;
+				}
+				foreach ($operation->data as $fieldName => $value) {
+					$rootRep->{$fieldName} = $value;
+				}
+
+				$this->writer->flush($session, $operation, $scopes, validateDraft: true);
+				$this->clearLoaderResults($context);
+
+				return $this->reloadAuthorized($collection, $key, $operation->user, $info);
+			});
+		});
+	}
+
+	private function executeDelete(
+		CollectionInterface $collection,
+		Key $key,
+		OperationContext $operation,
+		mixed $context,
+		?ResolveInfo $info,
+	): ?object {
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $key, $operation, $context, $info): ?object {
+			return $this->writer->run($operation, function () use ($collection, $key, $operation, $context, $info): ?object {
+				$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $operation->user, $operation);
+				$scopedRuntime = $this->runtime->withScopes($scopes);
+
+				$session = $this->runtime->session();
+				$rootRep = $scopedRuntime->query($collection)->to(stdClass::class)->writable($session)->fetchOne($key);
+				if (! is_object($rootRep)) {
+					return null;
+				}
+				$rootRecord = $this->requireRecord($session, $rootRep);
+				$snapshot = $this->buildPreDeleteSnapshot($collection, $key, $rootRecord->getOriginalValues(), $operation->user, $info);
+
+				$session->remove($rootRep);
+				$this->writer->flush($session, $operation, $scopes, validateDraft: false);
+				$this->clearLoaderResults($context);
+
+				return $snapshot;
+			});
+		});
+	}
+
+	/**
+	 * @param array<string, mixed> $originalRow
+	 */
+	private function buildPreDeleteSnapshot(
+		CollectionInterface $collection,
+		Key $key,
+		array $originalRow,
+		mixed $user,
+		?ResolveInfo $info,
+	): ?object {
+		if (! $this->authorization->can(new OperationContext($collection, Action::Get, $user, $key))) {
+			return null;
+		}
+
+		$tree = SelectionExtractor::extractTree($info, $collection);
+		$fields = $tree['fields'] ?? ['*'];
+		$hasNested = array_filter($fields, static fn (mixed $v, int|string $k): bool => is_string($k), ARRAY_FILTER_USE_BOTH) !== [];
+		if ($hasNested) {
+			$loaded = $this->reloadAuthorized($collection, $key, $user, $info);
+			if ($loaded !== null) {
+				return $loaded;
+			}
+		}
+
+		$getContext = new OperationContext($collection, Action::Get, $user, $key, fields: $fields);
+		$this->authorization->authorize($getContext);
+		$readable = $this->policies->readableFields($getContext);
+		$selection = new AuthorizedSelection($getContext, $this->authorization, $this->policies);
+		($this->assertCustomRelationsReadable($tree['customRelations'], $user))($selection, $readable);
+
+		return $this->exportObject($selection, $originalRow);
+	}
+
+	private function reloadAuthorized(
+		CollectionInterface $collection,
+		Key $key,
+		mixed $user,
+		?ResolveInfo $info,
+	): ?object {
+		$tree = SelectionExtractor::extractTree($info, $collection);
+		$reloaded = $this->reader->reload(
+			$collection,
+			$key,
+			$user,
+			fields: $tree['fields'] ?? ['*'],
+			mapScalars: $this->wireMapper(...),
+			asObject: true,
+			onObject: $this->rememberNode(...),
+			afterAuthorize: $this->assertCustomRelationsReadable($tree['customRelations'], $user),
+		);
+
+		return is_object($reloaded) ? $reloaded : null;
+	}
+
+	private function flushGraph(
+		Session $session,
+		OperationContext $operation,
+		ScopeSet $scopes,
+		WriteGraph $graph,
+	): void {
+		$pathsByHash = $graph->pathsByHash();
+
+		$mapException = static function (ValidationFailedException $exception, ?string $stateHash) use ($pathsByHash): GraphQLUserError {
+			$prefix = $stateHash !== null ? ($pathsByHash[$stateHash] ?? '') : '';
+			if ($prefix === '') {
+				return GraphQLUserError::validationFailed($exception->getErrors());
+			}
+			$prefixed = [];
+			foreach ($exception->getErrors() as $field => $messages) {
+				$prefixed["{$prefix}.{$field}"] = $messages;
+			}
+
+			return GraphQLUserError::validationFailed($prefixed);
+		};
+
+		$this->writer->flush(
+			$session,
+			$operation,
+			$scopes,
+			validateDraft: true,
+			mapException: $mapException,
+		);
+	}
+
+	/**
+	 * @param Closure(AuthorizedSelection, list<string>): void $afterAuthorize
+	 */
+	private function resolveDetachedParentRelation(
+		mixed $source,
+		RelationInterface $relation,
+		OperationContext $childContext,
+		Closure $afterAuthorize,
+	): mixed {
+		$parent = $relation->getParent();
+		if (! $parent instanceof CollectionInterface) {
+			throw new LogicException("Relation '{$relation->getName()}' has no parent collection.");
+		}
+		$isSingle = $relation->getCardinality()->isSingle();
+		$parentValues = $this->extractSourceFields($source, $parent->getPrimaryKey());
+		if ($parentValues === null) {
+			$this->authorization->authorize($childContext);
+
+			return $isSingle ? null : [];
+		}
+
+		return $this->reader->run(
+			$childContext,
+			function (SelectQuery $targetQuery, AuthorizedSelection $selection) use ($parent, $parentValues, $relation, $childContext, $isSingle): mixed {
+				$collections = [$parent, ...iterator_to_array($selection->collections(), false)];
+				if ($relation instanceof MembershipCollectionsInterface) {
+					array_push($collections, ...$relation->getMembershipCollections());
+				}
+				$scopes = $this->scopes->plan($this->runtime->getScopes(), $collections, $childContext->user);
+				$parentQuery = $this->runtime->withScopes($scopes)->query($parent);
+				$parentQuery->select(...array_map($parentQuery->field(...), $parent->getPrimaryKey()));
+				$selection->select($parentQuery->relation($relation->getName()));
+				$row = $parentQuery->fetchOne($parent->getKey($parentValues));
+				$related = is_array($row) ? ($row[$relation->getName()] ?? null) : null;
+
+				if ($isSingle) {
+					return is_array($related) ? $this->exportObject($selection, $related) : null;
+				}
+
+				return is_array($related)
+					? array_map(fn (array $item): object => $this->exportObject($selection, $item), $related)
+					: [];
+			},
+			afterAuthorize: $afterAuthorize,
+		);
+	}
+
+	private function requireRecord(Session $session, object $representation): RecordState
+	{
+		return $session->getRepresentations()->get($representation)?->getSingleRecord()
+			?? throw new LogicException('Unable to resolve Session record for staged representation.');
+	}
+
+	private function resolveKeyAfterFlush(
+		Session $session,
+		CollectionInterface $collection,
+		object $representation,
+		RecordState $record,
+	): ?Key {
+		if ($record->hasKey()) {
+			return $record->getKey();
+		}
+
+		$repState = $session->getRepresentations()->get($representation);
+		if ($repState instanceof RepresentationState) {
+			foreach ($repState->getRecordsForCollection($collection) as $candidate) {
+				if ($candidate->hasKey()) {
+					return $candidate->getKey();
+				}
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * @param array<string, mixed> $row
+	 */
+	private function exportObject(AuthorizedSelection $selection, array $row): object
+	{
+		$exported = $selection->export($row, $this->wireMapper(...), asObject: true, onObject: $this->rememberNode(...));
+		assert(is_object($exported));
+
+		return $exported;
+	}
+
+	/**
+	 * @param array<string, mixed> $scalars
 	 * @return array<string, mixed>
 	 */
-	protected function filterWritableInput(CollectionInterface $collection, array $input): array
+	private function wireMapper(CollectionInterface $collection, array $scalars): array
 	{
-		$columnData = [];
+		return map($scalars)
+			->args($collection)
+			->from(PhpRepresentation::class)
+			->as(WireRepresentation::class)
+			->to([]);
+	}
 
-		foreach ($input as $fieldName => $value) {
-			if (! is_string($fieldName) || ! $collection->getFields()->has($fieldName)) {
-				continue;
-			}
-
-			$field = $collection->getFields()->get($fieldName);
-			if ($field->isPrimaryKey() || $field->isHidden()) {
-				continue;
-			}
-
-			$columnData[$field->getColumn()] = $value;
-		}
-
-		return $columnData;
+	private function rememberNode(object $node, OperationContext $context): void
+	{
+		$this->eagerNodes[$node] = $context;
 	}
 
 	/**
-	 * Build an explicit SELECT column list containing only non-hidden fields
-	 * plus relation inner keys and any extra required columns (e.g. relation outerKey).
-	 *
-	 * @param list<string> $extraColumns
+	 * @param list<string> $customRelations
+	 * @return Closure(AuthorizedSelection, list<string>): void
 	 */
-	protected function buildSelectColumns(CollectionInterface $collection, array $extraColumns = []): string
+	private function assertCustomRelationsReadable(array $customRelations, mixed $user): Closure
 	{
-		$columns = [];
-
-		foreach ($collection->getFields() as $field) {
-			if (! $field->isHidden()) {
-				$columns[$field->getColumn()] = true;
-			}
-		}
-
-		foreach ($collection->getRelations() as $relation) {
-			$target = $this->ormRegistry->getCollection($relation->getCollectionName());
-			if ($target !== null && $target->isHidden()) {
-				continue;
-			}
-
-			try {
-				$innerKeys = $relation->getInnerKeys();
-			} catch (LogicException $error) {
-				if ($relation->metadata('gql::resolver') === null) {
-					throw $error;
-				}
-
-				continue;
-			}
-
-			foreach ($innerKeys as $innerKeyName) {
-				if ($collection->getFields()->has($innerKeyName)) {
-					$columns[$collection->getFields()->get($innerKeyName)->getColumn()] = true;
+		return static function (AuthorizedSelection $selection, array $readable) use ($customRelations, $user): void {
+			foreach ($customRelations as $relationName) {
+				if (! in_array($relationName, $readable, true)) {
+					throw new AccessDeniedException($user);
 				}
 			}
-		}
-
-		foreach ($extraColumns as $extra) {
-			if ($extra !== '') {
-				$columns[$extra] = true;
-			}
-		}
-
-		if ($columns === []) {
-			$columns[$this->getPrimaryKeyColumn($collection)] = true;
-		}
-
-		return implode(', ', array_map(
-			fn (string $col) => $this->quoteIdentifier($col),
-			array_keys($columns)
-		));
+		};
 	}
 
-	protected function buildPaginationClause(array $args): string
+	/**
+	 * @param array<int|string, mixed> $fields
+	 */
+	private function assertNoSelfM2M(CollectionInterface $collection, array $fields): void
 	{
-		$limit = null;
-
-		if (isset($args['limit'])) {
-			$limit = max(0, (int) $args['limit']);
-			if ($this->maxLimit > 0) {
-				$limit = min($limit, $this->maxLimit);
-			}
-		} elseif ($this->defaultLimit > 0) {
-			$limit = $this->maxLimit > 0
-				? min($this->defaultLimit, $this->maxLimit)
-				: $this->defaultLimit;
-		} elseif ($this->maxLimit > 0) {
-			$limit = $this->maxLimit;
-		}
-
-		$offset = isset($args['offset']) ? max(0, (int) $args['offset']) : null;
-
-		// SQLite and MySQL reject OFFSET without LIMIT
-		if ($offset !== null && $limit === null) {
-			$limit = PHP_INT_MAX;
-		}
-
-		$clause = '';
-		if ($limit !== null) {
-			$clause .= ' LIMIT ' . $limit;
-		}
-		if ($offset !== null) {
-			$clause .= ' OFFSET ' . $offset;
-		}
-
-		return $clause;
-	}
-
-	protected function quoteIdentifier(string $identifier): string
-	{
-		$sanitized = preg_replace('/[^a-zA-Z0-9_.]/', '', $identifier);
-
-		return "`{$sanitized}`";
-	}
-
-	protected function getFilterableFields(CollectionInterface $collection): array
-	{
-		$fields = [];
-		foreach ($collection->getFields() as $name => $field) {
-			if (! $field->isPrimaryKey() && ! $field->isHidden() && $field->isFilterable()) {
-				$fields[$name] = $field;
-			}
-		}
-
-		return $fields;
-	}
-
-	protected function buildWhereClause(CollectionInterface $collection, array $args): string
-	{
-		if (empty($args)) {
-			return '';
-		}
-
-		$conditions = [];
-		$filterableFields = $this->getFilterableFields($collection);
-
-		foreach ($args as $argName => $value) {
-			if (isset($filterableFields[$argName])) {
-				$column = $this->quoteIdentifier($filterableFields[$argName]->getColumn());
-				$operator = is_string($value) && str_contains($value, '%') ? 'LIKE' : '=';
-				$conditions[] = "{$column} {$operator} ?";
-			}
-		}
-
-		return empty($conditions) ? '' : 'WHERE ' . implode(' AND ', $conditions);
-	}
-
-	protected function buildOrderBy(CollectionInterface $collection, array $args): string
-	{
-		$sort = $args['sort'] ?? null;
-		$order = $args['order'] ?? 'ASC';
-
-		if (! is_string($sort) || $sort === '') {
-			return '';
-		}
-
-		$validFields = [];
-		foreach ($collection->getFields() as $name => $field) {
-			if ($field->isHidden()) {
+		foreach ($fields as $key => $value) {
+			if (! is_string($key)) {
 				continue;
 			}
-			$validFields[$name] = $field->getColumn();
+			$relation = $collection->getRelation($key);
+			if ($relation instanceof MembershipCollectionsInterface && $relation->getCollection() === $collection) {
+				throw new GraphQLUserError(
+					'Self-referencing many-to-many relations cannot be traversed from a custom-permission root.',
+					'INVALID_OPERATION',
+					$key,
+				);
+			}
 		}
-
-		if (! isset($validFields[$sort])) {
-			return '';
-		}
-
-		$column = $validFields[$sort];
-		$order = is_string($order) && strtoupper($order) === 'DESC' ? 'DESC' : 'ASC';
-
-		return 'ORDER BY ' . $this->quoteIdentifier($column) . " {$order}";
 	}
 
-	protected function extractFilterValues(CollectionInterface $collection, array $args): array
+	/**
+	 * @param list<string> $fieldNames
+	 * @return array<string, mixed>|null
+	 */
+	private function extractSourceFields(mixed $source, array $fieldNames): ?array
 	{
-		$filterableFields = $this->getFilterableFields($collection);
 		$values = [];
-		foreach ($args as $argName => $value) {
-			if (isset($filterableFields[$argName])) {
-				$values[] = $value;
+		foreach ($fieldNames as $field) {
+			$value = is_array($source) ? ($source[$field] ?? null) : (is_object($source) ? ($source->{$field} ?? null) : null);
+			if ($value === null) {
+				return null;
 			}
+			$values[$field] = $value;
 		}
 
 		return $values;
 	}
 
-	protected function getPrimaryKeyColumn(CollectionInterface $collection): string
+	private function extractUser(mixed $context): mixed
 	{
-		return $collection->getPrimaryKeyFields()[0]->getColumn();
+		if ($context instanceof GraphQLContext) {
+			return $context->getUser();
+		}
+		if (is_array($context) && array_key_exists('user', $context)) {
+			return $context['user'];
+		}
+
+		return null;
 	}
 
-	protected function convertDatabaseError(PDOException $e, CollectionInterface $collection): GraphQLUserError
+	private function clearLoaderResults(mixed $context): void
 	{
-		$message = $e->getMessage();
+		if ($context instanceof GraphQLContext) {
+			$context->clearDataLoaderResults();
+		}
+	}
 
-		// Detect common database errors
-		if (str_contains($message, 'UNIQUE constraint') || str_contains($message, 'Duplicate entry')) {
-			// Try to extract the field name
-			if (preg_match('/column[s]?\s+[`\']?(\w+)/i', $message, $matches)) {
-				return new GraphQLUserError(
-					"A record with this {$matches[1]} already exists.",
-					'DUPLICATE',
-					$matches[1],
-					$e
-				);
+	/**
+	 * @template T
+	 * @param callable(): T $callback
+	 * @return T
+	 */
+	private function runWithErrorTranslation(CollectionInterface $collection, callable $callback): mixed
+	{
+		try {
+			return $callback();
+		} catch (GraphQLUserError $exception) {
+			throw $exception;
+		} catch (AccessDeniedException $exception) {
+			throw GraphQLUserError::fromAccessDenied($exception);
+		} catch (ValidationFailedException $exception) {
+			throw GraphQLUserError::validationFailed($exception->getErrors());
+		} catch (Throwable $exception) {
+			$mapped = GraphQLUserError::databaseConstraint($exception, $collection);
+			if ($mapped !== null) {
+				throw $mapped;
 			}
 
-			return new GraphQLUserError('A record with these values already exists.', 'DUPLICATE', null, $e);
+			throw $exception;
 		}
-
-		if (str_contains($message, 'NOT NULL constraint') || str_contains($message, 'cannot be null')) {
-			if (preg_match('/[`\']?(\w+)[`\']?\s+(?:cannot be null|NOT NULL)/i', $message, $matches)) {
-				return new GraphQLUserError(
-					"The field {$matches[1]} is required.",
-					'REQUIRED_FIELD',
-					$matches[1],
-					$e
-				);
-			}
-
-			return new GraphQLUserError('A required field is missing.', 'REQUIRED_FIELD', null, $e);
-		}
-
-		if (str_contains($message, 'FOREIGN KEY constraint')) {
-			return new GraphQLUserError('Referenced record does not exist.', 'FOREIGN_KEY_VIOLATION', null, $e);
-		}
-
-		return new GraphQLUserError('Database operation failed.', 'DATABASE_ERROR', null, $e);
 	}
 }

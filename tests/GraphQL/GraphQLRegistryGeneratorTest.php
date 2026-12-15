@@ -7,20 +7,20 @@ namespace Tests\ON\GraphQL;
 use GraphQL\GraphQL;
 use GraphQL\Type\Definition\EnumType;
 use GraphQL\Type\Schema;
-use ON\Data\Definition\Collection\Collection;
-use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Auth\AbstractPolicy;
+use ON\Auth\AllowAllPolicy;
+use ON\Auth\PolicyGate;
+use ON\Auth\PolicyResolver;
+use ON\Auth\User\StandardUser;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\Data\Definition\Relation\RelationInterface;
+use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\OperationContext;
 use ON\GraphQL\CachedGraphQLRegistryGenerator;
-use ON\GraphQL\Event\BeforeMutation;
 use ON\GraphQL\GraphQLRegistryGenerator;
-use ON\GraphQL\Resolver\GraphQLResolverInterface;
-use ON\GraphQL\Resolver\SqlResolver;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use Psr\EventDispatcher\EventDispatcherInterface;
 use RuntimeException;
 use stdClass;
 use Tests\ON\GraphQL\Support\GraphQLTestFixtures;
@@ -102,6 +102,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$schema = $generator->generate();
 
 		$this->assertInstanceOf(Schema::class, $schema);
+		$this->assertArrayNotHasKey('hidden', $schema->getQueryType()->getFields());
 	}
 
 	public function testCollectionWithMetadataResolver(): void
@@ -221,13 +222,13 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->assertArrayHasKey('delete_user', $mutationFields);
 	}
 
-	public function testCustomResolverIsCalled(): void
+	public function testCustomResolverIsCalledWhenPolicyAllows(): void
 	{
 		$called = false;
-		$customResolver = function ($args, $container) use (&$called) {
+		$customResolver = function ($args, $context) use (&$called) {
 			$called = true;
 
-			return [];
+			return ['items' => [], 'totalCount' => 0];
 		};
 
 		$this->registry->collection('user')
@@ -236,14 +237,13 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->metadata('gql::resolver::findAll', $customResolver)
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry)->generate();
 
 		$queryType = $schema->getQueryType();
 		$userField = $queryType->getField('user');
 
 		$resolver = $userField->resolveFn;
-		$result = $resolver(null, [], null);
+		$resolver(null, [], null);
 
 		$this->assertTrue($called);
 	}
@@ -251,7 +251,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 	public function testCreateMutationWithCustomResolver(): void
 	{
 		$called = false;
-		$customResolver = function ($args, $container) use (&$called) {
+		$customResolver = function ($args, $context) use (&$called) {
 			$called = true;
 
 			return new stdClass();
@@ -263,121 +263,34 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->metadata('gql::resolver::create', $customResolver)
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry)->generate();
 
 		$mutationType = $schema->getMutationType();
 		$createField = $mutationType->getField('create_user');
 
 		$resolver = $createField->resolveFn;
-		$resolver(null, ['input' => '{}'], null);
+		$resolver(null, ['input' => []], null);
 
 		$this->assertTrue($called);
 	}
 
-	public function testResolveCollectionWithoutDatabaseThrowsException(): void
-	{
-		$this->registry->collection('user')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->end()
-			->field('name', 'string')->type('string')->end()
-			->end();
-
-		$generator = new GraphQLRegistryGenerator($this->registry);
-		$schema = $generator->generate();
-
-		$queryType = $schema->getQueryType();
-		$userField = $queryType->getField('user');
-
-		$this->expectException(RuntimeException::class);
-		$this->expectExceptionMessage('No resolver configured');
-
-		$resolver = $userField->resolveFn;
-		$resolver(null, [], null);
-	}
-
-	public function testResolveByIdWithoutDatabaseThrowsException(): void
-	{
-		$this->registry->collection('user')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->end()
-			->field('name', 'string')->type('string')->end()
-			->end();
-
-		$generator = new GraphQLRegistryGenerator($this->registry);
-		$schema = $generator->generate();
-
-		$queryType = $schema->getQueryType();
-		$userField = $queryType->getField('user_by_id');
-
-		$this->expectException(RuntimeException::class);
-		$this->expectExceptionMessage('No resolver configured');
-
-		$resolver = $userField->resolveFn;
-		$resolver(null, ['id' => '1'], null);
-	}
-
-	public function testResolveCreateWithoutDatabaseWithCustomResolver(): void
+	public function testResolveCreateUpdateDeleteWithoutDatabaseWithCustomResolvers(): void
 	{
 		$this->registry->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
 			->field('name', 'string')->type('string')->end()
 			->metadata('gql::resolver::create', fn () => null)
-			->end();
-
-		$generator = new GraphQLRegistryGenerator($this->registry);
-		$schema = $generator->generate();
-
-		$mutationType = $schema->getMutationType();
-		$createField = $mutationType->getField('create_user');
-
-		$resolver = $createField->resolveFn;
-		$result = $resolver(null, ['input' => '{"name":"John"}'], null);
-
-		$this->assertNull($result);
-	}
-
-	public function testResolveUpdateWithoutDatabaseWithCustomResolver(): void
-	{
-		$this->registry->collection('user')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->end()
-			->field('name', 'string')->type('string')->end()
 			->metadata('gql::resolver::update', fn () => null)
-			->end();
-
-		$generator = new GraphQLRegistryGenerator($this->registry);
-		$schema = $generator->generate();
-
-		$mutationType = $schema->getMutationType();
-		$updateField = $mutationType->getField('update_user');
-
-		$resolver = $updateField->resolveFn;
-		$result = $resolver(null, ['id' => '1', 'input' => '{"name":"John"}'], null);
-
-		$this->assertNull($result);
-	}
-
-	public function testResolveDeleteWithoutDatabaseWithCustomResolver(): void
-	{
-		$this->registry->collection('user')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->end()
-			->field('name', 'string')->type('string')->end()
 			->metadata('gql::resolver::delete', fn () => null)
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
-		$schema = $generator->generate();
-
+		$schema = $this->createGenerator($this->registry)->generate();
 		$mutationType = $schema->getMutationType();
-		$deleteField = $mutationType->getField('delete_user');
 
-		$resolver = $deleteField->resolveFn;
-		$result = $resolver(null, ['id' => '1'], null);
-
-		$this->assertNull($result);
+		$this->assertNull(($mutationType->getField('create_user')->resolveFn)(null, ['input' => ['name' => 'John']], null));
+		$this->assertNull(($mutationType->getField('update_user')->resolveFn)(null, ['id' => '1', 'input' => ['name' => 'John']], null));
+		$this->assertNull(($mutationType->getField('delete_user')->resolveFn)(null, ['id' => '1'], null));
 	}
 
 	public function testFilterableFieldsAreAddedAsQueryArgs(): void
@@ -440,7 +353,6 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$idField = $fieldsArray['id'];
 		$nameField = $fieldsArray['name'];
 
-		// ON\Data keeps filterable=true by default; GraphQL excludes PKs via isPrimaryKey().
 		$this->assertTrue($idField->isPrimaryKey());
 		$this->assertTrue($idField->isFilterable());
 		$this->assertFalse($nameField->isPrimaryKey());
@@ -452,83 +364,6 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$argNames = array_map(static fn ($arg) => $arg->name, $userArgs);
 		$this->assertNotContains('id', $argNames);
 		$this->assertContains('name', $argNames);
-	}
-
-	public function testBeforeMutationEventIsDispatched(): void
-	{
-		$this->registry->collection('user')
-			->primaryKey('id')
-			->field('id', 'int')->type('int')->end()
-			->field('name', 'string')->type('string')->end()
-			->end();
-
-		$eventDispatched = false;
-		$dispatcher = new class ($eventDispatched) implements EventDispatcherInterface {
-			public function __construct(private bool &$dispatched)
-			{
-			}
-
-			public function dispatch(object $event): object
-			{
-				if ($event instanceof BeforeMutation) {
-					$this->dispatched = true;
-				}
-
-				return $event;
-			}
-		};
-
-		// Create a mock resolver that returns a stdClass
-		$mockResolver = new class () implements GraphQLResolverInterface {
-			public function resolveCollection(CollectionInterface $c, array $a = []): array
-			{
-				return ['items' => [], 'totalCount' => 0];
-			}
-
-			public function resolveById(CollectionInterface $c, string $id): ?object
-			{
-				return null;
-			}
-
-			public function resolveCreate(CollectionInterface $c, array $input): ?object
-			{
-				return (object) $input;
-			}
-
-			public function resolveUpdate(CollectionInterface $c, string $id, array $input): ?object
-			{
-				return null;
-			}
-
-			public function resolveDelete(CollectionInterface $c, string $id): ?object
-			{
-				return null;
-			}
-
-			public function resolveNestedCreate(CollectionInterface $c, array $input, array $nested): ?object
-			{
-				return null;
-			}
-
-			public function resolveRelation(mixed $source, RelationInterface $r): mixed
-			{
-				return null;
-			}
-
-			public function clearCache(): void
-			{
-			}
-		};
-
-		$generator = new GraphQLRegistryGenerator($this->registry, $mockResolver, $dispatcher);
-		$schema = $generator->generate();
-
-		$mutationType = $schema->getMutationType();
-		$createField = $mutationType->getField('create_user');
-		$resolver = $createField->resolveFn;
-		$resolver(null, ['input' => ['name' => 'Test']], null);
-
-		$this->assertTrue($eventDispatched);
 	}
 
 	public function testEnumFieldGeneratesEnumType(): void
@@ -551,7 +386,6 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$statusField = $postType->getField('status');
 		$statusType = $statusField->getType();
 
-		// Should be an EnumType, not String
 		$this->assertInstanceOf(EnumType::class, $statusType);
 		$this->assertSame('StatusEnum', $statusType->name);
 
@@ -583,7 +417,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->assertArrayNotHasKey('profile', $create->args[0]->getType()->getWrappedType()->getFields());
 	}
 
-	public function testGeneratedNestedCreateInputsOnlyExposeOwnedRelations(): void
+	public function testGeneratedNestedCreateInputsExposePersistencePlannedRelationsAndExcludeDerivedOnes(): void
 	{
 		$this->registry->collection('post')
 			->primaryKey('id')->field('id', 'int')->end()
@@ -616,18 +450,21 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->through('membership')->innerKey('user_id')->outerKey('department_id')->end()
 			->end();
 
-		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+		$this->allowAllCollections($this->registry);
+		$policies = new PolicyResolver($this->createTestContainer());
+		$generator = new CachedGraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies);
 		$schema = $generator->generate();
 		$create = $schema->getMutationType()->getField('create_user');
 		$inputFields = $create->args[0]->getType()->getWrappedType()->getFields();
 		$outputFields = $create->getType()->getFields();
 
-		$this->assertArrayHasKey('posts', $inputFields);
-		$this->assertArrayHasKey('profile', $inputFields);
-		foreach (['department', 'latest_post', 'departments'] as $readOnlyRelation) {
-			$this->assertArrayNotHasKey($readOnlyRelation, $inputFields);
-			$this->assertArrayHasKey($readOnlyRelation, $outputFields);
+		foreach (['posts', 'profile', 'department', 'departments'] as $writableRelation) {
+			$this->assertArrayHasKey($writableRelation, $inputFields);
+			$this->assertArrayHasKey($writableRelation, $outputFields);
 		}
+		// Derived FirstOfMany relation stays read-only on built-in inputs
+		$this->assertArrayNotHasKey('latest_post', $inputFields);
+		$this->assertArrayHasKey('latest_post', $outputFields);
 
 		$user->metadata('gql::resolver::create', static fn (array $args) => (object) [
 			'id' => 10,
@@ -660,7 +497,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->assertSame('open', $schema->getType('TicketStatusEnum')->getValues()[0]->value);
 	}
 
-	public function testAuthorizationRunsBeforeCustomRelationResolvers(): void
+	public function testPolicyGateRunsBeforeCustomRelationResolvers(): void
 	{
 		$this->registry->collection('profile')
 			->primaryKey('id')->field('id', 'int')->end()
@@ -678,16 +515,28 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			})
 			->end()
 			->end();
-		$generator = new GraphQLRegistryGenerator(
-			$this->registry,
-			authorizer: static fn (Collection $collection, string $operation): bool => $operation !== 'relation',
-		);
 
-		$result = GraphQL::executeQuery($generator->generate(), '{ user_by_id(id: "1") { id profile { id } } }')
-			->toArray();
+		// User has AllowAllPolicy, profile has NO policy (default-deny).
+		$container = $this->createTestContainer();
+		$hooks = new BehaviorCompiler();
+		$hooks->collection('user')->policy(AllowAllPolicy::class);
+		$hooks->compile($this->registry, $container);
 
-		$this->assertSame(['id' => 1, 'profile' => null], $result['data']['user_by_id']);
-		$this->assertSame('FORBIDDEN', $result['errors'][0]['extensions']['code']);
+		$policies = new PolicyResolver($container);
+		$generator = new GraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies);
+
+		$guestResult = GraphQL::executeQuery($generator->generate(), '{ user_by_id(id: "1") { id profile { id } } }')->toArray();
+		$this->assertSame(['id' => 1, 'profile' => null], $guestResult['data']['user_by_id']);
+		$this->assertSame('UNAUTHENTICATED', $guestResult['errors'][0]['extensions']['code']);
+		$this->assertFalse($resolved);
+
+		$userResult = GraphQL::executeQuery(
+			$generator->generate(),
+			'{ user_by_id(id: "1") { id profile { id } } }',
+			contextValue: ['user' => new StandardUser('u1')],
+		)->toArray();
+		$this->assertSame(['id' => 1, 'profile' => null], $userResult['data']['user_by_id']);
+		$this->assertSame('FORBIDDEN', $userResult['errors'][0]['extensions']['code']);
 		$this->assertFalse($resolved);
 	}
 
@@ -731,7 +580,9 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			static fn ($source, array $args, array $context): array => [(object) ['title' => $context['title']]],
 		)->end();
 
-		$schema = (new CachedGraphQLRegistryGenerator($this->registry))->generate();
+		$this->allowAllCollections($this->registry);
+		$policies = new PolicyResolver($this->createTestContainer());
+		$schema = (new CachedGraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies))->generate();
 		$inputFields = $schema->getMutationType()->getField('create_user')->args[0]->getType()->getWrappedType()->getFields();
 		$this->assertArrayNotHasKey('posts', $inputFields);
 		$result = GraphQL::executeQuery(
@@ -743,35 +594,40 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
-	public function testBuiltInChildAuthorizationRunsWithTheEffectiveParentKey(): void
+	public function testBuiltInNestedCreateEnforcesChildPolicyAndRollsBackOnDenial(): void
 	{
 		$this->createUserWithPostsRelation($this->registry);
 		$database = $this->createTestDatabase();
 		$connection = $database->getConnection();
-		$parentKeys = [];
-		$schema = (new GraphQLRegistryGenerator(
+
+		$postPolicy = new class () extends AbstractPolicy {
+			public function create(OperationContext $context): bool
+			{
+				return $context->user instanceof StandardUser && $context->user->getId() === 'allowed';
+			}
+		};
+
+		$container = $this->createTestContainer([$postPolicy::class => $postPolicy]);
+		$hooks = new BehaviorCompiler();
+		$hooks->collection('user')->policy(AllowAllPolicy::class);
+		$hooks->collection('post')->policy($postPolicy::class);
+		$hooks->compile($this->registry, $container);
+
+		$schema = $this->createGenerator(
 			$this->registry,
-			new SqlResolver($this->registry, $database),
-			authorizer: static function (Collection $collection, string $operation, array $args, array $context) use (&$parentKeys): bool {
-				if ($collection->getName() !== 'post' || $operation !== 'create') {
-					return true;
-				}
-
-				$parentKeys[] = $args['input']['user_id'] ?? null;
-
-				return $context['allowChild'];
-			},
-		))->generate();
+			$database,
+			services: [$postPolicy::class => $postPolicy],
+			allowAllByDefault: false,
+		)->generate();
 		$source = 'mutation { create_user(input: { name: "Taylor", posts: [{ title: "Note" }] }) { id } }';
 
-		$denied = GraphQL::executeQuery($schema, $source, contextValue: ['allowChild' => false])->toArray();
+		$denied = GraphQL::executeQuery($schema, $source, contextValue: ['user' => new StandardUser(['id' => 'denied'])])->toArray();
 		$this->assertSame('FORBIDDEN', $denied['errors'][0]['extensions']['code']);
 		$this->assertSame(2, (int) $connection->query('SELECT COUNT(*) FROM user')->fetchColumn());
 		$this->assertSame(3, (int) $connection->query('SELECT COUNT(*) FROM post')->fetchColumn());
 
-		$allowed = GraphQL::executeQuery($schema, $source, contextValue: ['allowChild' => true])->toArray();
+		$allowed = GraphQL::executeQuery($schema, $source, contextValue: ['user' => new StandardUser(['id' => 'allowed'])])->toArray();
 		$this->assertSame(['data' => ['create_user' => ['id' => 3]]], $allowed);
-		$this->assertSame([3, 3], array_map('intval', $parentKeys));
 		$this->assertSame(3, (int) $connection->query("SELECT user_id FROM post WHERE title = 'Note'")->fetchColumn());
 	}
 
@@ -785,14 +641,20 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 
 			return (object) ['id' => 5];
 		});
-		$schema = (new GraphQLRegistryGenerator(
-			$this->registry,
-			authorizer: static fn (Collection $collection, string $operation): bool => $collection->getName() !== 'post' || $operation !== 'create',
-		))->generate();
+
+		$container = $this->createTestContainer();
+		$hooks = new BehaviorCompiler();
+		$hooks->collection('user')->policy(AllowAllPolicy::class);
+		// post has no policy -> denied!
+		$hooks->compile($this->registry, $container);
+
+		$policies = new PolicyResolver($container);
+		$schema = (new GraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies))->generate();
 
 		$result = GraphQL::executeQuery(
 			$schema,
 			'mutation { create_user(input: { name: "Taylor", posts: [{ title: "Note" }] }) { id } }',
+			contextValue: ['user' => new StandardUser('u1')],
 		)->toArray();
 		$this->assertSame('FORBIDDEN', $result['errors'][0]['extensions']['code']);
 		$this->assertFalse($called);

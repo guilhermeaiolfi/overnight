@@ -15,6 +15,7 @@ use GraphQL\Validator\Rules\DisableIntrospection;
 use GraphQL\Validator\Rules\QueryComplexity;
 use GraphQL\Validator\Rules\QueryDepth;
 use Laminas\Diactoros\Response\JsonResponse;
+use ON\Auth\AuthenticationServiceInterface;
 use ON\GraphQL\Event\QueryComplete;
 use ON\GraphQL\GraphQLContext;
 use Psr\EventDispatcher\EventDispatcherInterface;
@@ -37,6 +38,7 @@ class GraphQLMiddleware implements MiddlewareInterface
 		protected ?EventDispatcherInterface $eventDispatcher = null,
 		protected int $maxBatchSize = 10,
 		protected int $maxMultipartPathDepth = 10,
+		protected ?AuthenticationServiceInterface $auth = null,
 	) {
 	}
 
@@ -302,8 +304,8 @@ class GraphQLMiddleware implements MiddlewareInterface
 			$validationRules[] = new QueryComplexity($this->maxComplexity);
 		}
 
-		// Create context from request
-		$context = new GraphQLContext($request);
+		// Create an operation-local context with the resolved caller identity
+		$context = new GraphQLContext($request, user: $this->auth?->getIdentity());
 
 		$result = GraphQL::executeQuery(
 			$this->schema,

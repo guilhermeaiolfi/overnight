@@ -13,25 +13,20 @@ use ON\Auth\PolicyGate;
 use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\Exception\ConversionException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
-use ON\Data\ORM\Persistence\FieldGeneratorApplier;
-use ON\Data\ORM\Persistence\FlushDraft;
-use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
-use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Record\RecordState;
-use ON\Data\ORM\Record\ValueRef;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Session;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\DataIntegration\BehaviorResolver;
+use ON\DataIntegration\CollectionReader;
+use ON\DataIntegration\CollectionWriter;
 use ON\DataIntegration\ExecutedWriteValidator;
-use ON\DataIntegration\FlushHooks;
 use ON\DataIntegration\OperationContext;
 use ON\DataIntegration\QueryScopePlanner;
 use ON\RestApi\Error\RestApiError;
@@ -43,7 +38,6 @@ use ON\RestApi\Mutation\Payload\ToOneMutation;
 use ON\RestApi\Payload\MutationInputMerger;
 use ON\RestApi\Support\MutationInput;
 use ON\RestApi\Support\PrimaryKey;
-use ON\Validation\CollectionValidator;
 use ON\Validation\ValidationFailedException;
 use Throwable;
 use UnitEnum;
@@ -57,8 +51,8 @@ use UnitEnum;
  */
 final class MutationCoordinator
 {
-	private readonly MutationSchemaFactory $schemas;
-	private readonly FieldGeneratorApplier $fieldGenerators;
+	private readonly CollectionReader $reader;
+	private readonly CollectionWriter $writer;
 
 	public function __construct(
 		private readonly SessionFactory $sessions,
@@ -70,10 +64,9 @@ final class MutationCoordinator
 		private readonly BehaviorResolver $behaviors,
 		private readonly QueryScopePlanner $scopes,
 		private readonly ExecutedWriteValidator $validate,
-		private readonly CollectionValidator $validator,
 	) {
-		$this->schemas = new MutationSchemaFactory($runtime);
-		$this->fieldGenerators = new FieldGeneratorApplier();
+		$this->reader = new CollectionReader($runtime, $authorization, $policies, $behaviors, $scopes);
+		$this->writer = new CollectionWriter($authorization, $behaviors, $validate);
 	}
 
 	/**
@@ -468,12 +461,7 @@ final class MutationCoordinator
 	 */
 	private function run(OperationContext $context, callable $next): mixed
 	{
-		$runner = static fn (): mixed => $next();
-		foreach (array_reverse($this->behaviors->forCollection($context->collection)) as [$handler, $options]) {
-			$runner = static fn (): mixed => $handler->handle($context, $runner, $options);
-		}
-
-		return $runner();
+		return $this->behaviors->run($context, $next(...));
 	}
 
 	/**
@@ -492,27 +480,25 @@ final class MutationCoordinator
 		}
 		$rootContext->recordParents = $recordParents;
 
-		$flushHooks = new FlushHooks($this->behaviors, $rootContext, $scopes);
-		$transformer = $this->createValidatingTransformer($flushHooks, $boundByHash);
+		$prepareValues = function (array $values, ?string $stateHash) use ($boundByHash): array {
+			$bound = $stateHash !== null ? ($boundByHash[$stateHash] ?? null) : null;
+
+			return $bound === null ? $values : $this->restoreSubmittedDates($values, $bound->submittedValues);
+		};
+		$mapException = function (ValidationFailedException $exception, ?string $stateHash) use ($boundByHash): RestApiError {
+			$bound = $stateHash !== null ? ($boundByHash[$stateHash] ?? null) : null;
+
+			return $this->toValidationError($exception, $bound);
+		};
 
 		try {
-			$result = $session->flush(
-				transformer: $transformer,
-				beforeCommit: function (FlushResult $flushResult) use ($boundByHash): void {
-					foreach ($flushResult->getExecutedWrites() as $write) {
-						if ($write->operation === RowEffectOperation::Delete || ! $write->wasApplied()) {
-							continue;
-						}
-						$bound = $write->record !== null ? ($boundByHash[$write->record->getStateHash()] ?? null) : null;
-						$values = $this->restoreSubmittedValues($write->values, $bound);
-
-						try {
-							$this->validate->validateWrite($write, $values);
-						} catch (ValidationFailedException $exception) {
-							throw $this->toValidationError($exception, $bound);
-						}
-					}
-				},
+			return $this->writer->flush(
+				$session,
+				$rootContext,
+				$scopes,
+				validateDraft: true,
+				prepareValues: $prepareValues,
+				mapException: $mapException,
 			);
 		} catch (RestApiError|AccessDeniedException $exception) {
 			throw $exception;
@@ -521,121 +507,6 @@ final class MutationCoordinator
 		} catch (Throwable $exception) {
 			throw RestApiError::databaseConstraint($exception, $rootContext->collection) ?? $exception;
 		}
-
-		$flushHooks->afterCommit($result);
-
-		return $result;
-	}
-
-	/**
-	 * Run FlushHooks::transform() and then validate available (non-ValueRef) fields
-	 * so missing NOT NULL fields report VALIDATION_ERROR before SQL execution,
-	 * while still seeing all behavior-populated values.
-	 *
-	 * @param array<string, BoundMutation> $boundByHash
-	 */
-	private function createValidatingTransformer(
-		FlushHooks $flushHooks,
-		array $boundByHash,
-	): FlushPlanTransformerInterface {
-		$validator = $this->validator;
-		$fieldGenerators = $this->fieldGenerators;
-		$restoreSubmitted = $this->restoreSubmittedValues(...);
-		$toWire = $this->validate->normalizeValues(...);
-		$toError = $this->toValidationError(...);
-
-		return new readonly class ($flushHooks, $boundByHash, $validator, $fieldGenerators, $restoreSubmitted, $toWire, $toError) implements FlushPlanTransformerInterface {
-			/**
-			 * @param array<string, BoundMutation> $boundByHash
-			 * @param callable(array<string, mixed>, ?BoundMutation): array<string, mixed> $restoreSubmitted
-			 * @param callable(CollectionInterface, array<string, mixed>): array<string, mixed> $toWire
-			 * @param callable(ValidationFailedException, ?BoundMutation): RestApiError $toError
-			 */
-			public function __construct(
-				private FlushHooks $flushHooks,
-				private array $boundByHash,
-				private CollectionValidator $validator,
-				private FieldGeneratorApplier $fieldGenerators,
-				private mixed $restoreSubmitted,
-				private mixed $toWire,
-				private mixed $toError,
-			) {
-			}
-
-			public function transform(FlushDraft $draft): void
-			{
-				$this->flushHooks->transform($draft);
-
-				foreach ($draft->getWrites() as $effect) {
-					if ($effect->operation === RowEffectOperation::Delete) {
-						continue;
-					}
-
-					$bound = $effect->record !== null ? ($this->boundByHash[$effect->record->getStateHash()] ?? null) : null;
-					$values = $effect->values;
-					$pendingFields = [];
-
-					foreach ($values as $field => $value) {
-						if ($value instanceof ValueRef) {
-							$pendingFields[] = (string) $field;
-							unset($values[$field]);
-						}
-					}
-
-					$when = $effect->operation === RowEffectOperation::Insert ? When::INSERT : When::UPDATE;
-					$pendingFields = array_values(array_unique([
-						...$pendingFields,
-						...$this->fieldGenerators->pendingFieldNames($effect->collection, $values, $when),
-					]));
-
-					$values = ($this->restoreSubmitted)($values, $bound);
-					$values = ($this->toWire)($effect->collection, $values);
-
-					try {
-						$this->validator->validateAvailable(
-							$effect->collection,
-							$values,
-							$pendingFields,
-							partial: $effect->operation === RowEffectOperation::Update,
-						);
-					} catch (ValidationFailedException $exception) {
-						throw ($this->toError)($exception, $bound);
-					}
-				}
-			}
-		};
-	}
-
-	/**
-	 * Restore original submitted wire date strings for unchanged DateTimeInterface values
-	 * so format-sensitive rules (e.g. `date:Y-m-d`) validate the exact submitted string,
-	 * while keeping canonical coerced/behavior values authoritative for all other fields.
-	 *
-	 * @param array<string, mixed> $values
-	 * @return array<string, mixed>
-	 */
-	private function restoreSubmittedValues(array $values, ?BoundMutation $bound): array
-	{
-		if ($bound === null || $bound->submittedValues === []) {
-			return $values;
-		}
-
-		foreach ($values as $field => $value) {
-			$name = (string) $field;
-			$submitted = $bound->submittedValues[$name] ?? null;
-			if (
-				$value instanceof DateTimeInterface
-				&& is_array($submitted)
-				&& isset($submitted['raw'], $submitted['php'])
-				&& is_string($submitted['raw'])
-				&& $submitted['php'] instanceof DateTimeInterface
-				&& $value == $submitted['php']
-			) {
-				$values[$name] = $submitted['raw'];
-			}
-		}
-
-		return $values;
 	}
 
 	private function toValidationError(ValidationFailedException $exception, ?BoundMutation $bound): RestApiError
@@ -725,6 +596,23 @@ final class MutationCoordinator
 	}
 
 	/**
+	 * @param array<string, mixed> $values
+	 * @param array<string, mixed> $submitted
+	 * @return array<string, mixed>
+	 */
+	private function restoreSubmittedDates(array $values, array $submitted): array
+	{
+		foreach ($values as $field => $value) {
+			$entry = $submitted[$field] ?? null;
+			if ($value instanceof DateTimeInterface && is_array($entry) && $value == $entry['php']) {
+				$values[$field] = $entry['raw'];
+			}
+		}
+
+		return $values;
+	}
+
+	/**
 	 * Reload the persisted root row through an authorized, scoped read.
 	 * Returns null when the caller cannot read back the row (e.g. write-only policy).
 	 *
@@ -737,24 +625,9 @@ final class MutationCoordinator
 		mixed $user,
 		string $output,
 	): ?array {
-		$key = $this->resolveKeyAfterFlush($session, $bound);
-		$getContext = new OperationContext($bound->collection, Action::Get, $user, $key);
-		if (! $this->authorization->can($getContext)) {
-			return null;
-		}
-
-		$readableScalars = array_values(array_intersect(
-			$bound->collection->getVisibleFields(),
-			$this->policies->readableFields($getContext),
-		));
-		$readScopes = $this->scopes->plan($this->runtime->getScopes(), [$bound->collection], $user, $getContext);
-		$row = $this->schemas->findByIdentity(
-			$bound->collection,
-			$key,
-			$this->runtime->withScopes($readScopes),
-			$readableScalars,
-		);
-		if ($row === null) {
+		$key = $this->resolveKeyAfterFlush($session, $bound) ?? throw RestApiError::notFound();
+		$row = $this->reader->reload($bound->collection, $key, $user, ['*']);
+		if (! is_array($row)) {
 			return null;
 		}
 
@@ -765,25 +638,21 @@ final class MutationCoordinator
 			->to([]);
 	}
 
-	private function resolveKeyAfterFlush(Session $session, BoundMutation $bound): Key
+	private function resolveKeyAfterFlush(Session $session, BoundMutation $bound): ?Key
 	{
 		if ($bound->rootRecord instanceof RecordState && $bound->rootRecord->hasKey()) {
 			return $bound->rootRecord->getKey();
 		}
 
-		$representationState = $session->getRepresentations()->get($bound->representation);
-		if ($representationState instanceof RepresentationState) {
-			foreach ($representationState->getRecordsForCollection($bound->collection) as $record) {
-				if ($record->hasKey()) {
-					return $record->getKey();
+		$repState = $session->getRepresentations()->get($bound->representation);
+		if ($repState instanceof RepresentationState) {
+			foreach ($repState->getRecordsForCollection($bound->collection) as $candidate) {
+				if ($candidate->hasKey()) {
+					return $candidate->getKey();
 				}
 			}
 		}
 
-		if ($bound->identity instanceof Key) {
-			return $bound->identity;
-		}
-
-		throw RestApiError::notFound();
+		return $bound->identity;
 	}
 }

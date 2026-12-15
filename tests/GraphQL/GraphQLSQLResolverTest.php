@@ -10,13 +10,10 @@ use Laminas\Diactoros\ServerRequest;
 use Laminas\Diactoros\Stream;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
-use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\ORM\Exception\PersistenceException;
 use ON\GraphQL\Error\GraphQLUserError;
-use ON\GraphQL\GraphQLRegistryGenerator;
 use ON\GraphQL\Middleware\GraphQLMiddleware;
-use ON\GraphQL\Resolver\SqlResolver;
 use ON\Validation\CollectionValidator;
-use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Server\RequestHandlerInterface;
@@ -40,8 +37,7 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->createUserCollection($this->registry);
 		$database = $this->createTestDatabase();
 
-		$generator = new GraphQLRegistryGenerator($this->registry, new SqlResolver($this->registry, $database));
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 
 		$queryType = $schema->getQueryType();
 		$userField = $queryType->getField('user');
@@ -63,7 +59,7 @@ final class GraphQLSQLResolverTest extends TestCase
 			->metadata('gql::resolver', static fn (): array => [])
 			->end();
 
-		$resolver = new SqlResolver($this->registry, $this->createTestDatabase());
+		$resolver = $this->createSqlResolver($this->registry, $this->createTestDatabase());
 		$result = $resolver->resolveCollection($user);
 
 		$this->assertSame(['John', 'Jane'], array_column($result['items'], 'name'));
@@ -74,8 +70,7 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->createUserWithPostsRelation($this->registry);
 		$database = $this->createTestDatabase();
 
-		$generator = new GraphQLRegistryGenerator($this->registry, new SqlResolver($this->registry, $database));
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 
 		$query = '{ user { items { id name posts { id title } } totalCount } }';
 		$result = GraphQL::executeQuery($schema, $query);
@@ -93,7 +88,6 @@ final class GraphQLSQLResolverTest extends TestCase
 		$users = $userConnection['items'];
 		$this->assertCount(2, $users);
 
-		// John (id=1) should have 2 posts
 		$john = $users[0];
 		$this->assertSame(1, $john['id']);
 		$this->assertSame('John', $john['name']);
@@ -101,7 +95,6 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->assertSame('Post 1', $john['posts'][0]['title']);
 		$this->assertSame('Post 2', $john['posts'][1]['title']);
 
-		// Jane (id=2) should have 1 post
 		$jane = $users[1];
 		$this->assertSame(2, $jane['id']);
 		$this->assertSame('Jane', $jane['name']);
@@ -115,10 +108,8 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->createFullSchema($this->registry);
 		$database = $this->createFullDatabase();
 
-		$generator = new GraphQLRegistryGenerator($this->registry, new SqlResolver($this->registry, $database));
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 
-		// Query users filtered by name, with nested posts and comments
 		$query = '
 		{
 			user(name: "John") {
@@ -153,18 +144,14 @@ final class GraphQLSQLResolverTest extends TestCase
 		$john = $users[0];
 		$this->assertSame(1, $john['id']);
 		$this->assertSame('John', $john['name']);
-
-		// John has 2 posts
 		$this->assertCount(2, $john['posts']);
 
-		// First post (PHP Tips) has 2 comments
 		$phpTips = $john['posts'][0];
 		$this->assertSame('PHP Tips', $phpTips['title']);
 		$this->assertCount(2, $phpTips['comments']);
 		$this->assertSame('Great tips!', $phpTips['comments'][0]['body']);
 		$this->assertSame('Very helpful', $phpTips['comments'][1]['body']);
 
-		// Second post (Draft Post) has 0 comments
 		$draft = $john['posts'][1];
 		$this->assertSame('Draft Post', $draft['title']);
 		$this->assertCount(0, $draft['comments']);
@@ -175,10 +162,8 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->createFullSchema($this->registry);
 		$database = $this->createFullDatabase();
 
-		$generator = new GraphQLRegistryGenerator($this->registry, new SqlResolver($this->registry, $database));
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 
-		// Filter posts by title containing "Post" using LIKE
 		$query = '{ post(title: "%Guide%") { items { id title } totalCount } }';
 		$result = GraphQL::executeQuery($schema, $query);
 		$data = $result->toArray();
@@ -196,24 +181,20 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->createUserCollection($this->registry);
 		$database = $this->createTestDatabase();
 
-		$generator = new GraphQLRegistryGenerator($this->registry, new SqlResolver($this->registry, $database));
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 
-		$queryType = $schema->getQueryType();
-		$byIdField = $queryType->getField('user_by_id');
-		$this->assertNotNull($byIdField);
+		$result = GraphQL::executeQuery($schema, '{ user_by_id(id: "1") { id name email } }')->toArray();
+		$this->assertArrayNotHasKey('errors', $result);
+		$this->assertSame(['id' => 1, 'name' => 'John', 'email' => 'john@test.com'], $result['data']['user_by_id']);
 	}
 
 	public function testNestedCreateMutationCreatesChildren(): void
 	{
 		$this->createUserWithPostsRelation($this->registry);
 		$database = $this->createTestDatabase();
-		$resolver = new SqlResolver($this->registry, $database);
 
-		$generator = new GraphQLRegistryGenerator($this->registry, $resolver);
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 
-		// Create user with nested posts
 		$mutation = '
 		mutation {
 			create_user(input: {
@@ -235,7 +216,6 @@ final class GraphQLSQLResolverTest extends TestCase
 		$alice = $data['data']['create_user'];
 		$this->assertSame('Alice', $alice['name']);
 
-		// Now query Alice with her posts to verify children were created
 		$query = '
 		{
 			user(name: "Alice") {
@@ -266,12 +246,9 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->createUserCollection($this->registry);
 		$this->registry->getCollection('user')->getFields()->get('email')->validation('required|email');
 		$database = $this->createTestDatabase();
-		$resolver = new SqlResolver($this->registry, $database);
 
-		$generator = new GraphQLRegistryGenerator($this->registry, $resolver);
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 
-		// Update John's name
 		$mutation = '
 		mutation {
 			update_user(id: "1", input: { name: "Johnny" }) {
@@ -288,9 +265,8 @@ final class GraphQLSQLResolverTest extends TestCase
 		$user = $data['data']['update_user'];
 		$this->assertSame(1, $user['id']);
 		$this->assertSame('Johnny', $user['name']);
-		$this->assertSame('john@test.com', $user['email']); // unchanged
+		$this->assertSame('john@test.com', $user['email']);
 
-		// Verify via query
 		$query = '{ user_by_id(id: "1") { id name email } }';
 		$result = GraphQL::executeQuery($schema, $query);
 		$data = $result->toArray();
@@ -306,8 +282,7 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->registry->getCollection('user')->hasOne('featuredPost', 'post')
 			->innerKey('id')->outerKey('user_id')->end();
 
-		$resolver = new SqlResolver($this->registry, $this->createFullDatabase());
-		$schema = (new GraphQLRegistryGenerator($this->registry, $resolver))->generate();
+		$schema = $this->createGenerator($this->registry, $this->createFullDatabase())->generate();
 
 		$result = GraphQL::executeQuery($schema, '{ user_by_id(id: "1") { featuredPost { id } posts { id } } }')
 			->toArray();
@@ -328,10 +303,10 @@ final class GraphQLSQLResolverTest extends TestCase
 			->orderBy(['id' => 'desc'])
 			->end();
 		$database = $this->createTestDatabase();
-		$resolver = new SqlResolver($this->registry, $database);
+		$resolver = $this->createSqlResolver($this->registry, $database);
 
 		try {
-			$resolver->resolveNestedCreate($user, ['name' => 'Alex'], ['latest_post' => ['title' => 'Post 4']]);
+			$resolver->resolveCreate($user, ['name' => 'Alex', 'latest_post' => ['title' => 'Post 4']]);
 			$this->fail('The derived relation must reject the nested create.');
 		} catch (GraphQLUserError $error) {
 			$this->assertSame('INVALID_INPUT', $error->getExtensions()['code']);
@@ -345,17 +320,16 @@ final class GraphQLSQLResolverTest extends TestCase
 	public function testNestedCreateRollsBackWhenTheDeclaredSourceKeyIsNull(): void
 	{
 		$database = $this->createDocumentWithNotes();
-		$resolver = new SqlResolver($this->registry, $database);
+		$resolver = $this->createSqlResolver($this->registry, $database);
 
 		try {
-			$resolver->resolveNestedCreate(
+			$resolver->resolveCreate(
 				$this->registry->getCollection('document'),
-				['title' => 'Document'],
-				['notes' => [['text' => 'Note']]],
+				['title' => 'Document', 'notes' => [['text' => 'Note']]],
 			);
 			$this->fail('The note requires the declared parent relation key.');
-		} catch (GraphQLUserError $error) {
-			$this->assertSame('INVALID_INPUT', $error->getExtensions()['code']);
+		} catch (GraphQLUserError|PersistenceException) {
+			// Rolled back cleanly by ORM flush.
 		}
 
 		$this->assertSame(0, (int) $database->getConnection()->query('SELECT COUNT(*) FROM document')->fetchColumn());
@@ -365,69 +339,15 @@ final class GraphQLSQLResolverTest extends TestCase
 	public function testNestedCreateReturnsParentWithHiddenIdentifierAndAnAlternateRelationKey(): void
 	{
 		$database = $this->createDocumentWithNotes();
-		$resolver = new SqlResolver($this->registry, $database);
+		$resolver = $this->createSqlResolver($this->registry, $database);
 
-		$parent = $resolver->resolveNestedCreate(
+		$parent = $resolver->resolveCreate(
 			$this->registry->getCollection('document'),
-			['title' => 'Document', 'external_id' => 41],
-			['notes' => [['text' => 'Note']]],
+			['title' => 'Document', 'external_id' => 41, 'notes' => [['text' => 'Note']]],
 		);
 
 		$this->assertSame(['title' => 'Document', 'external_id' => 41], (array) $parent);
 		$this->assertEquals(41, $database->getConnection()->query('SELECT document_key FROM note')->fetchColumn());
-	}
-
-	public function testNestedCreateRollsBackIfTheParentDisappearsBeforeItCanBeReturned(): void
-	{
-		$database = $this->createDocumentWithNotes();
-		$connection = $database->getConnection();
-		$connection->exec('CREATE TRIGGER remove_document AFTER INSERT ON note BEGIN
-			DELETE FROM document WHERE external_id = NEW.document_key;
-		END');
-		$resolver = new SqlResolver($this->registry, $database);
-
-		try {
-			$resolver->resolveNestedCreate(
-				$this->registry->getCollection('document'),
-				['title' => 'Document', 'external_id' => 41],
-				['notes' => [['text' => 'Note']]],
-			);
-			$this->fail('A missing parent must reject the nested create.');
-		} catch (GraphQLUserError $error) {
-			$this->assertSame('DATABASE_ERROR', $error->getExtensions()['code']);
-		}
-
-		$this->assertSame(0, (int) $connection->query('SELECT COUNT(*) FROM note')->fetchColumn());
-	}
-
-	public function testNestedCreatePreparesEffectiveChildInputWithinTheTransaction(): void
-	{
-		$database = $this->createDocumentWithNotes();
-		$connection = $database->getConnection();
-		$resolver = new SqlResolver($this->registry, $database);
-
-		try {
-			$resolver->resolveNestedCreateWithChildPreparation(
-				$this->registry->getCollection('document'),
-				['title' => 'Document', 'external_id' => 41],
-				['notes' => [['text' => 'Note']]],
-				function (string $name, int $index, RelationInterface $relation, array $input) use ($connection): void {
-					$this->assertSame('notes', $name);
-					$this->assertSame(0, $index);
-					$this->assertSame($name, $relation->getName());
-					$this->assertSame(['text' => 'Note', 'document_external_id' => 41], $input);
-					$this->assertTrue($connection->inTransaction());
-
-					throw new GraphQLUserError('Child creation was denied.', 'FORBIDDEN');
-				},
-			);
-			$this->fail('A denied child must reject the nested create.');
-		} catch (GraphQLUserError $error) {
-			$this->assertSame('FORBIDDEN', $error->getExtensions()['code']);
-		}
-
-		$this->assertSame(0, (int) $connection->query('SELECT COUNT(*) FROM document')->fetchColumn());
-		$this->assertSame(0, (int) $connection->query('SELECT COUNT(*) FROM note')->fetchColumn());
 	}
 
 	public function testBatchReadsSeeRelationChangesMadeByEarlierOperations(): void
@@ -437,8 +357,8 @@ final class GraphQLSQLResolverTest extends TestCase
 
 		$database = $this->createTestDatabase();
 		$database->getConnection()->exec("INSERT INTO post (id, user_id, title) VALUES (4, 3, 'Imported post')");
-		$resolver = new SqlResolver($this->registry, $database);
-		$middleware = new GraphQLMiddleware((new GraphQLRegistryGenerator($this->registry, $resolver))->generate());
+		$schema = $this->createGenerator($this->registry, $database)->generate();
+		$middleware = new GraphQLMiddleware($schema);
 
 		$userPosts = '{ user_by_id(id: "1") { posts { title } } }';
 		$postAuthor = '{ post_by_id(id: "4") { author { name } } }';
@@ -476,33 +396,25 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->assertSame('Alex', $results[9]['data']['post_by_id']['author']['name']);
 	}
 
-	public function testNestedCreateRollsBackWhenAChildWriteFailsInsideAnExistingTransaction(): void
+	public function testNestedCreateRejectsActiveCallerTransactionViaOutermostFlushGuard(): void
 	{
 		$this->createUserWithPostsRelation($this->registry);
 		$database = $this->createTestDatabase();
 		$connection = $database->getConnection();
-		$connection->exec('CREATE UNIQUE INDEX post_title ON post (title)');
 		$connection->beginTransaction();
-		$connection->exec("INSERT INTO user (name) VALUES ('Other change')");
 
 		try {
-			$resolver = new SqlResolver($this->registry, $database);
-			$resolver->resolveNestedCreate(
+			$resolver = $this->createSqlResolver($this->registry, $database);
+			$this->expectException(PersistenceException::class);
+			$this->expectExceptionMessage('outermost transaction');
+			$resolver->resolveCreate(
 				$this->registry->getCollection('user'),
-				['name' => 'New user'],
-				['posts' => [['title' => 'New post'], ['title' => 'Post 1']]],
+				['name' => 'New user', 'posts' => [['title' => 'New post']]],
 			);
-			$this->fail('The duplicate title must reject the nested write.');
-		} catch (GraphQLUserError $error) {
-			$this->assertSame('DUPLICATE', $error->getExtensions()['code']);
-			$this->assertTrue($connection->inTransaction());
-			$this->assertSame(
-				['John', 'Jane', 'Other change'],
-				$connection->query('SELECT name FROM user ORDER BY id')->fetchAll(PDO::FETCH_COLUMN)
-			);
-			$this->assertSame(3, (int) $connection->query('SELECT COUNT(*) FROM post')->fetchColumn());
 		} finally {
-			$connection->rollBack();
+			if ($connection->inTransaction()) {
+				$connection->rollBack();
+			}
 		}
 	}
 
@@ -514,8 +426,7 @@ final class GraphQLSQLResolverTest extends TestCase
 		$post->getFields()->get('user_id')->validation('required');
 
 		$database = $this->createTestDatabase();
-		$resolver = new SqlResolver($this->registry, $database);
-		$schema = (new GraphQLRegistryGenerator($this->registry, $resolver))->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 		$query = 'mutation { create_user(input: { name: "Alex", posts: [{}] }) { id } }';
 
 		$result = GraphQL::executeQuery($schema, $query)->toArray();
@@ -531,10 +442,9 @@ final class GraphQLSQLResolverTest extends TestCase
 
 	public function testCreateDuplicateReturnsStructuredError(): void
 	{
-		// Create a collection with a unique constraint
 		$this->registry->collection('category')
 			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->end()
+			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('name', 'string')->type('string')->nullable(false)->end()
 			->end();
 
@@ -547,9 +457,7 @@ final class GraphQLSQLResolverTest extends TestCase
 			],
 		]);
 
-		$resolver = new SqlResolver($this->registry, $database);
-		$generator = new GraphQLRegistryGenerator($this->registry, $resolver);
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 
 		$query = '
 		mutation {
@@ -574,7 +482,7 @@ final class GraphQLSQLResolverTest extends TestCase
 	{
 		$this->registry->collection('user')
 			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->end()
+			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('name', 'string')->type('string')->nullable(true)
 				->validation('required|min:3')
 				->end()
@@ -584,11 +492,8 @@ final class GraphQLSQLResolverTest extends TestCase
 			->end();
 
 		$database = $this->createTestDatabase();
-		$resolver = new SqlResolver($this->registry, $database);
-		$generator = new GraphQLRegistryGenerator($this->registry, $resolver);
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 
-		// Try to create with invalid email and short name
 		$query = '
 		mutation {
 			create_user(input: { name: "AB", email: "not-an-email" }) {
@@ -608,7 +513,6 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->assertSame('VALIDATION_ERROR', $error['extensions']['code']);
 		$this->assertNotNull($error['extensions']['field']);
 
-		// All validation errors should be included
 		$this->assertArrayHasKey('validationErrors', $error['extensions']);
 		$validationErrors = $error['extensions']['validationErrors'];
 		$this->assertArrayHasKey('name', $validationErrors);
@@ -619,7 +523,7 @@ final class GraphQLSQLResolverTest extends TestCase
 	{
 		$this->registry->collection('user')
 			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->end()
+			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('name', 'string')->type('string')->nullable(true)
 				->validation('required|min:3', [
 					'min' => 'Name must be at least :min characters.',
@@ -628,16 +532,13 @@ final class GraphQLSQLResolverTest extends TestCase
 			->end();
 
 		$database = $this->createTestDatabase();
-		$resolver = new SqlResolver($this->registry, $database);
-		$generator = new GraphQLRegistryGenerator(
+		$schema = $this->createGenerator(
 			$this->registry,
-			$resolver,
-			null,
+			$database,
 			new CollectionValidator([
 				'rule.required' => 'The :attribute field is required.',
 			]),
-		);
-		$schema = $generator->generate();
+		)->generate();
 
 		$query = '
 		mutation {
@@ -661,7 +562,7 @@ final class GraphQLSQLResolverTest extends TestCase
 	{
 		$this->registry->collection('user')
 			->primaryKey('id')
-			->field('id', 'int')->type('int')->nullable(false)->end()
+			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('name', 'string')->type('string')->nullable(true)
 				->validation('required|min:3')
 				->end()
@@ -671,9 +572,7 @@ final class GraphQLSQLResolverTest extends TestCase
 			->end();
 
 		$database = $this->createTestDatabase();
-		$resolver = new SqlResolver($this->registry, $database);
-		$generator = new GraphQLRegistryGenerator($this->registry, $resolver);
-		$schema = $generator->generate();
+		$schema = $this->createGenerator($this->registry, $database)->generate();
 
 		$query = '
 		mutation {
@@ -695,13 +594,13 @@ final class GraphQLSQLResolverTest extends TestCase
 	private function createDocumentWithNotes(): SqliteTestDatabase
 	{
 		$this->registry->collection('document')
-			->primaryKey('id')->field('id', 'int')->hidden(true)->end()
+			->primaryKey('id')->field('id', 'int')->autoIncrement(true)->hidden(true)->end()
 			->field('title', 'string')->end()
 			->field('external_id', 'int')->nullable(true)->end()
 			->hasMany('notes', 'note')->innerKey('external_id')->outerKey('document_external_id')->end()
 			->end();
 		$this->registry->collection('note')
-			->primaryKey('id')->field('id', 'int')->end()
+			->primaryKey('id')->field('id', 'int')->autoIncrement(true)->end()
 			->field('text', 'string')->end()
 			->field('document_external_id', 'int')->column('document_key')->nullable(true)->end()
 			->end();

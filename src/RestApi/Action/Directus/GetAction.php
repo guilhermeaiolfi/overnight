@@ -110,11 +110,7 @@ final class GetAction implements RestActionInterface
 			return ['data' => $item];
 		};
 
-		foreach (array_reverse($this->behaviors->forCollection($collection)) as [$handler, $behaviorOptions]) {
-			$next = static fn (): array => $handler->handle($operation, $next, $behaviorOptions);
-		}
-
-		return $next();
+		return $this->behaviors->run($operation, $next);
 	}
 
 	private function applyIdentity(

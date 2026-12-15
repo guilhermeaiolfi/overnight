@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration;
 
+use Closure;
 use LogicException;
 use ON\Auth\Action;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -41,6 +42,22 @@ final readonly class BehaviorResolver
 		}
 
 		return $operation;
+	}
+
+	/**
+	 * Execute the ordered behavior handle() middleware pipeline for the context's collection.
+	 *
+	 * @template T
+	 * @param Closure(): T $next
+	 * @return T
+	 */
+	public function run(OperationContext $context, Closure $next): mixed
+	{
+		foreach (array_reverse($this->forCollection($context->collection)) as [$handler, $options]) {
+			$next = static fn (): mixed => $handler->handle($context, $next, $options);
+		}
+
+		return $next();
 	}
 
 	/** @return list<array{Behavior, array}> */

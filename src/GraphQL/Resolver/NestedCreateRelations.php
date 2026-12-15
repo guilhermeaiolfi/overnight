@@ -4,30 +4,37 @@ declare(strict_types=1);
 
 namespace ON\GraphQL\Resolver;
 
+use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
-use ON\Data\Definition\Relation\HasManyRelation;
-use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\GraphQL\Error\GraphQLUserError;
 
-/** Relation shapes the built-in resolvers can write by setting the child's foreign key. */
+/** Relation shapes supported for GraphQL nested creates through ON\Data Session persistence planners. */
 final class NestedCreateRelations
 {
 	public static function supports(RelationInterface $relation): bool
 	{
-		if ((! $relation instanceof HasOneRelation && ! $relation instanceof HasManyRelation)
-			|| $relation instanceof FirstOfManyRelation
-			|| $relation->isJunction()
-		) {
+		if ($relation instanceof FirstOfManyRelation) {
 			return false;
 		}
 
 		try {
-			return ! $relation->getKeyPairing()->isComposite();
-		} catch (LogicException) {
-			// Custom read resolvers can deliberately omit ORM keys.
+			if ($relation->getPersistencePlanner() === null) {
+				return false;
+			}
+
+			if ($relation->getCollection()->isHidden()) {
+				return false;
+			}
+
+			// Validate primary and any junction key pairings without inspecting concrete relation storage classes.
+			$relation->getKeyPairing();
+			$relation->getForeignKeySpecs();
+
+			return true;
+		} catch (LogicException|InvalidArgumentException) {
 			return false;
 		}
 	}
@@ -40,12 +47,13 @@ final class NestedCreateRelations
 	{
 		$relations = [];
 		foreach (array_keys($input) as $name) {
-			$relation = $collection->getRelation((string) $name);
-			if ($relation === null || ! self::supports($relation) || $relation->getCollection()->isHidden()) {
-				throw new GraphQLUserError('Nested create is not supported for this relation.', 'INVALID_INPUT', (string) $name);
+			$relationName = (string) $name;
+			$relation = $collection->getRelation($relationName);
+			if ($relation === null || ! self::supports($relation)) {
+				throw new GraphQLUserError('Nested create is not supported for this relation.', 'INVALID_INPUT', $relationName);
 			}
 
-			$relations[$name] = $relation;
+			$relations[$relationName] = $relation;
 		}
 
 		return $relations;

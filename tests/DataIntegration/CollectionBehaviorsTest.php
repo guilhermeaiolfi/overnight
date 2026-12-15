@@ -392,6 +392,32 @@ final class CollectionBehaviorsTest extends TestCase
 		}
 	}
 
+	public function testPerformViewTrashedWithSelfRelationAppliesOrdinaryScopeToNestedParent(): void
+	{
+		$this->repository->create('posts', ['title' => 'Live Parent'], $this->admin);
+		$this->repository->create('posts', ['title' => 'Trashed Parent'], $this->admin);
+		$this->repository->create('posts', ['title' => 'Child Of Live', 'parent_id' => 1], $this->admin);
+		$this->repository->create('posts', ['title' => 'Child Of Trashed', 'parent_id' => 2], $this->admin);
+
+		$this->repository->delete('posts', 2, $this->admin);
+		$this->repository->delete('posts', 3, $this->admin);
+		$this->repository->delete('posts', 4, $this->admin);
+
+		$trashed = $this->repository->perform(
+			'posts',
+			SoftDeletePermission::ViewTrashed,
+			$this->admin,
+			fields: ['id', 'title', 'parent' => ['id', 'title']],
+		);
+
+		$byTitle = array_column($trashed, null, 'title');
+		$this->assertArrayNotHasKey('Live Parent', $byTitle);
+		// Child of live parent sees its live parent (ordinary SoftDeletes scope on nested relation).
+		$this->assertSame(['id' => 1, 'title' => 'Live Parent'], $byTitle['Child Of Live']['parent']);
+		// Child of trashed parent does NOT leak its soft-deleted parent.
+		$this->assertNull($byTitle['Child Of Trashed']['parent']);
+	}
+
 	private function denied(Closure $call): void
 	{
 		try {
@@ -415,7 +441,10 @@ final class BehaviorDefinitions extends AbstractExtension
 				->field('title', 'string')->validation('required')->end();
 			$event->hooks->collection($name)->policy(AllowAllPolicy::class);
 		}
-		$event->registry->collection('posts')->hasMany('comments', 'comments')->innerKey('id')->outerKey('post_id');
+		$event->registry->collection('posts')
+			->field('parent_id', 'int')->nullable(true)->end()
+			->belongsTo('parent', 'posts')->innerKey('parent_id')->outerKey('id')->foreignKey(false)->end()
+			->hasMany('comments', 'comments')->innerKey('id')->outerKey('post_id');
 		$event->registry->collection('comments')->field('post_id', 'int')->end()
 			->belongsTo('post', 'posts')->innerKey('post_id')->outerKey('id')->foreignKey(false);
 		$event->registry->collection('notes')->field('section', 'string')->nullable(true);

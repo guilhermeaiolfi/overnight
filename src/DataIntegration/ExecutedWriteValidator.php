@@ -4,26 +4,152 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration;
 
+use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\Generator\When;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
 use ON\Data\ORM\Persistence\ExecutedWrite;
+use ON\Data\ORM\Persistence\FieldGeneratorApplier;
+use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Record\ValueRef;
 use ON\Validation\CollectionValidator;
+use ON\Validation\ValidationFailedException;
+use Throwable;
 
 /** Check collection field rules after generated values and relation keys resolve, while rollback is possible. */
 final readonly class ExecutedWriteValidator
 {
+	private FieldGeneratorApplier $fieldGenerators;
+
 	public function __construct(private CollectionValidator $validator)
 	{
+		$this->fieldGenerators = new FieldGeneratorApplier();
 	}
 
 	public function __invoke(FlushResult $result): void
 	{
+		$this->validateFlushResult($result);
+	}
+
+	/**
+	 * Compose an inner FlushPlanTransformerInterface (such as FlushHooks) with
+	 * pre-SQL available-field validation over the transformed draft.
+	 *
+	 * @param (Closure(array<string, mixed>, ?string): array<string, mixed>)|null $prepareValues
+	 * @param (Closure(ValidationFailedException, ?string): Throwable)|null $mapException
+	 */
+	public function wrapTransformer(
+		FlushPlanTransformerInterface $inner,
+		?Closure $prepareValues = null,
+		?Closure $mapException = null,
+	): FlushPlanTransformerInterface {
+		$self = $this;
+
+		return new readonly class ($inner, $self, $prepareValues, $mapException) implements FlushPlanTransformerInterface {
+			/**
+			 * @param (Closure(array<string, mixed>, ?string): array<string, mixed>)|null $prepareValues
+			 * @param (Closure(ValidationFailedException, ?string): Throwable)|null $mapException
+			 */
+			public function __construct(
+				private FlushPlanTransformerInterface $inner,
+				private ExecutedWriteValidator $validator,
+				private ?Closure $prepareValues,
+				private ?Closure $mapException,
+			) {
+			}
+
+			public function transform(FlushDraft $draft): void
+			{
+				$this->inner->transform($draft);
+				$this->validator->validateDraft($draft, $this->prepareValues, $this->mapException);
+			}
+		};
+	}
+
+	/**
+	 * Validate available (non-ValueRef, non-pending-generated) fields in a flush draft
+	 * before SQL executes so missing required fields report validation errors rather
+	 * than low-level NOT NULL constraint failures.
+	 *
+	 * @param (Closure(array<string, mixed>, ?string): array<string, mixed>)|null $prepareValues
+	 * @param (Closure(ValidationFailedException, ?string): Throwable)|null $mapException
+	 */
+	public function validateDraft(
+		FlushDraft $draft,
+		?Closure $prepareValues = null,
+		?Closure $mapException = null,
+	): void {
+		foreach ($draft->getWrites() as $effect) {
+			if ($effect->operation === RowEffectOperation::Delete) {
+				continue;
+			}
+
+			$values = $effect->values;
+			$pendingFields = [];
+
+			foreach ($values as $field => $value) {
+				if ($value instanceof ValueRef) {
+					$pendingFields[] = (string) $field;
+					unset($values[$field]);
+				}
+			}
+
+			$when = $effect->operation === RowEffectOperation::Insert ? When::INSERT : When::UPDATE;
+			$pendingFields = array_values(array_unique([
+				...$pendingFields,
+				...$this->fieldGenerators->pendingFieldNames($effect->collection, $values, $when),
+			]));
+
+			$stateHash = $effect->record?->getStateHash();
+			if ($prepareValues !== null) {
+				$values = $prepareValues($values, $stateHash);
+			}
+			$values = $this->normalizeValues($effect->collection, $values);
+
+			try {
+				$this->validator->validateAvailable(
+					$effect->collection,
+					$values,
+					$pendingFields,
+					partial: $effect->operation === RowEffectOperation::Update,
+				);
+			} catch (ValidationFailedException $exception) {
+				throw $mapException !== null ? $mapException($exception, $stateHash) : $exception;
+			}
+		}
+	}
+
+	/**
+	 * Validate all applied non-delete writes in a FlushResult inside beforeCommit.
+	 *
+	 * @param (Closure(array<string, mixed>, ?string): array<string, mixed>)|null $prepareValues
+	 * @param (Closure(ValidationFailedException, ?string): Throwable)|null $mapException
+	 */
+	public function validateFlushResult(
+		FlushResult $result,
+		?Closure $prepareValues = null,
+		?Closure $mapException = null,
+	): void {
 		foreach ($result->getExecutedWrites() as $write) {
-			$this->validateWrite($write);
+			if ($write->operation === RowEffectOperation::Delete || ! $write->wasApplied()) {
+				continue;
+			}
+
+			$stateHash = $write->record?->getStateHash();
+			$values = $prepareValues !== null
+				? $prepareValues($write->values, $stateHash)
+				: null;
+
+			try {
+				$this->validateWrite($write, $values);
+			} catch (ValidationFailedException $exception) {
+				throw $mapException !== null ? $mapException($exception, $stateHash) : $exception;
+			}
 		}
 	}
 

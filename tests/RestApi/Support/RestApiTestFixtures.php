@@ -407,7 +407,6 @@ trait RestApiTestFixtures
 			$behaviors,
 			new QueryScopePlanner($behaviors, $policies),
 			new ExecutedWriteValidator($validator),
-			$validator,
 		);
 	}
 
@@ -729,7 +728,6 @@ trait RestApiTestFixtures
 					$this->behaviors,
 					$this->scopes,
 					new ExecutedWriteValidator($validator),
-					$validator,
 				);
 			}
 
@@ -950,7 +948,6 @@ trait RestApiTestFixtures
 					$this->behaviors,
 					$this->scopes,
 					new ExecutedWriteValidator($validator),
-					$validator,
 				);
 			}
 
