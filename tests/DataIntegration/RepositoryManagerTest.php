@@ -87,7 +87,7 @@ final class RepositoryManagerTest extends TestCase
 		$other = new StandardUser(['id' => 8]);
 		$this->assertTrue($authorization->can(new OperationContext($posts, Action::Create, $other)));
 		$this->assertDenied(fn () => $this->repository->create('posts', ['title' => 'Blocked'], $other));
-		$this->assertFalse($authorization->can(new OperationContext($posts, PublishingPermission::Delete, $this->user)));
+		$this->assertFalse($authorization->can(new OperationContext($posts, user: $this->user, permission: PublishingPermission::Delete)));
 
 		$this->repository->create('posts', ['title' => 'Allowed'], $this->user);
 		$this->assertSame(['Allowed'], $this->testApp()->pdo()->query('SELECT title FROM posts')->fetchAll(PDO::FETCH_COLUMN));
@@ -265,7 +265,7 @@ final class PostPolicy extends CommentPolicy
 {
 	public function before(OperationContext $operation): ?bool
 	{
-		if ($operation->action === PublishingPermission::Publish) {
+		if ($operation->permission === PublishingPermission::Publish) {
 			return $operation->user?->getId() === 7;
 		}
 
@@ -363,10 +363,14 @@ final class PublishingBehavior extends Behavior
 	) {
 	}
 
-	public function handle(OperationContext $operation, Closure $next, array $options): mixed
+	public function handle(OperationContext $context, Closure $next, array $options): mixed
 	{
-		if ($operation->action === Action::Create) {
-			$this->authorization->authorize(new OperationContext($operation->collection, PublishingPermission::Publish, $operation->user));
+		if ($context->operation === Action::Create) {
+			$this->authorization->authorize(new OperationContext(
+				$context->collection,
+				user: $context->user,
+				permission: PublishingPermission::Publish,
+			));
 		}
 		$this->log->calls[] = 'inner in';
 		$result = $next();

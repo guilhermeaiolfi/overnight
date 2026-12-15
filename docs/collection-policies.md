@@ -153,8 +153,6 @@ The repository executes `$context->operation`. The policy checks `$context->perm
 | `SoftDeletes::restore(...)` | `Action::Update` | `SoftDeletePermission::Restore` |
 | `SoftDeletes::forceDelete(...)` | `Action::Delete` | `SoftDeletePermission::ForceDelete` |
 
-Existing policies that read `$context->action` continue to see the permission. Use `$context->permission` in new policies.
-
 For example, a publishing behavior can let a reviewer publish a post without granting general update access.
 
 ```php

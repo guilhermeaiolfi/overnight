@@ -121,7 +121,6 @@ final class CollectionBehaviorsTest extends TestCase
 		$this->assertSame([['title' => 'Draft']], $this->repository->perform('plain', PreviewAction::Preview, fields: ['title']));
 		$this->assertSame(Action::List, $preview->context->operation);
 		$this->assertSame(PreviewAction::Preview, $preview->context->permission);
-		$this->assertSame(PreviewAction::Preview, $preview->context->action);
 		$this->denied(fn () => $this->repository->perform('notes', PreviewAction::Preview));
 		$this->denied(fn () => $this->repository->perform('plain', Action::Delete, key: 1));
 		$this->denied(fn () => $this->repository->perform('plain', PreviewAction::Unknown));
