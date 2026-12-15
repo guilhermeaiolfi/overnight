@@ -30,6 +30,7 @@ final readonly class AuthorizedSelection
 		private OperationContext $context,
 		PolicyGate $authorization,
 		PolicyResolver $policies,
+		bool $authorize = true,
 	) {
 		$collection = $context->collection;
 		$children = [];
@@ -37,7 +38,8 @@ final readonly class AuthorizedSelection
 		foreach ($context->fields as $key => $value) {
 			$name = is_int($key) ? $value : $key;
 			if ($name === '*' && is_int($key)) {
-				$fields = array_merge($fields, array_intersect($collection->getVisibleFields(), $policies->readableFields($context)));
+				$visible = $collection->getVisibleFields();
+				$fields = array_merge($fields, $authorize ? array_intersect($visible, $policies->readableFields($context)) : $visible);
 
 				continue;
 			}
@@ -58,8 +60,10 @@ final readonly class AuthorizedSelection
 				parent: $context,
 				relation: $name,
 			);
-			$authorization->authorize($child);
-			$children[$name] = new self($child, $authorization, $policies);
+			if ($authorize) {
+				$authorization->authorize($child);
+			}
+			$children[$name] = new self($child, $authorization, $policies, $authorize);
 		}
 		$this->fields = array_unique($fields);
 		$this->children = $children;

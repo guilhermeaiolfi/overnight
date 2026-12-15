@@ -17,6 +17,7 @@ final readonly class WriteGraph
 		private Session $session,
 		private DataRuntime $runtime,
 		private PolicyGate $authorization,
+		private bool $authorize = true,
 	) {
 	}
 
@@ -64,7 +65,9 @@ final readonly class WriteGraph
 					parent: $parent ?? $context,
 					relation: $name,
 				);
-				$this->authorization->authorize($child);
+				if ($this->authorize) {
+					$this->authorization->authorize($child);
+				}
 				$target = $this->stage($child);
 				if ($many) {
 					$editor->attach($target);
