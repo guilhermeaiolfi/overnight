@@ -20,6 +20,7 @@ use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Session;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\DataIntegration\BehaviorResolver;
@@ -28,8 +29,6 @@ use ON\DataIntegration\CollectionWriter;
 use ON\DataIntegration\ExecutedWriteValidator;
 use ON\DataIntegration\OperationContext;
 use ON\DataIntegration\QueryScopePlanner;
-use ON\DataIntegration\WriteInput;
-use ON\DataIntegration\WriteRecords;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Mutation\Payload\DirectusPayloadParser;
 use ON\RestApi\Mutation\Payload\RelationMutation;
@@ -481,10 +480,10 @@ final class MutationCoordinator
 		}
 		$rootContext->recordParents = $recordParents;
 
-		$prepareValues = static function (array $values, ?string $stateHash) use ($boundByHash): array {
+		$prepareValues = function (array $values, ?string $stateHash) use ($boundByHash): array {
 			$bound = $stateHash !== null ? ($boundByHash[$stateHash] ?? null) : null;
 
-			return $bound === null ? $values : WriteInput::restoreSubmittedDates($values, $bound->submittedValues);
+			return $bound === null ? $values : $this->restoreSubmittedDates($values, $bound->submittedValues);
 		};
 		$mapException = function (ValidationFailedException $exception, ?string $stateHash) use ($boundByHash): RestApiError {
 			$bound = $stateHash !== null ? ($boundByHash[$stateHash] ?? null) : null;
@@ -597,6 +596,23 @@ final class MutationCoordinator
 	}
 
 	/**
+	 * @param array<string, mixed> $values
+	 * @param array<string, mixed> $submitted
+	 * @return array<string, mixed>
+	 */
+	private function restoreSubmittedDates(array $values, array $submitted): array
+	{
+		foreach ($values as $field => $value) {
+			$entry = $submitted[$field] ?? null;
+			if ($value instanceof DateTimeInterface && is_array($entry) && $value == $entry['php']) {
+				$values[$field] = $entry['raw'];
+			}
+		}
+
+		return $values;
+	}
+
+	/**
 	 * Reload the persisted root row through an authorized, scoped read.
 	 * Returns null when the caller cannot read back the row (e.g. write-only policy).
 	 *
@@ -609,8 +625,7 @@ final class MutationCoordinator
 		mixed $user,
 		string $output,
 	): ?array {
-		$key = WriteRecords::resolveKeyAfterFlush($session, $bound->collection, $bound->representation, $bound->rootRecord, $bound->identity)
-			?? throw RestApiError::notFound();
+		$key = $this->resolveKeyAfterFlush($session, $bound) ?? throw RestApiError::notFound();
 		$row = $this->reader->reload($bound->collection, $key, $user, ['*']);
 		if (! is_array($row)) {
 			return null;
@@ -621,5 +636,23 @@ final class MutationCoordinator
 			->from(PhpRepresentation::class)
 			->as($output)
 			->to([]);
+	}
+
+	private function resolveKeyAfterFlush(Session $session, BoundMutation $bound): ?Key
+	{
+		if ($bound->rootRecord instanceof RecordState && $bound->rootRecord->hasKey()) {
+			return $bound->rootRecord->getKey();
+		}
+
+		$repState = $session->getRepresentations()->get($bound->representation);
+		if ($repState instanceof RepresentationState) {
+			foreach ($repState->getRecordsForCollection($bound->collection) as $candidate) {
+				if ($candidate->hasKey()) {
+					return $candidate->getKey();
+				}
+			}
+		}
+
+		return $bound->identity;
 	}
 }

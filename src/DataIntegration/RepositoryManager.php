@@ -166,7 +166,7 @@ final readonly class RepositoryManager
 				if ($context->permission !== $context->operation && $context->operation === Action::Update && $context->data === []) {
 					throw new LogicException("Behavior permission '{$context->permission->name}' must supply write data.");
 				}
-				$graph = new WriteGraph($session, $this->runtime, $this->authorization, $this->authorize);
+				$graph = new WriteGraph($session, $this->authorization, $this->authorize);
 				// Pending representation intents are weakly held until admitted.
 				$root = $graph->stage($context, $authorized);
 				$session->sync();

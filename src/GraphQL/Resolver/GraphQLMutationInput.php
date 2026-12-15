@@ -4,17 +4,21 @@ declare(strict_types=1);
 
 namespace ON\GraphQL\Resolver;
 
-use DateTimeInterface;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\BelongsToRelation;
+use ON\Data\Key;
 use ON\Data\Mapper\Exception\ConversionException;
-use ON\DataIntegration\WriteInput;
+use function ON\Data\Mapper\map;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\WireRepresentation;
 use ON\GraphQL\Error\GraphQLUserError;
+use Psr\Http\Message\UploadedFileInterface;
+use Throwable;
 
 /**
- * Validates and normalizes GraphQL create/update mutation inputs into PHP-representation
- * arrays suitable for PolicyGate authorization and WriteGraph staging.
+ * Validates and normalizes GraphQL mutation inputs and primary-key IDs into PHP representation
+ * suitable for PolicyGate authorization and WriteGraph staging.
  */
 final class GraphQLMutationInput
 {
@@ -23,10 +27,7 @@ final class GraphQLMutationInput
 	 * and coerce root wire scalars to PHP representation (preserving UploadedFileInterface values).
 	 *
 	 * @param array<string, mixed> $input
-	 * @return array{
-	 *     data: array<string, mixed>,
-	 *     submittedDates: array<string, array{raw: string, php: DateTimeInterface}>
-	 * }
+	 * @return array<string, mixed>
 	 */
 	public function prepareRoot(
 		CollectionInterface $collection,
@@ -35,15 +36,13 @@ final class GraphQLMutationInput
 	): array {
 		[$rawScalars, $nested] = $this->splitWriteInput($collection, $input, $allowPrimaryKey);
 		if ($allowPrimaryKey) {
-			$rawScalars = WriteInput::withoutPrimaryKey($collection, $rawScalars);
+			foreach ($collection->getPrimaryKey() as $pkField) {
+				unset($rawScalars[$pkField]);
+			}
 		}
 		$this->assertNoConflictingBelongsToKeys($collection, $rawScalars, $nested);
-		$coerced = $this->coerceScalars($collection, $rawScalars);
 
-		return [
-			'data' => $coerced['values'] + $nested,
-			'submittedDates' => $coerced['submittedDates'],
-		];
+		return $this->coerceScalars($collection, $rawScalars) + $nested;
 	}
 
 	/**
@@ -51,17 +50,10 @@ final class GraphQLMutationInput
 	 * and Behavior::handle() have run.
 	 *
 	 * @param array<string, mixed> $operationData
-	 * @param array<string, array{raw: string, php: DateTimeInterface}> $rootSubmittedDates
-	 * @return array{
-	 *     data: array<string, mixed>,
-	 *     submittedDates: array<string, array<string, array{raw: string, php: DateTimeInterface}>>
-	 * }
+	 * @return array<string, mixed>
 	 */
-	public function prepareNested(
-		CollectionInterface $collection,
-		array $operationData,
-		array $rootSubmittedDates = [],
-	): array {
+	public function prepareNested(CollectionInterface $collection, array $operationData): array
+	{
 		$scalars = [];
 		$nested = [];
 		foreach ($operationData as $key => $value) {
@@ -75,9 +67,8 @@ final class GraphQLMutationInput
 			}
 		}
 
-		$submittedDatesByPath = $rootSubmittedDates !== [] ? ['' => $rootSubmittedDates] : [];
 		if ($nested === []) {
-			return ['data' => $scalars, 'submittedDates' => $submittedDatesByPath];
+			return $scalars;
 		}
 
 		try {
@@ -100,7 +91,7 @@ final class GraphQLMutationInput
 			}
 
 			$items = [];
-			foreach ($isMany ? $relationData : [$relationData] as $index => $childInput) {
+			foreach ($isMany ? $relationData : [$relationData] as $childInput) {
 				if (! is_array($childInput)) {
 					throw new GraphQLUserError("Expected an object for relation '{$relationName}'.", 'INVALID_INPUT', $relationName);
 				}
@@ -110,21 +101,56 @@ final class GraphQLMutationInput
 					throw new GraphQLUserError('Multi-level nested input is not supported.', 'INVALID_INPUT', $relationName);
 				}
 
-				$coerced = $this->coerceScalars($targetCollection, $childScalars);
-				$items[] = $coerced['values'];
-				if ($coerced['submittedDates'] !== []) {
-					$path = $isMany ? "{$relationName}.{$index}" : $relationName;
-					$submittedDatesByPath[$path] = $coerced['submittedDates'];
-				}
+				$items[] = $this->coerceScalars($targetCollection, $childScalars);
 			}
 
 			$normalizedNested[$relationName] = $isMany ? $items : $items[0];
 		}
 
-		return [
-			'data' => $scalars + $normalizedNested,
-			'submittedDates' => $submittedDatesByPath,
-		];
+		return $scalars + $normalizedNested;
+	}
+
+	/**
+	 * Parse a single or URL-safe base64 JSON composite GraphQL ID into a typed Key.
+	 */
+	public function parseKey(CollectionInterface $collection, string $id): Key
+	{
+		$pkFields = $collection->getPrimaryKey();
+		if (count($pkFields) === 1) {
+			$pkField = $pkFields[0];
+			$value = $id;
+
+			try {
+				$mapped = map([$pkField => $id])
+					->args($collection)
+					->from(WireRepresentation::class)
+					->as(PhpRepresentation::class)
+					->to([]);
+				$value = $mapped[$pkField] ?? $id;
+			} catch (ConversionException) {
+				// Keep raw value when conversion fails; Key/query handles validation.
+			}
+
+			return $collection->getKey([$pkField => $value]);
+		}
+
+		$decoded = base64_decode(strtr($id, '-_', '+/') . str_repeat('=', (4 - strlen($id) % 4) % 4), true);
+		$data = $decoded === false ? null : json_decode($decoded, true);
+		if (! is_array($data)) {
+			throw new GraphQLUserError('Invalid primary key.', 'INVALID_INPUT', 'id');
+		}
+
+		try {
+			$typed = map($data)
+				->args($collection)
+				->from(WireRepresentation::class)
+				->as(PhpRepresentation::class)
+				->to([]);
+
+			return $collection->getKey($typed);
+		} catch (Throwable $exception) {
+			throw new GraphQLUserError('Invalid primary key.', 'INVALID_INPUT', 'id', $exception);
+		}
 	}
 
 	/**
@@ -195,14 +221,47 @@ final class GraphQLMutationInput
 
 	/**
 	 * @param array<string, mixed> $scalars
-	 * @return array{values: array<string, mixed>, submittedDates: array<string, array{raw: string, php: DateTimeInterface}>}
+	 * @return array<string, mixed>
 	 */
 	private function coerceScalars(CollectionInterface $collection, array $scalars): array
 	{
+		$convertible = [];
+		foreach ($scalars as $field => $value) {
+			if ($value instanceof UploadedFileInterface) {
+				continue;
+			}
+			if (
+				is_float($value)
+				&& $collection->hasField((string) $field)
+				&& $collection->getField((string) $field)->getType() === 'decimal'
+			) {
+				$value = (string) $value;
+			}
+			$convertible[$field] = $value;
+		}
+
+		if ($convertible === []) {
+			return $scalars;
+		}
+
 		try {
-			return WriteInput::coerceScalars($collection, $scalars, allowDecimalFloats: true);
+			try {
+				$mapped = map($convertible)
+					->args($collection)
+					->from(WireRepresentation::class)
+					->as(PhpRepresentation::class)
+					->to([]);
+			} catch (ConversionException|InvalidArgumentException) {
+				$mapped = map($convertible)
+					->args($collection)
+					->from(PhpRepresentation::class)
+					->as(PhpRepresentation::class)
+					->to([]);
+			}
 		} catch (ConversionException|InvalidArgumentException $exception) {
 			throw GraphQLUserError::validationFailed(['_root' => [$exception->getMessage()]]);
 		}
+
+		return array_replace($scalars, $mapped);
 	}
 }

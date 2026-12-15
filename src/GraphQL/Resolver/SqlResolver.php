@@ -15,12 +15,15 @@ use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
+use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
+use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Session;
 use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Scope\ScopeSet;
@@ -33,11 +36,10 @@ use ON\DataIntegration\ExecutedWriteValidator;
 use ON\DataIntegration\OperationContext;
 use ON\DataIntegration\QueryScopePlanner;
 use ON\DataIntegration\WriteGraph;
-use ON\DataIntegration\WriteInput;
-use ON\DataIntegration\WriteRecords;
 use ON\GraphQL\Error\GraphQLUserError;
 use ON\GraphQL\GraphQLContext;
 use ON\Validation\ValidationFailedException;
+use stdClass;
 use Throwable;
 use UnitEnum;
 use WeakMap;
@@ -98,27 +100,26 @@ final class SqlResolver implements GraphQLResolverInterface
 		?ResolveInfo $info = null,
 	): ?object {
 		$user = $this->extractUser($context);
-		$root = $this->mutationInput->prepareRoot($collection, $input, allowPrimaryKey: false);
-		$operation = new OperationContext($collection, Action::Create, $user, data: $root['data']);
+		$data = $this->mutationInput->prepareRoot($collection, $input, allowPrimaryKey: false);
+		$operation = new OperationContext($collection, Action::Create, $user, data: $data);
 
-		return $this->runWithErrorTranslation($collection, function () use ($collection, $operation, $root, $context, $info): ?object {
-			return $this->writer->run($operation, function (OperationContext $authorized) use ($collection, $operation, $root, $context, $info): ?object {
-				$prepared = $this->mutationInput->prepareNested($collection, $operation->data, $root['submittedDates']);
-				$operation->data = $prepared['data'];
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $operation, $context, $info): ?object {
+			return $this->writer->run($operation, function (OperationContext $authorized) use ($collection, $operation, $context, $info): ?object {
+				$operation->data = $this->mutationInput->prepareNested($collection, $operation->data);
 				$touched = WriteGraph::touchedCollections($collection, $operation->data);
 				$scopes = $this->scopes->plan($this->runtime->getScopes(), $touched, $operation->user, $operation);
 
 				$session = $this->runtime->session();
-				$graph = new WriteGraph($session, $this->runtime, $this->authorization);
-				$rootRep = $graph->stage($operation, $authorized, submittedDatesByPath: $prepared['submittedDates']);
+				$graph = new WriteGraph($session, $this->authorization);
+				$rootRep = $graph->stage($operation, $authorized);
 				$session->sync();
-				$rootRecord = WriteRecords::requireRecord($session, $rootRep);
+				$rootRecord = $this->requireRecord($session, $rootRep);
 				$graph->populateRecordParents($operation);
 
 				$this->flushGraph($session, $operation, $scopes, $graph);
 				$this->clearLoaderResults($context);
 
-				$key = WriteRecords::resolveKeyAfterFlush($session, $collection, $rootRep, $rootRecord)
+				$key = $this->resolveKeyAfterFlush($session, $collection, $rootRep, $rootRecord)
 					?? throw new LogicException("Unable to determine primary key after creating '{$collection->getName()}'.");
 
 				return $this->reloadAuthorized($collection, $key, $operation->user, $info);
@@ -134,29 +135,36 @@ final class SqlResolver implements GraphQLResolverInterface
 		?ResolveInfo $info = null,
 	): ?object {
 		$user = $this->extractUser($context);
-		$key = $this->parsePrimaryKey($collection, $id);
-		$root = $this->mutationInput->prepareRoot($collection, $input, allowPrimaryKey: true);
-		$operation = new OperationContext($collection, Action::Update, $user, $key, data: $root['data']);
+		$key = $this->mutationInput->parseKey($collection, $id);
+		$data = $this->mutationInput->prepareRoot($collection, $input, allowPrimaryKey: true);
+		$operation = new OperationContext($collection, Action::Update, $user, $key, data: $data);
 
-		return $this->runWithErrorTranslation($collection, function () use ($collection, $key, $operation, $root, $context, $info): ?object {
-			return $this->writer->run($operation, function (OperationContext $authorized) use ($collection, $key, $operation, $root, $context, $info): ?object {
-				$prepared = $this->mutationInput->prepareNested($collection, $operation->data, $root['submittedDates']);
-				$operation->data = $prepared['data'];
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $key, $operation, $context, $info): ?object {
+			return $this->writer->run($operation, function (OperationContext $authorized) use ($collection, $key, $operation, $context, $info): ?object {
+				$operation->data = $this->mutationInput->prepareNested($collection, $operation->data);
 				$touched = WriteGraph::touchedCollections($collection, $operation->data);
 				$scopes = $this->scopes->plan($this->runtime->getScopes(), $touched, $operation->user, $operation);
 				$scopedRuntime = $this->runtime->withScopes($scopes);
 
 				$session = $this->runtime->session();
-				$rootRep = WriteRecords::loadWritable($session, $collection, $key, $scopedRuntime);
-				if ($rootRep === null) {
+				$query = $scopedRuntime->query($collection);
+				foreach (array_keys($operation->data) as $name) {
+					$relation = $collection->getRelation((string) $name);
+					if ($relation instanceof HasOneRelation) {
+						$relRef = $query->relation((string) $name);
+						$relRef->select(...array_map($relRef->field(...), $relation->getCollection()->getPrimaryKey()));
+					}
+				}
+				$rootRep = $query->to(stdClass::class)->writable($session)->fetchOne($key);
+				if (! is_object($rootRep)) {
 					return null;
 				}
-				$rootRecord = WriteRecords::requireRecord($session, $rootRep);
+				$rootRecord = $this->requireRecord($session, $rootRep);
 
-				$graph = new WriteGraph($session, $this->runtime, $this->authorization);
+				$graph = new WriteGraph($session, $this->authorization);
 
 				try {
-					$graph->stageIntoExisting($rootRep, $rootRecord, $operation, $authorized, $scopedRuntime, $prepared['submittedDates']);
+					$graph->stageIntoExisting($rootRep, $rootRecord, $operation, $authorized);
 				} catch (InvalidArgumentException $exception) {
 					throw new GraphQLUserError($exception->getMessage(), 'INVALID_INPUT', previous: $exception);
 				}
@@ -178,7 +186,7 @@ final class SqlResolver implements GraphQLResolverInterface
 		?ResolveInfo $info = null,
 	): ?object {
 		$user = $this->extractUser($context);
-		$key = $this->parsePrimaryKey($collection, $id);
+		$key = $this->mutationInput->parseKey($collection, $id);
 		$operation = new OperationContext($collection, Action::Delete, $user, $key);
 
 		return $this->executeDelete($collection, $key, $operation, $context, $info);
@@ -202,7 +210,7 @@ final class SqlResolver implements GraphQLResolverInterface
 			Action::Get => $this->executeGet($collection, (string) ($args['id'] ?? ''), $context, $info, $permission),
 			Action::Update => $this->executePerformUpdate($collection, $permission, (string) ($args['id'] ?? ''), $context, $info),
 			Action::Delete => (function () use ($collection, $permission, $args, $user, $context, $info): ?object {
-				$key = $this->parsePrimaryKey($collection, (string) ($args['id'] ?? ''));
+				$key = $this->mutationInput->parseKey($collection, (string) ($args['id'] ?? ''));
 
 				return $this->executeDelete(
 					$collection,
@@ -356,7 +364,7 @@ final class SqlResolver implements GraphQLResolverInterface
 		?UnitEnum $permission = null,
 	): ?object {
 		$user = $this->extractUser($context);
-		$key = $this->parsePrimaryKey($collection, $id);
+		$key = $this->mutationInput->parseKey($collection, $id);
 		$tree = SelectionExtractor::extractTree($info, $collection);
 		$fields = $tree['fields'] ?? ['*'];
 		if ($permission !== null) {
@@ -387,7 +395,7 @@ final class SqlResolver implements GraphQLResolverInterface
 		?ResolveInfo $info,
 	): ?object {
 		$user = $this->extractUser($context);
-		$key = $this->parsePrimaryKey($collection, $id);
+		$key = $this->mutationInput->parseKey($collection, $id);
 		$operation = new OperationContext($collection, Action::Update, $user, $key, permission: $permission);
 
 		return $this->runWithErrorTranslation($collection, function () use ($collection, $permission, $key, $operation, $context, $info): ?object {
@@ -405,8 +413,8 @@ final class SqlResolver implements GraphQLResolverInterface
 				$scopedRuntime = $this->runtime->withScopes($scopes);
 
 				$session = $this->runtime->session();
-				$rootRep = WriteRecords::loadWritable($session, $collection, $key, $scopedRuntime);
-				if ($rootRep === null) {
+				$rootRep = $scopedRuntime->query($collection)->to(stdClass::class)->writable($session)->fetchOne($key);
+				if (! is_object($rootRep)) {
 					return null;
 				}
 				foreach ($operation->data as $fieldName => $value) {
@@ -434,11 +442,11 @@ final class SqlResolver implements GraphQLResolverInterface
 				$scopedRuntime = $this->runtime->withScopes($scopes);
 
 				$session = $this->runtime->session();
-				$rootRep = WriteRecords::loadWritable($session, $collection, $key, $scopedRuntime);
-				if ($rootRep === null) {
+				$rootRep = $scopedRuntime->query($collection)->to(stdClass::class)->writable($session)->fetchOne($key);
+				if (! is_object($rootRep)) {
 					return null;
 				}
-				$rootRecord = WriteRecords::requireRecord($session, $rootRep);
+				$rootRecord = $this->requireRecord($session, $rootRep);
 				$snapshot = $this->buildPreDeleteSnapshot($collection, $key, $rootRecord->getOriginalValues(), $operation->user, $info);
 
 				$session->remove($rootRep);
@@ -511,13 +519,7 @@ final class SqlResolver implements GraphQLResolverInterface
 		WriteGraph $graph,
 	): void {
 		$pathsByHash = $graph->pathsByHash();
-		$submittedDatesByHash = $graph->submittedDatesByHash();
 
-		$prepareValues = static function (array $values, ?string $stateHash) use ($submittedDatesByHash): array {
-			$dates = $stateHash !== null ? ($submittedDatesByHash[$stateHash] ?? []) : [];
-
-			return $dates === [] ? $values : WriteInput::restoreSubmittedDates($values, $dates);
-		};
 		$mapException = static function (ValidationFailedException $exception, ?string $stateHash) use ($pathsByHash): GraphQLUserError {
 			$prefix = $stateHash !== null ? ($pathsByHash[$stateHash] ?? '') : '';
 			if ($prefix === '') {
@@ -536,7 +538,6 @@ final class SqlResolver implements GraphQLResolverInterface
 			$operation,
 			$scopes,
 			validateDraft: true,
-			prepareValues: $prepareValues,
 			mapException: $mapException,
 		);
 	}
@@ -586,6 +587,34 @@ final class SqlResolver implements GraphQLResolverInterface
 			},
 			afterAuthorize: $afterAuthorize,
 		);
+	}
+
+	private function requireRecord(Session $session, object $representation): RecordState
+	{
+		return $session->getRepresentations()->get($representation)?->getSingleRecord()
+			?? throw new LogicException('Unable to resolve Session record for staged representation.');
+	}
+
+	private function resolveKeyAfterFlush(
+		Session $session,
+		CollectionInterface $collection,
+		object $representation,
+		RecordState $record,
+	): ?Key {
+		if ($record->hasKey()) {
+			return $record->getKey();
+		}
+
+		$repState = $session->getRepresentations()->get($representation);
+		if ($repState instanceof RepresentationState) {
+			foreach ($repState->getRecordsForCollection($collection) as $candidate) {
+				if ($candidate->hasKey()) {
+					return $candidate->getKey();
+				}
+			}
+		}
+
+		return null;
 	}
 
 	/**
@@ -649,15 +678,6 @@ final class SqlResolver implements GraphQLResolverInterface
 					$key,
 				);
 			}
-		}
-	}
-
-	private function parsePrimaryKey(CollectionInterface $collection, string $id): Key
-	{
-		try {
-			return WriteInput::parseKey($collection, $id);
-		} catch (InvalidArgumentException $exception) {
-			throw new GraphQLUserError('Invalid primary key.', 'INVALID_INPUT', 'id', $exception);
 		}
 	}
 
