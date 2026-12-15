@@ -13,6 +13,12 @@ final readonly class BehaviorResolver
 	{
 	}
 
+	/** @param class-string<Behavior> $behavior */
+	public static function has(CollectionInterface $collection, string $behavior): bool
+	{
+		return isset($collection->metadata('overnight.behaviors')[$behavior]);
+	}
+
 	/** @return list<array{Behavior, array}> */
 	public function forCollection(CollectionInterface $collection): array
 	{

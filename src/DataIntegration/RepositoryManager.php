@@ -29,42 +29,42 @@ final readonly class RepositoryManager
 	) {
 	}
 
-	public function list(string $collection, array $fields = ['*'], mixed $user = null): array
+	public function list(string $collection, array $fields = ['*'], mixed $user = null, ?BehaviorAction $intent = null): array
 	{
-		return $this->read(new OperationContext($this->collection($collection), Action::List, $user, fields: $fields));
+		return $this->read(new OperationContext($this->collection($collection), Action::List, $user, fields: $fields, intent: $intent));
 	}
 
-	public function get(string $collection, Key|array|int|string $key, array $fields = ['*'], mixed $user = null): ?array
+	public function get(string $collection, Key|array|int|string $key, array $fields = ['*'], mixed $user = null, ?BehaviorAction $intent = null): ?array
 	{
 		$source = $this->collection($collection);
 
-		return $this->read(new OperationContext($source, Action::Get, $user, $source->getKey($key), fields: $fields));
+		return $this->read(new OperationContext($source, Action::Get, $user, $source->getKey($key), fields: $fields, intent: $intent));
 	}
 
-	public function create(string $collection, array $data, mixed $user = null): FlushResult
+	public function create(string $collection, array $data, mixed $user = null, ?BehaviorAction $intent = null): FlushResult
 	{
-		return $this->write(new OperationContext($this->collection($collection), Action::Create, $user, data: $data));
+		return $this->write(new OperationContext($this->collection($collection), Action::Create, $user, data: $data, intent: $intent));
 	}
 
-	public function update(string $collection, Key|array|int|string $key, array $data, mixed $user = null): FlushResult
-	{
-		$source = $this->collection($collection);
-
-		return $this->write(new OperationContext($source, Action::Update, $user, $source->getKey($key), $data));
-	}
-
-	public function delete(string $collection, Key|array|int|string $key, mixed $user = null): FlushResult
+	public function update(string $collection, Key|array|int|string $key, array $data, mixed $user = null, ?BehaviorAction $intent = null): FlushResult
 	{
 		$source = $this->collection($collection);
 
-		return $this->write(new OperationContext($source, Action::Delete, $user, $source->getKey($key)));
+		return $this->write(new OperationContext($source, Action::Update, $user, $source->getKey($key), $data, intent: $intent));
+	}
+
+	public function delete(string $collection, Key|array|int|string $key, mixed $user = null, ?BehaviorAction $intent = null): FlushResult
+	{
+		$source = $this->collection($collection);
+
+		return $this->write(new OperationContext($source, Action::Delete, $user, $source->getKey($key), intent: $intent));
 	}
 
 	private function read(OperationContext $operation): ?array
 	{
 		return $this->run($operation, function () use ($operation) {
 			$selection = new AuthorizedSelection($operation, $this->authorization, $this->policies);
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), $selection->collections(), $operation->user);
+			$scopes = $this->scopes->plan($this->runtime->getScopes(), $selection->collections(), $operation->user, $operation);
 			$query = $this->runtime->withScopes($scopes)->query($operation->collection);
 			$selection->select($query);
 			if ($operation->key === null) {
@@ -80,7 +80,7 @@ final readonly class RepositoryManager
 	{
 		return $this->run($operation, function () use ($operation) {
 			$collection = $operation->collection;
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $operation->user);
+			$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $operation->user, $operation);
 			if ($operation->key !== null) {
 				// Also check owners with relation-only patches, which may emit no owner UPDATE.
 				$query = $this->runtime->withScopes($scopes)->query($collection);
@@ -99,16 +99,34 @@ final readonly class RepositoryManager
 				$session->sync($graph->stage($operation));
 			}
 
-			return $session->flush(
-				transformer: new FlushHooks($this->behaviors, $operation, $scopes),
+			$hooks = new FlushHooks($this->behaviors, $operation, $scopes);
+			$result = $session->flush(
+				transformer: $hooks,
 				beforeCommit: ($this->validate)(...),
 			);
+			$hooks->afterCommit($result);
+
+			return $result;
 		});
 	}
 
 	private function run(OperationContext $operation, Closure $next): mixed
 	{
 		$this->authorization->authorize($operation);
+		$intent = $operation->intent;
+		if ($intent !== null) {
+			if (! BehaviorResolver::has($operation->collection, $intent->behavior())) {
+				throw new AccessDeniedException($operation->user);
+			}
+			$this->authorization->authorize(new OperationContext(
+				$operation->collection,
+				$intent,
+				$operation->user,
+				$operation->key,
+				$operation->data,
+				$operation->fields,
+			));
+		}
 		foreach (array_reverse($this->behaviors->forCollection($operation->collection)) as [$handler, $options]) {
 			$next = static fn () => $handler->handle($operation, $next, $options);
 		}

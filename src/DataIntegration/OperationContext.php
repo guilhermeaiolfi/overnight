@@ -20,6 +20,7 @@ final class OperationContext
 		public readonly array $fields = [],
 		public readonly ?self $parent = null,
 		public readonly ?string $relation = null,
+		public readonly ?BehaviorAction $intent = null,
 	) {
 	}
 }

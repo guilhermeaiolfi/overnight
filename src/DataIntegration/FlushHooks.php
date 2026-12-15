@@ -6,6 +6,7 @@ namespace ON\DataIntegration;
 
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
+use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\Query\Scope\ScopeSet;
 
@@ -38,6 +39,18 @@ final readonly class FlushHooks implements FlushPlanTransformerInterface
 					break;
 				}
 				$handler->transform($draft, $id, $this->operation, $options);
+			}
+		}
+	}
+
+	public function afterCommit(FlushResult $result): void
+	{
+		foreach ($result->getExecutedWrites() as $write) {
+			if (! $write->wasApplied()) {
+				continue;
+			}
+			foreach ($this->behaviors->forCollection($write->collection) as [$handler, $options]) {
+				$handler->afterCommit($write, $this->operation, $options);
 			}
 		}
 	}

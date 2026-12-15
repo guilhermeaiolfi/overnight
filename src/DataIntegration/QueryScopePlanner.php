@@ -19,7 +19,7 @@ final readonly class QueryScopePlanner
 	}
 
 	/** @param iterable<CollectionInterface> $collections */
-	public function plan(ScopeSet $base, iterable $collections, mixed $user): ScopeSet
+	public function plan(ScopeSet $base, iterable $collections, mixed $user, ?OperationContext $operation = null): ScopeSet
 	{
 		$scopes = $base;
 		$seen = [];
@@ -30,7 +30,10 @@ final readonly class QueryScopePlanner
 			}
 			$seen[$id] = true;
 			foreach ($this->behaviors->forCollection($collection) as [$handler, $options]) {
-				$scope = $handler->scope($user, new ScopeContext($scopes), $options);
+				$context = new ScopeContext($scopes);
+				$scope = $operation?->collection === $collection
+					? $handler->operationScope($operation, $context, $options)
+					: $handler->scope($user, $context, $options);
 				if ($scope !== null) {
 					$scopes = $scopes->with($collection, $this->tag('scope', $scope));
 				}

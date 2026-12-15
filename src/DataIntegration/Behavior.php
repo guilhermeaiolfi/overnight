@@ -6,6 +6,7 @@ namespace ON\DataIntegration;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -27,7 +28,16 @@ abstract class Behavior
 		return $next();
 	}
 
+	public function operationScope(OperationContext $operation, ScopeContext $scope, array $options): ?Scope
+	{
+		return $this->scope($operation->user, $scope, $options);
+	}
+
 	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
+	{
+	}
+
+	public function afterCommit(ExecutedWrite $write, OperationContext $operation, array $options): void
 	{
 	}
 }
