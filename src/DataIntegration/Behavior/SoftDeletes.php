@@ -19,6 +19,7 @@ use function ON\Data\Query\x;
 use ON\DataIntegration\Behavior;
 use ON\DataIntegration\OperationContext;
 use ON\DataIntegration\RepositoryManager;
+use UnitEnum;
 
 final class SoftDeletes extends Behavior
 {
@@ -28,17 +29,27 @@ final class SoftDeletes extends Behavior
 
 	public static function trashed(RepositoryManager $repositories, string $collection, array $fields = ['*'], mixed $user = null): array
 	{
-		return $repositories->list($collection, $fields, $user, SoftDeletePermission::ViewTrashed);
+		return $repositories->perform($collection, SoftDeletePermission::ViewTrashed, $user, fields: $fields);
 	}
 
 	public static function restore(RepositoryManager $repositories, string $collection, Key|array|int|string $key, mixed $user = null): FlushResult
 	{
-		return $repositories->update($collection, $key, [], $user, SoftDeletePermission::Restore);
+		return $repositories->perform($collection, SoftDeletePermission::Restore, $user, key: $key);
 	}
 
 	public static function forceDelete(RepositoryManager $repositories, string $collection, Key|array|int|string $key, mixed $user = null): FlushResult
 	{
-		return $repositories->delete($collection, $key, $user, SoftDeletePermission::ForceDelete);
+		return $repositories->perform($collection, SoftDeletePermission::ForceDelete, $user, key: $key);
+	}
+
+	public function operationFor(UnitEnum $action): ?Action
+	{
+		return match ($action) {
+			SoftDeletePermission::ViewTrashed => Action::List,
+			SoftDeletePermission::Restore => Action::Update,
+			SoftDeletePermission::ForceDelete => Action::Delete,
+			default => null,
+		};
 	}
 
 	public function define(CollectionInterface $collection, array $options): void
@@ -53,7 +64,7 @@ final class SoftDeletes extends Behavior
 
 	public function operationScope(OperationContext $operation, ScopeContext $scope, array $options): Scope
 	{
-		if ($operation->intent instanceof SoftDeletePermission) {
+		if ($operation->action instanceof SoftDeletePermission) {
 			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field('deleted_at')));
 		}
 
@@ -62,18 +73,8 @@ final class SoftDeletes extends Behavior
 
 	public function handle(OperationContext $operation, Closure $next, array $options): mixed
 	{
-		if ($operation->intent instanceof SoftDeletePermission) {
-			$expected = match ($operation->intent) {
-				SoftDeletePermission::ViewTrashed => Action::List,
-				SoftDeletePermission::Restore => Action::Update,
-				SoftDeletePermission::ForceDelete => Action::Delete,
-			};
-			if ($operation->action !== $expected || $operation->data !== []) {
-				throw new AccessDeniedException($operation->user);
-			}
-			if ($operation->intent === SoftDeletePermission::Restore) {
-				$operation->data['deleted_at'] = null;
-			}
+		if ($operation->action === SoftDeletePermission::Restore) {
+			$operation->data = ['deleted_at' => null];
 		}
 
 		return $next();
@@ -82,12 +83,12 @@ final class SoftDeletes extends Behavior
 	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
 	{
 		$effect = $draft->get($id);
-		$intent = $effect->collection === $operation->collection ? $operation->intent : null;
+		$action = $effect->collection === $operation->collection ? $operation->action : null;
 		if ($effect->operation === RowEffectOperation::Delete) {
-			if ($intent !== SoftDeletePermission::ForceDelete) {
+			if ($action !== SoftDeletePermission::ForceDelete) {
 				$draft->replace($id, $effect->toUpdate(['deleted_at' => $this->clock->now()], removesRecord: true));
 			}
-		} elseif (array_key_exists('deleted_at', $effect->values) && $intent !== SoftDeletePermission::Restore) {
+		} elseif (array_key_exists('deleted_at', $effect->values) && $action !== SoftDeletePermission::Restore) {
 			throw new AccessDeniedException($operation->user);
 		}
 	}

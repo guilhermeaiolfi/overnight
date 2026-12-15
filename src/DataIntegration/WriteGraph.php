@@ -39,7 +39,7 @@ final readonly class WriteGraph
 		$query = $this->runtime->query($collection);
 		$fields = array_unique([...$collection->getPrimaryKey(), ...array_keys($values)]);
 		$schema = $query->select(...array_map($query->field(...), $fields))->projection();
-		if ($operation->action === Action::Create) {
+		if ($operation->crudAction === Action::Create) {
 			$this->session->create($row, $schema);
 		} else {
 			$this->session->update($row, $schema)->identity($operation->key);

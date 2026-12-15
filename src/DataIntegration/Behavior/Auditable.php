@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\DataIntegration\Behavior;
 
 use InvalidArgumentException;
+use ON\Auth\Action;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
@@ -88,8 +89,8 @@ final class Auditable extends Behavior
 	private function entry(RowEffect|ExecutedWrite $write, array $identity, OperationContext $operation): array
 	{
 		$action = $write->removesRecord ? 'delete' : $write->operation->value;
-		if ($write->collection === $operation->collection && $operation->intent !== null) {
-			$action = $operation->intent->name;
+		if ($write->collection === $operation->collection && ! $operation->action instanceof Action) {
+			$action = $operation->action->name;
 		}
 
 		return [

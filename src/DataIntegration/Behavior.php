@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace ON\DataIntegration;
 
 use Closure;
+use ON\Auth\Action;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
+use UnitEnum;
 
 /** Handlers are shared. Keep operation state on the stack. */
 abstract class Behavior
@@ -19,6 +21,12 @@ abstract class Behavior
 	}
 
 	public function scope(mixed $user, ScopeContext $scope, array $options): ?Scope
+	{
+		return null;
+	}
+
+	/** Return the repository operation this permission authorizes, or null for an unrelated action. */
+	public function operationFor(UnitEnum $action): ?Action
 	{
 		return null;
 	}

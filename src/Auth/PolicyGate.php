@@ -68,7 +68,7 @@ final readonly class PolicyGate
 			return false;
 		}
 
-		$action = match ($parent->action) {
+		$action = match ($parent->crudAction) {
 			Action::Get, Action::List => $relation->getCardinality()->isMany() ? Action::List : Action::Get,
 			Action::Create, Action::Update => Action::Create,
 			default => null,

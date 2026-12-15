@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration;
 
+use LogicException;
+use ON\Auth\Action;
 use ON\Data\Definition\Collection\CollectionInterface;
 use Psr\Container\ContainerInterface;
+use UnitEnum;
 
 final readonly class BehaviorResolver
 {
@@ -17,6 +20,27 @@ final readonly class BehaviorResolver
 	public static function has(CollectionInterface $collection, string $behavior): bool
 	{
 		return isset($collection->metadata('overnight.behaviors')[$behavior]);
+	}
+
+	public function operationFor(CollectionInterface $collection, UnitEnum $action): ?Action
+	{
+		if ($action instanceof Action) {
+			return null;
+		}
+
+		$operation = null;
+		foreach ($this->forCollection($collection) as [$handler]) {
+			$candidate = $handler->operationFor($action);
+			if ($candidate === null) {
+				continue;
+			}
+			if ($operation !== null) {
+				throw new LogicException("Multiple behaviors claim '$action->name' on '{$collection->getName()}'.");
+			}
+			$operation = $candidate;
+		}
+
+		return $operation;
 	}
 
 	/** @return list<array{Behavior, array}> */

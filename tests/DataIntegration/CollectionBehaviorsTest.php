@@ -6,6 +6,7 @@ namespace Tests\ON\DataIntegration;
 
 use Closure;
 use DateTimeImmutable;
+use InvalidArgumentException;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
@@ -28,7 +29,6 @@ use ON\DataIntegration\Behavior\SoftDeletePermission;
 use ON\DataIntegration\Behavior\SoftDeletes;
 use ON\DataIntegration\Behavior\TenantScoped;
 use ON\DataIntegration\Behavior\Timestamps;
-use ON\DataIntegration\BehaviorAction;
 use ON\DataIntegration\DataExtension;
 use ON\DataIntegration\Definition\DefinitionCache;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
@@ -41,6 +41,7 @@ use ON\Testing\TestCase;
 use ON\Validation\ValidationFailedException;
 use PDO;
 use Throwable;
+use UnitEnum;
 
 final class CollectionBehaviorsTest extends TestCase
 {
@@ -114,8 +115,10 @@ final class CollectionBehaviorsTest extends TestCase
 		$this->repository->create('plain', ['title' => 'Plain']);
 		$this->assertSame(['Draft', 'Plain'], $preview->committed);
 		$this->assertSame([['title' => 'Plain']], $this->repository->list('plain', ['title']));
-		$this->assertSame([['title' => 'Draft']], $this->repository->list('plain', ['title'], intent: PreviewAction::Preview));
-		$this->denied(fn () => $this->repository->list('notes', intent: PreviewAction::Preview));
+		$this->assertSame([['title' => 'Draft']], $this->repository->perform('plain', PreviewAction::Preview, fields: ['title']));
+		$this->denied(fn () => $this->repository->perform('notes', PreviewAction::Preview));
+		$this->denied(fn () => $this->repository->perform('plain', Action::Delete, key: 1));
+		$this->denied(fn () => $this->repository->perform('plain', PreviewAction::Unknown));
 	}
 
 	public function testServerStampsInsertsAndUpdatesAndRecordsGuestsAsNull(): void
@@ -190,7 +193,6 @@ final class CollectionBehaviorsTest extends TestCase
 		$this->denied(fn () => SoftDeletes::trashed($r, 'posts', user: $editor));
 		$this->denied(fn () => SoftDeletes::restore($r, 'posts', 1, $editor));
 		$this->denied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $editor));
-		$this->denied(fn () => $r->delete('posts', 1, $this->admin, SoftDeletePermission::ViewTrashed));
 		$this->assertSame([], SoftDeletes::trashed($r, 'posts', user: $this->other));
 		$this->denied(fn () => SoftDeletes::restore($r, 'posts', 1, $this->other));
 		$this->denied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $this->other));
@@ -207,6 +209,70 @@ final class CollectionBehaviorsTest extends TestCase
 			['insert', 'delete', 'Restore', 'delete', 'ForceDelete'],
 			$this->pdo->query('SELECT action FROM audit_logs ORDER BY id')->fetchAll(PDO::FETCH_COLUMN)
 		);
+	}
+
+	public function testEachTrashPermissionCoversOnlyItsOwnOperation(): void
+	{
+		$r = $this->repository;
+		$viewer = new StandardUser(['id' => 9, 'tenant' => 1, 'permission' => SoftDeletePermission::ViewTrashed]);
+		$restorer = new StandardUser(['id' => 10, 'tenant' => 1, 'permission' => SoftDeletePermission::Restore]);
+		$purger = new StandardUser(['id' => 11, 'tenant' => 1, 'permission' => SoftDeletePermission::ForceDelete]);
+		foreach (['Visible', 'Protected'] as $title) {
+			$r->create('posts', ['title' => $title], $this->admin);
+		}
+		$this->denied(fn () => $r->delete('posts', 1, $purger));
+		$this->denied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $purger));
+		$r->delete('posts', 1, $this->admin);
+		$r->delete('posts', 2, $this->admin);
+
+		$this->denied(fn () => $r->list('posts', user: $viewer));
+		$this->assertSame([['title' => 'Visible']], SoftDeletes::trashed($r, 'posts', user: $viewer));
+		$this->denied(fn () => SoftDeletes::trashed($r, 'posts', ['tenant_id'], $viewer));
+		$this->denied(fn () => SoftDeletes::restore($r, 'posts', 1, $viewer));
+		$this->denied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $restorer));
+		$this->denied(fn () => SoftDeletes::restore($r, 'posts', 2, $restorer));
+		$this->denied(fn () => SoftDeletes::forceDelete($r, 'posts', 2, $purger));
+
+		SoftDeletes::restore($r, 'posts', 1, $restorer);
+		$this->denied(fn () => $r->update('posts', 1, ['title' => 'Edited'], $restorer));
+		$this->assertSame(
+			['title' => 'Visible', 'updated_by' => 10, 'deleted_at' => null],
+			$r->get('posts', 1, ['title', 'updated_by', 'deleted_at'], $this->admin)
+		);
+		$r->delete('posts', 1, $this->admin);
+		SoftDeletes::forceDelete($r, 'posts', 1, $purger);
+		$this->assertSame([['title' => 'Protected']], SoftDeletes::trashed($r, 'posts', ['title'], $this->admin));
+	}
+
+	public function testBehaviorActionsRejectUnrelatedKeysAndWritePayloads(): void
+	{
+		foreach ([
+			[SoftDeletePermission::ViewTrashed, 1, null],
+			[SoftDeletePermission::Restore, null, null],
+			[SoftDeletePermission::Restore, 1, ['title' => 'Edited']],
+			[SoftDeletePermission::ForceDelete, 1, ['title']],
+		] as [$action, $key, $fields]) {
+			try {
+				$this->repository->perform('posts', $action, $this->admin, $key, $fields);
+				$this->fail('Expected invalid behavior action arguments.');
+			} catch (InvalidArgumentException $error) {
+				$this->assertStringContainsString($action->name, $error->getMessage());
+			}
+		}
+	}
+
+	public function testTrashViewRequiresExplicitCoverageForRestrictedRelations(): void
+	{
+		$r = $this->repository;
+		$r->create('posts', ['title' => 'Post', 'comments' => [['title' => 'Reply']]], $this->admin);
+		$r->delete('posts', 1, $this->admin);
+		$viewer = new StandardUser(['id' => 9, 'tenant' => 1, 'permission' => SoftDeletePermission::ViewTrashed]);
+		$fields = ['comments' => ['title']];
+		$this->denied(fn () => SoftDeletes::trashed($r, 'posts', $fields, $viewer));
+		$viewer->includeComments = true;
+		$this->assertSame([['comments' => [['title' => 'Reply']]]], SoftDeletes::trashed($r, 'posts', $fields, $viewer));
+		$this->denied(fn () => SoftDeletes::trashed($r, 'posts', ['comments' => ['tenant_id']], $viewer));
+		$this->denied(fn () => $r->list('comments', ['title'], $viewer));
 	}
 
 	public function testSlugsHandleStoredPendingAndSelfCollisionsAndPartialChanges(): void
@@ -318,18 +384,15 @@ final class BehaviorDefinitions extends AbstractExtension
 		$event->hooks->use(Slug::class, ['uniqueBy' => 'tenant_id'], except: ['plain']);
 		$event->hooks->use(Auditable::class, except: ['plain']);
 		$event->hooks->collection('posts')->policy(TrashPolicy::class)->use(Auditable::class, ['failSilently' => false]);
+		$event->hooks->collection('comments')->policy(TrashPolicy::class);
 		$event->hooks->collection('notes')->use(Slug::class, ['from' => ['section', 'title'], 'field' => 'path']);
 	}
 }
 
-enum PreviewAction implements BehaviorAction
+enum PreviewAction
 {
 	case Preview;
-
-	public function behavior(): string
-	{
-		return PreviewBehavior::class;
-	}
+	case Unknown;
 }
 
 final class PreviewBehavior extends Behavior
@@ -342,9 +405,14 @@ final class PreviewBehavior extends Behavior
 		$this->calls++;
 	}
 
+	public function operationFor(UnitEnum $action): ?Action
+	{
+		return $action === PreviewAction::Preview ? Action::List : null;
+	}
+
 	public function operationScope(OperationContext $operation, ScopeContext $scope, array $options): Scope
 	{
-		$title = $operation->intent === PreviewAction::Preview ? 'Draft' : 'Plain';
+		$title = $operation->action === PreviewAction::Preview ? 'Draft' : 'Plain';
 
 		return new Scope('preview', static fn (FieldSourceInterface $row) => x()->eq($row->field('title'), $title));
 	}
@@ -359,7 +427,37 @@ final class TrashPolicy extends AbstractPolicy
 {
 	public function before(OperationContext $operation): ?bool
 	{
+		if ($operation->user?->permission !== null) {
+			return $operation->action === $operation->user->permission ? true : null;
+		}
+
 		return $operation->action instanceof Action || $operation->user?->getId() === 7;
+	}
+
+	public function scope(mixed $user, ScopeContext $scope): ?Scope
+	{
+		return $user?->permission === null ? null : new Scope('unprotected', static fn (FieldSourceInterface $row) =>
+			x()->neq($row->field('title'), 'Protected'));
+	}
+
+	public function readableFields(OperationContext $operation): array
+	{
+		if ($operation->user?->permission !== SoftDeletePermission::ViewTrashed) {
+			return ['*'];
+		}
+
+		return $operation->action === SoftDeletePermission::ViewTrashed ? ['title', 'comments'] : ['title'];
+	}
+
+	public function covers(OperationContext $operation): array
+	{
+		return $operation->action === SoftDeletePermission::ViewTrashed && $operation->user?->includeComments
+			? ['comments'] : [];
+	}
+
+	public function writableFields(OperationContext $operation): array
+	{
+		return $operation->user?->permission === null ? ['*'] : [];
 	}
 }
 

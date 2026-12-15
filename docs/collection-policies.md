@@ -60,7 +60,13 @@ Transforms run in registration order. Put `SoftDeletes` before the stamp handler
 
 ### Trash permissions
 
-Ordinary deletion sets `deleted_at` and evicts the record. Ordinary reads and writes exclude deleted rows. The following operations target only deleted rows and retain the other scopes and normal action checks.
+Ordinary deletion sets `deleted_at` and evicts the record. Ordinary reads and writes exclude deleted rows. Each trash permission authorizes one operation on deleted rows. Tenant and policy scopes still apply.
+
+| Permission | What it allows |
+| --- | --- |
+| `ViewTrashed` | List deleted rows using the policy's readable fields for this permission. |
+| `Restore` | Clear `deleted_at` on one deleted row. The behavior supplies the change and the usual write hooks still run. |
+| `ForceDelete` | Permanently remove one already deleted row. |
 
 ```php
 $repositories->delete('posts', 42, $user);
@@ -71,7 +77,7 @@ SoftDeletes::restore($repositories, 'posts', 42, $user);
 SoftDeletes::forceDelete($repositories, 'posts', 43, $user);
 ```
 
-In addition to `list`, `update` and `delete` respectively, grant the corresponding cases of `ON\DataIntegration\Behavior\SoftDeletePermission` in the policy's `before()`. For example, an application can grant separate capabilities to moderators and administrators.
+Grant the corresponding cases of `ON\DataIntegration\Behavior\SoftDeletePermission` in the policy's `before()`. Each permission covers the underlying operation. Ordinary `list`, `update` and `delete` calls still require their own grants. For example, a moderator can restore a post even when the policy denies all direct edits.
 
 ```php
 public function before(OperationContext $operation): ?bool
@@ -139,25 +145,41 @@ final class PostPolicy extends AbstractPolicy
 
 ## Compose behaviors
 
-A behavior can define its own permission enum and inject `ON\Auth\PolicyGate`. For example, a publishing behavior can check a second permission in its operation middleware after the repository has authorized creation.
+A behavior can expose a dedicated action through `RepositoryManager::perform()`. The registered handler maps a permission enum case to the CRUD operation it needs. For example, the following behavior lets a reviewer publish a post without granting general update access.
 
 ```php
+use ON\Auth\Action;
+use ON\DataIntegration\Behavior;
+use ON\DataIntegration\OperationContext;
+
 enum PublishingPermission { case Publish; }
 
-// Inside the behavior's handle() method
-$this->authorization->authorize(new OperationContext(
-    $operation->collection, PublishingPermission::Publish, $operation->user,
-));
-return $next();
+final class Publishing extends Behavior
+{
+    public function operationFor(UnitEnum $action): ?Action
+    {
+        return $action === PublishingPermission::Publish ? Action::Update : null;
+    }
+
+    public function handle(OperationContext $operation, Closure $next, array $options): mixed
+    {
+        if ($operation->action === PublishingPermission::Publish) {
+            $operation->data = ['published' => true];
+        }
+
+        return $next();
+    }
+}
+
+// After registering Publishing on posts and granting Publish in the policy
+$repositories->perform('posts', PublishingPermission::Publish, $user, key: 42);
 ```
 
-Handle the enum case in the collection policy's `before()`. Returning `null` denies a custom permission, even when its backing value matches a repository action. The query planner obtains row predicates directly from the same collection policy through `scope()`.
+Handle `$operation->action` in the collection policy's `before()`. Returning `null` denies a custom permission, even when its backing value matches a repository action. The repository uses `$operation->crudAction` for execution. It accepts a key for single-row operations and a field selection for reads. Callers cannot pass write data or choose the underlying operation. Only trusted behavior code supplies changes after authorization. The usual scopes, relation checks, validation and commit hooks apply.
 
 For a behavior that filters rows, implement the scope hook.
 
 ```php
-use ON\DataIntegration\Behavior;
-
 final class Published extends Behavior
 {
     public function scope(mixed $user, ScopeContext $scope, array $options): ?Scope
@@ -174,12 +196,11 @@ Keep handlers stateless. The container resolves them on both cold and warm boots
 | --- | --- |
 | `define($collection, $options)` | During compilation. Add fields or plain metadata to the original registry. |
 | `scope($user, $scope, $options)` | While planning predicates. Return a named `Scope` or `null`. |
+| `operationFor($action)` | Before authorization of a behavior action. Exactly one registered handler must return an `Action`. Other handlers return `null`. |
 | `operationScope($operation, $scope, $options)` | For the root collection. Defaults to `scope()`. Other collections retain their own scopes. |
 | `handle($operation, $next, $options)` | Around an authorized repository call. The first registered handler is outermost. Return `$next()` and handle errors or cleanup here. |
 | `transform($draft, $id, $operation, $options)` | For each original effect of this collection, including child and pivot writes. Read the current effect with `$draft->get($id)` and edit the draft before ordering. Appended effects do not recurse. |
 | `afterCommit($write, $operation, $options)` | Once for each applied `ExecutedWrite` of this collection after the flush succeeds. An exception here cannot roll back the write. |
-
-For an operation that needs both a policy check and a different root scope, define a permission enum implementing `ON\DataIntegration\BehaviorAction`. Return the handler class from `behavior()` and pass the case as the repository call's `intent`. The manager checks registration, the ordinary action and the additional permission. The handler can inspect `$operation->intent` in middleware, scope planning and flush hooks. Validate the intended action and input in `handle()`.
 
 ## Read and write
 
