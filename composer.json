@@ -45,7 +45,8 @@
     },
     "suggest": {
         "cycle/orm": "Optional Cycle ORM database adapter (ON\\DB\\Cycle\\CycleDatabase)",
-        "cycle/schema-builder": "Required only when using the optional CycleDatabase adapter"
+        "cycle/schema-builder": "Required only when using the optional CycleDatabase adapter",
+        "league/flysystem": "Optional Flysystem v3 storage driver (ON\\Storage\\Driver\\FlysystemStorageDriver)"
     },
     "autoload-dev": {
       "psr-4": {

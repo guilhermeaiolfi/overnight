@@ -7,7 +7,6 @@ namespace ON\RestApi\Action\Directus;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\RestApi\Action\RestActionInterface;
-use ON\RestApi\Mutation\FileUploadEventEmitter;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Payload\MutationInputMerger;
 use ON\RestApi\RestApiConfig;
@@ -23,8 +22,6 @@ final class CreateAction implements RestActionInterface
 		private Registry $registry,
 		private MutationCoordinator $mutations,
 		private RestApiConfig $config,
-		// Required (no `= null`): PHP-DI skips optional deps and would leave uploads unconverted.
-		private FileUploadEventEmitter $fileUploadEventEmitter,
 		private RestIdentityResolver $identity,
 	) {
 	}
@@ -41,8 +38,6 @@ final class CreateAction implements RestActionInterface
 		$files = is_array($payload['files'] ?? null) ? $payload['files'] : [];
 		$user = $this->identity->resolve($options);
 
-		$prepare = fn (array $input): array => $this->prepareInput($collection, $input);
-
 		if ($body !== [] && array_is_list($body)) {
 			$this->assertObjectBatch($body, 'Batch create expects an array of objects.');
 			$batch = (new MutationInputMerger())->mergeFilesForBatch($collection, $body, $files);
@@ -51,7 +46,6 @@ final class CreateAction implements RestActionInterface
 				$batch,
 				$user,
 				$options['output'],
-				$prepare,
 				$options['input'],
 			);
 
@@ -68,7 +62,6 @@ final class CreateAction implements RestActionInterface
 			$files,
 			$user,
 			$options['output'],
-			$prepare,
 			$options['input'],
 		);
 

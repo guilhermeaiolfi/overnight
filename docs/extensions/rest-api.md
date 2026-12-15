@@ -538,81 +538,67 @@ See [mutation upgrade notes](./rest-api-mutation-upgrade.md) for migration from 
 
 ## File Uploads
 
-File fields (type `file`, `image`, or `upload`) are handled via `multipart/form-data` requests. The extension dispatches a `FileUpload` event for each file — your application provides the storage logic.
+File uploads use PSR-7 `multipart/form-data` requests backed by [`StorageExtension`](storage.md) and the [`ON\DataIntegration\Behavior\FileUpload`](../collection-policies.md#file-uploads-fileupload) behavior. The legacy `restapi.file.upload` PSR-14 event (`ON\RestApi\Event\FileUpload`, `FileUploadEventEmitter`, and `FILE_HANDLER_MISSING`) has been removed so REST, GraphQL, and `RepositoryManager` share one declarative upload pipeline.
 
-### Request format
+### Request formats
+
+You can send multipart uploads alongside a JSON `data` part, as flat multipart form fields, or for nested child items and batch creates:
 
 ```bash
+# JSON metadata + file part
 curl -X POST http://localhost/items/post \
   -F 'data={"title":"Post with Image","status":"published","user_id":1}' \
   -F 'cover_image=@/path/to/image.jpg'
+
+# Directus-style global files endpoint (/items/files -> `files` collection)
+curl -X POST http://localhost/items/files \
+  -F 'title=Hero Banner' \
+  -F 'file=@/path/to/hero.jpg'
 ```
 
-The `data` part contains the JSON fields. File parts are mapped to their corresponding file-type fields.
+`FilesAction` (`POST /items/files`) resolves the configured `filesCollection` (falling back from `directus_files` to `files`) and automatically maps an incoming `file` part onto a single upload-tagged field (such as `FilesCollection`'s `filename_disk`).
 
-### Setting up a file handler
-
-File uploads require an event listener. Without one, the API returns a `400 FILE_HANDLER_MISSING` error.
-
-**Local disk storage:**
+### Configuring storage & `FileUpload`
 
 ```php
-use ON\RestApi\Event\FileUpload;
+use ON\DataIntegration\Behavior\FilesCollection;
+use ON\DataIntegration\Behavior\FileUpload;
+use ON\Storage\StorageExtension;
 
-$app->events->eventDispatcher->subscribeTo('restapi.file.upload', function (FileUpload $event) {
-    $file = $event->getFile();
-    $collection = $event->getCollection()->getName();
-    $field = $event->getFieldName();
+$app->install(StorageExtension::class, [
+    'disks' => [
+        'local' => ['driver' => 'local', 'path' => 'var', 'subpath' => 'storage'],
+    ],
+]);
 
-    $ext = pathinfo($file->getClientFilename(), PATHINFO_EXTENSION);
-    $name = bin2hex(random_bytes(16)) . '.' . $ext;
-    $path = "uploads/{$collection}/{$name}";
+// Inside DataDefinitionConfigureEvent:
+FilesCollection::define($event->registry, $event->hooks, policy: FilePolicy::class);
 
-    $file->moveTo("/var/www/storage/{$path}");
-
-    $event->setStoredPath($path);
-    $event->preventDefault();
-});
-```
-
-**S3 storage:**
-
-```php
-use ON\RestApi\Event\FileUpload;
-
-$app->events->eventDispatcher->subscribeTo('restapi.file.upload', function (FileUpload $event) use ($s3) {
-    $file = $event->getFile();
-    $key = 'uploads/' . $event->getCollection()->getName() . '/'
-         . uniqid() . '.' . pathinfo($file->getClientFilename(), PATHINFO_EXTENSION);
-
-    $s3->putObject([
-        'Bucket' => 'my-bucket',
-        'Key' => $key,
-        'Body' => $file->getStream(),
-        'ContentType' => $file->getClientMediaType(),
+$event->hooks->collection('post')
+    ->policy(PostPolicy::class)
+    ->use(FileUpload::class, [
+        'field' => 'cover_image',
+        'directory' => 'posts/{Y}/{m}',
+        'allowedMimeTypes' => ['image/*'],
     ]);
-
-    $event->setStoredPath("https://my-bucket.s3.amazonaws.com/{$key}");
-    $event->preventDefault();
-});
 ```
 
-The stored path is saved in the database column as a string.
+Sending a file to a field without `FileUpload` behavior (or violating `maxSize`, `allowedMimeTypes`, or `allowedExtensions`) returns `400 VALIDATION_ERROR` and leaves no orphaned files on disk.
 
 ---
 
 ## Policies, Behaviors, and Events
 
-REST endpoints enforce collection policies and behaviors registered via `DataDefinitionConfigureEvent::$hooks`. See the [Collection policies and behaviors guide](../collection-policies.md) for policy authoring (`AbstractPolicy`, `AllowAllPolicy`, `readableFields()`, `writableFields()`, `covers()`, `scope()`), built-in behaviors (`TenantScoped`, `SoftDeletes`, `Timestamps`, `Blameable`, `Slug`, `Auditable`), custom `Behavior` hooks (`define`, `scope`, `operationFor`, `operationScope`, `handle`, `transform`, `afterCommit`), and opt-in `RestApiConfig::addPermissionAction()` endpoints.
+REST endpoints enforce collection policies and behaviors registered via `DataDefinitionConfigureEvent::$hooks`. See the [Collection policies and behaviors guide](../collection-policies.md) for policy authoring (`AbstractPolicy`, `AllowAllPolicy`, `readableFields()`, `writableFields()`, `covers()`, `scope()`), built-in behaviors (`TenantScoped`, `SoftDeletes`, `Timestamps`, `Blameable`, `Slug`, `Auditable`, `FileUpload`), custom `Behavior` hooks (`define`, `scope`, `operationFor`, `operationScope`, `handle`, `beforeFlush`, `transform`, `afterCommit`, `afterFlushCommit`, `afterFlushRollback`), and opt-in `RestApiConfig::addPermissionAction()` endpoints.
 
 ### Remaining PSR-14 Events
 
 | Event Class | Event Name | Description |
 |-------------|-----------|-------------|
-| `FileUpload` | `restapi.file.upload` | Dispatched for multipart uploaded files until `ON\Storage` / `FileUpload` behavior replaces it |
+| `RestApiActivatedEvent` | — | Fired when REST API services activate |
 | `RequestComplete` | `restapi.request.complete` | Dispatched by `RestMiddleware` after every response |
 
-Legacy `RestHooks` and `ItemList` / `ItemGet` / `ItemCreating` / `ItemCreated` / `ItemUpdating` / `ItemUpdated` / `ItemDeleting` / `ItemDeleted` events have been removed in favor of collection policies and behaviors.
+Legacy `RestHooks`, `restapi.file.upload` (`FileUpload`), and `ItemList` / `ItemGet` / `ItemCreating` / `ItemCreated` / `ItemUpdating` / `ItemUpdated` / `ItemDeleting` / `ItemDeleted` events have been removed in favor of collection policies and behaviors.
 
 ---
 
@@ -719,7 +705,6 @@ All errors follow a consistent format:
 | `DUPLICATE` | 409 | Unique constraint violation |
 | `REQUIRED_FIELD` | 400 | NOT NULL constraint violation |
 | `FOREIGN_KEY_VIOLATION` | 400 | Foreign key constraint violation |
-| `FILE_HANDLER_MISSING` | 400 | File upload with no handler configured |
 | `PRECONDITION_FAILED` | 412 | ETag mismatch on PATCH/DELETE |
 | `SERVICE_UNAVAILABLE` | 503 | No database resolver configured |
 | `INTERNAL_ERROR` | 500 | Unexpected server error |
@@ -841,7 +826,7 @@ class MyAddon extends Behavior implements RestApiAddonInterface
 
 | Feature | Overnight REST API | Directus |
 |---------|-------------------|----------|
-| File storage | Event-driven (you provide the handler) | Built-in storage adapters (S3, local, etc.) |
+| File storage | Declarative via `ON\Storage` + `FileUpload` behavior (3 modes) | Built-in storage adapters (S3, local, etc.) |
 | Authentication | Separate `auth` extension | Built-in auth with tokens/SSO |
 | Permissions | Via event listeners or auth middleware | Built-in role-based access control |
 | System collections | None | `directus_*` system tables |

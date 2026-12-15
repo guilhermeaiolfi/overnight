@@ -10,7 +10,6 @@ use ON\Data\Key;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\RestApi\Action\RestActionInterface;
 use ON\RestApi\Error\RestApiError;
-use ON\RestApi\Mutation\FileUploadEventEmitter;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Payload\MutationInputMerger;
 use ON\RestApi\RestApiConfig;
@@ -29,8 +28,6 @@ final class BatchUpdateAction implements RestActionInterface
 		private Registry $registry,
 		private MutationCoordinator $mutations,
 		private RestApiConfig $config,
-		// Required (no `= null`): PHP-DI skips optional deps and would leave uploads unconverted.
-		private FileUploadEventEmitter $fileUploadEventEmitter,
 		private RestIdentityResolver $identity,
 	) {
 	}
@@ -52,7 +49,6 @@ final class BatchUpdateAction implements RestActionInterface
 		$headers = is_array($payload['headers'] ?? null) ? $payload['headers'] : [];
 		$ifMatch = $this->getIfMatch($headers);
 
-		$prepare = fn (array $input): array => $this->prepareInput($collection, $input);
 		$checkPrecondition = function (CollectionInterface $col, Key $key, array $row) use ($ifMatch): void {
 			$this->checkIfMatchRow($col, $row, $ifMatch);
 		};
@@ -79,7 +75,6 @@ final class BatchUpdateAction implements RestActionInterface
 			$batch,
 			$user,
 			$options['output'],
-			$prepare,
 			$options['input'],
 			$checkPrecondition,
 		);

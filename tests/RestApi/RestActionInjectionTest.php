@@ -8,8 +8,8 @@ use DI\ContainerBuilder;
 use ON\Data\Definition\Registry;
 use ON\RestApi\Action\Directus\BatchUpdateAction;
 use ON\RestApi\Action\Directus\CreateAction;
+use ON\RestApi\Action\Directus\FilesAction;
 use ON\RestApi\Action\Directus\UpdateAction;
-use ON\RestApi\Mutation\FileUploadEventEmitter;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\RestIdentityResolver;
@@ -19,31 +19,39 @@ use ReflectionParameter;
 
 /**
  * PHP-DI does not inject optional constructor params (`Type $x = null`).
- * FileUploadEventEmitter and RestIdentityResolver must stay required.
+ * MutationCoordinator and RestIdentityResolver must stay required, and legacy
+ * FileUploadEventEmitter injection must remain removed.
  */
-final class FileUploadEventEmitterInjectionTest extends TestCase
+final class RestActionInjectionTest extends TestCase
 {
-	public function testMutationActionsRequireFileUploadEventEmitterWithoutDefaultNull(): void
+	public function testWriteActionsRequireMutationCoordinatorAndIdentityWithoutDefaultNull(): void
 	{
-		foreach ([CreateAction::class, UpdateAction::class, BatchUpdateAction::class] as $actionClass) {
-			$parameter = $this->findParameter($actionClass, 'fileUploadEventEmitter');
+		foreach ([CreateAction::class, UpdateAction::class, BatchUpdateAction::class, FilesAction::class] as $actionClass) {
+			$constructor = (new ReflectionClass($actionClass))->getConstructor();
+			$this->assertNotNull($constructor);
 
-			$this->assertFalse(
-				$parameter->isDefaultValueAvailable(),
-				$actionClass . '::$fileUploadEventEmitter must not default to null (PHP-DI would skip injection).',
-			);
-			$this->assertSame(FileUploadEventEmitter::class, $parameter->getType()?->getName());
-			$this->assertFalse($parameter->getType()?->allowsNull() ?? true);
+			foreach ($constructor->getParameters() as $parameter) {
+				$this->assertNotSame(
+					'fileUploadEventEmitter',
+					$parameter->getName(),
+					$actionClass . ' must no longer inject FileUploadEventEmitter.',
+				);
+			}
+
+			$mutations = $this->findParameter($actionClass, 'mutations');
+			$this->assertFalse($mutations->isDefaultValueAvailable());
+			$this->assertSame(MutationCoordinator::class, $mutations->getType()?->getName());
+			$this->assertFalse($mutations->getType()?->allowsNull() ?? true);
 
 			$identity = $this->findParameter($actionClass, 'identity');
 			$this->assertFalse($identity->isDefaultValueAvailable());
 			$this->assertSame(RestIdentityResolver::class, $identity->getType()?->getName());
+			$this->assertFalse($identity->getType()?->allowsNull() ?? true);
 		}
 	}
 
-	public function testPhpDiAutowiresFileUploadEventEmitterIntoUpdateAction(): void
+	public function testPhpDiAutowiresRestWriteActionsWithoutFileUploadEventEmitter(): void
 	{
-		$emitter = (new ReflectionClass(FileUploadEventEmitter::class))->newInstanceWithoutConstructor();
 		$mutations = (new ReflectionClass(MutationCoordinator::class))->newInstanceWithoutConstructor();
 		$identity = new RestIdentityResolver();
 
@@ -53,14 +61,18 @@ final class FileUploadEventEmitterInjectionTest extends TestCase
 			Registry::class => static fn (): Registry => new Registry(),
 			RestApiConfig::class => static fn (): RestApiConfig => new RestApiConfig([]),
 			MutationCoordinator::class => static fn () => $mutations,
-			FileUploadEventEmitter::class => static fn (): FileUploadEventEmitter => $emitter,
 			RestIdentityResolver::class => static fn (): RestIdentityResolver => $identity,
 		]);
 
-		$update = $builder->build()->get(UpdateAction::class);
-		$prop = (new ReflectionClass(UpdateAction::class))->getProperty('fileUploadEventEmitter');
+		$container = $builder->build();
+		foreach ([CreateAction::class, UpdateAction::class, BatchUpdateAction::class, FilesAction::class] as $actionClass) {
+			$action = $container->get($actionClass);
+			$mutationsProp = (new ReflectionClass($actionClass))->getProperty('mutations');
+			$identityProp = (new ReflectionClass($actionClass))->getProperty('identity');
 
-		$this->assertSame($emitter, $prop->getValue($update));
+			$this->assertSame($mutations, $mutationsProp->getValue($action));
+			$this->assertSame($identity, $identityProp->getValue($action));
+		}
 	}
 
 	/**

@@ -4,30 +4,45 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi;
 
-use BadMethodCallException;
 use DateTimeImmutable;
+use Laminas\Diactoros\StreamFactory;
+use Laminas\Diactoros\UploadedFile;
 use ON\Application;
 use ON\Auth\AllowAllPolicy;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\DataIntegration\Behavior;
+use ON\DataIntegration\Behavior\FilesCollection;
+use ON\DataIntegration\Behavior\FileUpload;
 use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\OperationContext;
-use ON\Event\EventsExtension;
-use ON\RestApi\Event\FileUpload;
+use ON\Storage\StorageExtension;
+use ON\Storage\StorageManager;
 use ON\Testing\Http\TestResponse;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
-use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UploadedFileInterface;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class NewsArticleMultipartUpdateTest extends TestCase
 {
+	/** @var list<string> */
+	private array $tempDirs = [];
+
+	protected function tearDown(): void
+	{
+		parent::tearDown();
+
+		foreach ($this->tempDirs as $dir) {
+			$this->removeDirectory($dir);
+		}
+		$this->tempDirs = [];
+	}
+
 	public function testPatchUpdateAcceptsNestedUploadedFiles(): void
 	{
 		$this->bootNewsArticleApp();
@@ -47,12 +62,8 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 				1 => ['file_id' => $this->createUploadedFile('photo.jpg')],
 			],
 		])->assertOk()->assertJsonPath('data.title', 'Updated article');
-		$stmt = $this->testApp()->pdo()->query('SELECT file_id, news_id FROM news_article_file WHERE news_id = 1 AND file_id = 501');
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$stmt->closeCursor();
-		$this->assertNotFalse($row, 'Expected nested uploaded file row to be persisted.');
-		$this->assertSame(501, (int) $row['file_id']);
-		$this->assertSame(1, (int) $row['news_id']);
+
+		$this->assertPersistedFileUpload(1, 'photo.jpg', 'image-bytes');
 	}
 
 	public function testPatchUpdateAcceptsExplicitCreateUpdatePayloadWithNestedUpload(): void
@@ -80,12 +91,8 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 				],
 			],
 		])->assertOk();
-		$stmt = $this->testApp()->pdo()->query('SELECT file_id, news_id FROM news_article_file WHERE news_id = 1 AND file_id = 501');
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$stmt->closeCursor();
-		$this->assertNotFalse($row, 'Expected nested uploaded file row to be persisted.');
-		$this->assertSame(501, (int) $row['file_id']);
-		$this->assertSame(1, (int) $row['news_id']);
+
+		$this->assertPersistedFileUpload(1, 'photo.jpg', 'image-bytes');
 	}
 
 	public function testPatchUpdateReordersExistingImageAndCreatesNewWithUpload(): void
@@ -128,10 +135,12 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 		$this->assertCount(2, $rows);
 		$this->assertSame(0, (int) $rows[0]['sequence']);
 		$this->assertSame('New cover', $rows[0]['alt_text']);
-		$this->assertSame(501, (int) $rows[0]['file_id']);
+		$this->assertGreaterThan(100, (int) $rows[0]['file_id']);
 		$this->assertSame(1, (int) $rows[1]['sequence']);
 		$this->assertSame(10, (int) $rows[1]['id']);
 		$this->assertSame('Reordered', $rows[1]['alt_text']);
+
+		$this->assertPersistedFileUpload(1, 'cover.jpg', 'image-bytes');
 	}
 
 	public function testPatchUpdateAcceptsFlatArrayPayloadWithCreateFileUploadKey(): void
@@ -155,12 +164,8 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 				],
 			],
 		])->assertOk();
-		$stmt = $this->testApp()->pdo()->query('SELECT file_id, news_id FROM news_article_file WHERE news_id = 1 AND file_id = 501');
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$stmt->closeCursor();
-		$this->assertNotFalse($row, 'Expected nested uploaded file row to be persisted.');
-		$this->assertSame(501, (int) $row['file_id']);
-		$this->assertSame(1, (int) $row['news_id']);
+
+		$this->assertPersistedFileUpload(1, 'photo.jpg', 'image-bytes');
 	}
 
 	public function testPatchWithUnchangedImageMetadataOnlyUpdatesTheArticle(): void
@@ -212,85 +217,102 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 		);
 	}
 
-	private function createUploadedFile(string $filename): UploadedFileInterface
+	private function createUploadedFile(string $filename, string $contents = 'image-bytes'): UploadedFileInterface
 	{
-		return new class ($filename) implements UploadedFileInterface {
-			public function __construct(private string $filename)
-			{
-			}
+		return new UploadedFile(
+			(new StreamFactory())->createStream($contents),
+			strlen($contents),
+			UPLOAD_ERR_OK,
+			$filename,
+			'image/jpeg',
+		);
+	}
 
-			public function getStream(): StreamInterface
-			{
-				throw new BadMethodCallException('Not needed for this test.');
-			}
+	private function assertPersistedFileUpload(int $newsId, string $expectedFilename, string $expectedContents): void
+	{
+		$pdo = $this->testApp()->pdo();
+		$stmt = $pdo->prepare('SELECT file_id FROM news_article_file WHERE news_id = ? AND id <> 10');
+		$stmt->execute([$newsId]);
+		$fileId = $stmt->fetchColumn();
+		$stmt->closeCursor();
+		$this->assertNotFalse($fileId, 'Expected nested uploaded file row to be persisted.');
 
-			public function moveTo($targetPath): void
-			{
-			}
+		$fileStmt = $pdo->prepare('SELECT storage, filename_disk, filename_download, filesize FROM files WHERE id = ?');
+		$fileStmt->execute([(int) $fileId]);
+		$fileRow = $fileStmt->fetch(PDO::FETCH_ASSOC);
+		$fileStmt->closeCursor();
 
-			public function getSize(): ?int
-			{
-				return 19;
-			}
+		$this->assertNotFalse($fileRow);
+		$this->assertSame($expectedFilename, $fileRow['filename_download']);
+		$this->assertStringStartsWith('news/', $fileRow['filename_disk']);
+		$this->assertSame(strlen($expectedContents), (int) $fileRow['filesize']);
 
-			public function getError(): int
-			{
-				return UPLOAD_ERR_OK;
-			}
-
-			public function getClientFilename(): ?string
-			{
-				return $this->filename;
-			}
-
-			public function getClientMediaType(): ?string
-			{
-				return 'image/jpeg';
-			}
-		};
+		$storage = $this->testApp()->service(StorageManager::class);
+		$this->assertTrue($storage->disk($fileRow['storage'])->exists($fileRow['filename_disk']));
+		$this->assertSame($expectedContents, $storage->disk($fileRow['storage'])->get($fileRow['filename_disk']));
 	}
 
 	private function bootNewsArticleApp(): void
 	{
-		$this->bootApp(static function (TestApplicationBuilder $builder): void {
-			$builder->with(RestApiPreset::class)->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
-				$registry->collection('news_article')
-					->primaryKey('id')
-					->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-					->field('title', 'string')->type('string')->nullable(false)->end()
-					->field('slug', 'string')->type('string')->nullable(false)->end()
-					->field('status', 'string')->type('string')->nullable(false)->end()
-					->field('modifiedon', 'datetime')->type('datetime')->nullable(false)->end()
-					->hasMany('images', 'news_article_file')->innerKey('id')->outerKey('news_id')->exclusive(true)->end();
+		$storageDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'overnight-news-storage-' . bin2hex(random_bytes(8));
+		$this->tempDirs[] = $storageDir;
 
-				$registry->collection('news_article_file')
-					->primaryKey('id')
-					->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
-					->field('news_id', 'int')->type('int')->nullable(false)->end()
-					->field('file_id', 'int')->type('int')->nullable(false)->end()
-					->field('role', 'string')->type('string')->nullable(true)->end()
-					->field('sequence', 'int')->type('int')->nullable(false)->end()
-					->field('alt_text', 'string')->type('string')->nullable(true)->end()
-					->field('caption', 'text')->type('text')->nullable(true)->end()
-					->field('createdon', 'datetime')->type('datetime')->nullable(false)->end();
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($storageDir): void {
+			$builder->with(RestApiPreset::class)
+				->withExtension(StorageExtension::class, [
+					'disks' => [
+						'local' => ['driver' => 'local', 'root' => $storageDir],
+					],
+				])
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					FilesCollection::define($registry, $hooks, policy: AllowAllPolicy::class);
 
-				$hooks->collection('news_article')
-					->policy(AllowAllPolicy::class)
-					->use(NewsArticleStampBehavior::class);
-				$hooks->collection('news_article_file')
-					->policy(AllowAllPolicy::class)
-					->use(NewsArticleImageBehavior::class);
-			});
-		});
+					$registry->collection('news_article')
+						->primaryKey('id')
+						->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
+						->field('title', 'string')->type('string')->nullable(false)->end()
+						->field('slug', 'string')->type('string')->nullable(false)->end()
+						->field('status', 'string')->type('string')->nullable(false)->end()
+						->field('modifiedon', 'datetime')->type('datetime')->nullable(false)->end()
+						->hasMany('images', 'news_article_file')->innerKey('id')->outerKey('news_id')->exclusive(true)->end();
 
-		/** @var EventsExtension $events */
-		$events = $this->testApp()->app()->ext(EventsExtension::class);
-		$events->registerListener('restapi.file.upload', static function (FileUpload $event): void {
-			$event->setStoredValue(501);
+					$registry->collection('news_article_file')
+						->primaryKey('id')
+						->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
+						->field('news_id', 'int')->type('int')->nullable(false)->end()
+						->field('file_id', 'int')->type('int')->nullable(false)->end()
+						->field('role', 'string')->type('string')->nullable(true)->end()
+						->field('sequence', 'int')->type('int')->nullable(false)->end()
+						->field('alt_text', 'string')->type('string')->nullable(true)->end()
+						->field('caption', 'text')->type('text')->nullable(true)->end()
+						->field('createdon', 'datetime')->type('datetime')->nullable(false)->end();
+
+					$hooks->collection('news_article')
+						->policy(AllowAllPolicy::class)
+						->use(NewsArticleStampBehavior::class);
+					$hooks->collection('news_article_file')
+						->policy(AllowAllPolicy::class)
+						->use(FileUpload::class, [
+							'field' => 'file_id',
+							'targetCollection' => 'files',
+							'directory' => 'news',
+						])
+						->use(NewsArticleImageBehavior::class);
+				});
 		});
 
 		$timestamp = new DateTimeImmutable('2025-01-01 10:00:00');
 		$this->fixtures()->seed([
+			'files' => [[
+				'id' => 100,
+				'storage' => 'local',
+				'filename_disk' => 'news/existing.jpg',
+				'filename_download' => 'existing.jpg',
+				'title' => 'existing',
+				'type' => 'image/jpeg',
+				'filesize' => 10,
+				'uploaded_on' => $timestamp,
+			]],
 			'news_article' => [[
 				'id' => 1,
 				'title' => 'Existing article',
@@ -307,6 +329,25 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 				'createdon' => $timestamp,
 			]],
 		]);
+	}
+
+	private function removeDirectory(string $directory): void
+	{
+		if (! is_dir($directory)) {
+			return;
+		}
+		foreach (scandir($directory) ?: [] as $entry) {
+			if ($entry === '.' || $entry === '..') {
+				continue;
+			}
+			$path = $directory . DIRECTORY_SEPARATOR . $entry;
+			if (is_dir($path) && ! is_link($path)) {
+				$this->removeDirectory($path);
+			} else {
+				@unlink($path);
+			}
+		}
+		@rmdir($directory);
 	}
 }
 

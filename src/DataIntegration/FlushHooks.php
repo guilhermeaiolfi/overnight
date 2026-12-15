@@ -9,16 +9,43 @@ use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Session;
 use ON\Data\Query\Scope\ScopeSet;
+use Throwable;
 
 /** @internal */
-final readonly class FlushHooks implements FlushPlanTransformerInterface
+final class FlushHooks implements FlushPlanTransformerInterface
 {
+	/** @var array<int, array{handler: Behavior, registrations: array<string, array<string, mixed>>}> */
+	private array $participating = [];
+
 	public function __construct(
-		private BehaviorResolver $behaviors,
-		private OperationContext $context,
-		private ScopeSet $scopes,
+		private readonly BehaviorResolver $behaviors,
+		private readonly OperationContext $context,
+		private readonly ScopeSet $scopes,
 	) {
+	}
+
+	public function beforeFlush(Session $session): void
+	{
+		/** @var array<int, array{handler: Behavior, registrations: array<string, array<string, mixed>>}> $participants */
+		$participants = [];
+		$this->registerCollection($participants, $this->context->collection);
+		foreach ($session->getRecords()->getAll() as $record) {
+			$this->registerCollection($participants, $record->getCollection());
+		}
+
+		foreach ($participants as $id => $participant) {
+			$this->participating[$id] ??= [
+				'handler' => $participant['handler'],
+				'registrations' => [],
+			];
+			$this->participating[$id]['registrations'] = array_replace(
+				$this->participating[$id]['registrations'],
+				$participant['registrations'],
+			);
+			$participant['handler']->beforeFlush($session, $this->context, $participant['registrations']);
+		}
 	}
 
 	public function transform(FlushDraft $draft): void
@@ -29,6 +56,7 @@ final readonly class FlushHooks implements FlushPlanTransformerInterface
 				continue;
 			}
 			$effect = $draft->get($id);
+			$this->registerCollection($this->participating, $effect->collection);
 			if ($effect->operation !== RowEffectOperation::Insert) {
 				foreach ($this->scopes->forCollection($effect->collection) as $scope) {
 					$effect = $effect->where($scope->condition($effect->getFieldSource()));
@@ -46,11 +74,12 @@ final readonly class FlushHooks implements FlushPlanTransformerInterface
 
 	public function afterCommit(FlushResult $result): void
 	{
+		$executed = $result->getExecutedWrites();
 		/** @var array<int, array{handler: Behavior, registrations: array<string, array<string, mixed>>}> $participants */
 		$participants = [];
 		$applied = false;
 
-		foreach ($result->getExecutedWrites() as $write) {
+		foreach ($executed as $write) {
 			if (! $write->wasApplied()) {
 				continue;
 			}
@@ -64,25 +93,45 @@ final readonly class FlushHooks implements FlushPlanTransformerInterface
 			}
 		}
 
-		if (! $applied) {
+		if (! $applied && $executed === []) {
 			return;
 		}
 
-		$this->registerCollection($participants, $this->context->collection);
-
-		$changeSet = $result->getChangeSet();
-		foreach ($changeSet->getRelationChanges() as $change) {
-			$this->registerCollection($participants, $change->getOwner()->getCollection());
+		foreach ($this->participating as $id => $participant) {
+			$participants[$id] ??= ['handler' => $participant['handler'], 'registrations' => []];
+			foreach ($participant['registrations'] as $collectionName => $options) {
+				$participants[$id]['registrations'][$collectionName] ??= $options;
+			}
 		}
-		foreach ($this->context->recordParents as $parentHash) {
-			$parent = $changeSet->getRecord($parentHash);
-			if ($parent !== null) {
-				$this->registerCollection($participants, $parent->getCollection());
+
+		if ($applied) {
+			$this->registerCollection($participants, $this->context->collection);
+
+			$changeSet = $result->getChangeSet();
+			foreach ($changeSet->getRelationChanges() as $change) {
+				$this->registerCollection($participants, $change->getOwner()->getCollection());
+			}
+			foreach ($this->context->recordParents as $parentHash) {
+				$parent = $changeSet->getRecord($parentHash);
+				if ($parent !== null) {
+					$this->registerCollection($participants, $parent->getCollection());
+				}
 			}
 		}
 
 		foreach ($participants as $participant) {
 			$participant['handler']->afterFlushCommit($result, $this->context, $participant['registrations']);
+		}
+	}
+
+	public function afterRollback(Throwable $exception): void
+	{
+		foreach (array_reverse($this->participating) as $participant) {
+			try {
+				$participant['handler']->afterFlushRollback($exception, $this->context, $participant['registrations']);
+			} catch (Throwable) {
+				// Cleanup errors must never mask the primary flush failure.
+			}
 		}
 	}
 

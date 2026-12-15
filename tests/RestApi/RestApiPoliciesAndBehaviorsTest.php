@@ -7,6 +7,8 @@ namespace Tests\ON\RestApi;
 use Closure;
 use DateTimeImmutable;
 use InvalidArgumentException;
+use Laminas\Diactoros\StreamFactory;
+use Laminas\Diactoros\UploadedFile;
 use ON\Application;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\Action;
@@ -27,6 +29,7 @@ use ON\DataIntegration\Behavior;
 use ON\DataIntegration\Behavior\Auditable;
 use ON\DataIntegration\Behavior\Blameable;
 use ON\DataIntegration\Behavior\Clock;
+use ON\DataIntegration\Behavior\FileUpload;
 use ON\DataIntegration\Behavior\Slug;
 use ON\DataIntegration\Behavior\SoftDeletePermission;
 use ON\DataIntegration\Behavior\SoftDeletes;
@@ -34,24 +37,36 @@ use ON\DataIntegration\Behavior\TenantScoped;
 use ON\DataIntegration\Behavior\Timestamps;
 use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\OperationContext;
-use ON\Event\EventsExtension;
 use ON\RestApi\Action\Directus\ListAction;
 use ON\RestApi\Addon\RevisionAddon;
 use ON\RestApi\Error\RestApiError;
-use ON\RestApi\Event\FileUpload;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\RestApiExecutor;
+use ON\Storage\StorageExtension;
+use ON\Storage\StorageManager;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
-use Psr\Http\Message\UploadedFileInterface;
 use UnitEnum;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RestApiPoliciesAndBehaviorsTest extends TestCase
 {
+	/** @var list<string> */
+	private array $tempDirs = [];
+
+	protected function tearDown(): void
+	{
+		parent::tearDown();
+
+		foreach ($this->tempDirs as $dir) {
+			$this->removeDirectory($dir);
+		}
+		$this->tempDirs = [];
+	}
+
 	public function testDefaultDenyEnforcesUnauthenticatedAndForbiddenAcrossAllRestEndpoints(): void
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
@@ -765,9 +780,14 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 
 	public function testValidationHonorsGeneratedFieldsCanonicalScalarsAndStaleIfMatchSkipsUploads(): void
 	{
-		$uploads = 0;
-		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+		$storageDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'overnight-policy-storage-' . bin2hex(random_bytes(8));
+		$this->tempDirs[] = $storageDir;
+
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($storageDir): void {
 			$builder->with(RestApiPreset::class)
+				->withExtension(StorageExtension::class, [
+					'disks' => ['local' => ['driver' => 'local', 'root' => $storageDir]],
+				])
 				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
 					$registry->collection('doc')
 						->primaryKey('id')
@@ -776,14 +796,10 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->field('cover', 'string')->nullable(true)->end()
 						->end();
 
-					$hooks->collection('doc')->policy(AllowAllPolicy::class);
+					$hooks->collection('doc')
+						->policy(AllowAllPolicy::class)
+						->use(FileUpload::class, ['field' => 'cover']);
 				});
-		});
-		/** @var EventsExtension $events */
-		$events = $this->testApp()->app()->ext(EventsExtension::class);
-		$events->registerListener('restapi.file.upload', static function (FileUpload $event) use (&$uploads): void {
-			$uploads++;
-			$event->setStoredValue('file-' . $uploads);
 		});
 
 		// Required PHP-generated UUID field passes pre-SQL validation and persists.
@@ -793,8 +809,8 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 		// Required string field receiving boolean false (mapper converts false -> '') must fail 400 VALIDATION_ERROR.
 		$this->postJson('/items/doc', ['title' => false])->assertStatus(400);
 
-		// Stale If-Match on multipart update must return 412 and emit 0 FileUpload events.
-		$file = $this->createMock(UploadedFileInterface::class);
+		// Stale If-Match on multipart update must return 412 and write 0 files to storage.
+		$file = new UploadedFile((new StreamFactory())->createStream('stale upload'), 12, UPLOAD_ERR_OK, 'cover.txt', 'text/plain');
 		$executor = $this->testApp()->container()->get(RestApiExecutor::class);
 
 		try {
@@ -807,7 +823,27 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 		} catch (RestApiError $error) {
 			$this->assertSame(412, $error->getHttpStatus());
 		}
-		$this->assertSame(0, $uploads);
+
+		$this->assertSame([], $this->testApp()->service(StorageManager::class)->listContents());
+	}
+
+	private function removeDirectory(string $directory): void
+	{
+		if (! is_dir($directory)) {
+			return;
+		}
+		foreach (scandir($directory) ?: [] as $entry) {
+			if ($entry === '.' || $entry === '..') {
+				continue;
+			}
+			$path = $directory . DIRECTORY_SEPARATOR . $entry;
+			if (is_dir($path) && ! is_link($path)) {
+				$this->removeDirectory($path);
+			} else {
+				@unlink($path);
+			}
+		}
+		@rmdir($directory);
 	}
 }
 

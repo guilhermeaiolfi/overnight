@@ -98,6 +98,57 @@ public function before(OperationContext $context): ?bool
 - The default `failSilently: true` writes the log from each applied receipt after a successful commit. A logging failure leaves the application write committed.
 - With `failSilently: false`, the behavior appends an insert to the same flush after the source write. A logging or validation failure rolls back the entire graph. Single generated IDs resolve during execution. Composite IDs are JSON objects and must be known when planning a strict audit.
 
+### File uploads (`FileUpload`)
+
+`ON\DataIntegration\Behavior\FileUpload` requires [`StorageExtension`](extensions/storage.md) (`StorageManager`) and handles `Psr\Http\Message\UploadedFileInterface` values supplied through `RepositoryManager`, REST multipart requests, or GraphQL `Upload` mutations.
+
+Three storage modes are supported:
+
+1. **Direct field key (default):** Stores only the generated storage key string on the upload field column.
+2. **Metadata columns on current collection (`metadata`):** Stores the key on the upload field and populates mapped columns on the same record (`filename`, `mimeType`, `size`, `disk`, `title`, `uploadedAt`, `extension`, `checksum`, `width`, `height`). Client-supplied `title` values are preserved when non-empty.
+3. **Asset-reference collection (`targetCollection`):** Inserts a metadata row into a separate asset collection (such as the `FilesCollection::define()` preset) in the same database transaction via `ValueRef` and writes the generated primary key onto the source record's upload field.
+
+```php
+use ON\DataIntegration\Behavior\FilesCollection;
+use ON\DataIntegration\Behavior\FileUpload;
+
+// Optional Directus-compatible files collection preset (int auto-increment or 'string' UUID)
+FilesCollection::define($event->registry, $event->hooks, directory: 'assets', policy: FilePolicy::class);
+
+$event->hooks->collection('articles')
+    ->policy(ArticlePolicy::class)
+    // Mode 1 & Mode 2 can share options under `fields`, or configure a single `field`
+    ->use(FileUpload::class, [
+        'directory' => 'articles/{Y}/{m}',
+        'maxSize' => 5 * 1024 * 1024,
+        'allowedMimeTypes' => ['image/*'],
+        'allowedExtensions' => ['jpg', 'jpeg', 'png', 'webp'],
+        'fields' => [
+            'thumbnail' => [
+                'metadata' => [
+                    'filename' => 'thumb_name',
+                    'mimeType' => 'thumb_mime',
+                    'size' => 'thumb_size',
+                    'disk' => 'thumb_disk',
+                    'width' => 'thumb_width',
+                    'height' => 'thumb_height',
+                ],
+            ],
+            'cover_id' => [
+                'targetCollection' => 'files',
+            ],
+        ],
+    ])
+    ->use(TenantScoped::class);
+```
+
+Key behavior guarantees:
+- **Schema & GraphQL integration:** `define()` creates missing upload/metadata columns using the collection's target key type and tags upload fields with `->metadata('upload', true)` so GraphQL exposes `Upload` on input types while keeping the stored scalar type on output and query filters.
+- **Registration order:** Register `FileUpload` before `TenantScoped` (and `Auditable`) when the collection defines a Mode 3 `belongsTo` relation so `ValueRef` references are in place before cross-tenant FK checks execute.
+- **Stream validation:** Validates PHP upload error codes, `allowedExtensions`, `maxSize` (enforced while streaming when `getSize()` is `null`), and `allowedMimeTypes` using `finfo` content inspection rather than trusting client headers alone.
+- **Transactional safety & cleanup:** Files are staged to storage in `beforeFlush()` before SQL executes. Validation failures, database errors, or rollbacks delete all newly staged files in `afterFlushRollback()` without touching existing committed files. On commit, `afterFlushCommit()` removes replaced or cleared previous files (`deleteReplaced: true`), removes files on hard deletes (`deleteRemoved: true`, `deleteTargetRow: true`), and cleans up any unapplied orphans.
+- **SoftDeletes interaction:** Ordinary `SoftDeletes` deletes convert `Delete` to `Update(deleted_at)` and preserve stored files and Mode 3 target rows. Permanent `SoftDeletes::forceDelete()` permanently deletes the record and removes the associated files.
+
 ## Decide who can act and what they can see
 
 ```php
@@ -209,8 +260,11 @@ Keep handlers stateless. The container resolves them on both cold and warm boots
 | `operationFor($permission, $options)` | Translate a permission before authorization. Exactly one registered handler must return an `Action`. Other handlers return `null`. |
 | `operationScope($context, $scope, $options)` | For the root collection. Defaults to `scope()`. Other collections retain their own scopes. |
 | `handle($context, $next, $options)` | Around an authorized repository call. The first registered handler is outermost. Return `$next()` and handle errors or cleanup here. |
+| `beforeFlush($session, $context, $registrations)` | Once per participating behavior after `$session->sync()` and before `Session::flush()`. Ideal for staging external resources or companion rows (including nested child collections) within the same transaction. |
 | `transform($draft, $id, $context, $options)` | For each original effect of this collection, including child and pivot writes. Read the current effect with `$draft->get($id)` and edit the draft before ordering. Appended effects do not recurse. |
 | `afterCommit($write, $context, $options)` | Once for each applied `ExecutedWrite` of this collection after the flush succeeds. An exception here cannot roll back the write. |
+| `afterFlushCommit($result, $context, $registrations)` | Once per participating behavior immediately after flush commits, receiving the full `FlushResult` and registrations map (`collectionName => options`). |
+| `afterFlushRollback($exception, $context, $registrations)` | Once per participating behavior in reverse registration order when a flush fails or rolls back, allowing external artifact cleanup without masking the primary exception. |
 
 ## Read and write
 

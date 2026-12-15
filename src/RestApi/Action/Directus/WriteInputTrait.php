@@ -4,20 +4,10 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Action\Directus;
 
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\RestApi\Error\RestApiError;
 
 trait WriteInputTrait
 {
-	/**
-	 * @param array<string, mixed> $typedInput
-	 * @return array<string, mixed>
-	 */
-	private function prepareInput(CollectionInterface $collection, array $typedInput): array
-	{
-		return $this->fileUploadEventEmitter->processInput($collection, $typedInput);
-	}
-
 	private function assertBatchSize(array $items): void
 	{
 		if (count($items) > max(1, (int) $this->config->get('maxBatchSize', 1000))) {

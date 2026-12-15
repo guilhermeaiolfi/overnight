@@ -195,16 +195,6 @@ class RestApiError extends RuntimeException
 		return new self('No database resolver configured.', 'SERVICE_UNAVAILABLE', null, 503);
 	}
 
-	public static function fileHandlerMissing(string $fieldName): self
-	{
-		return new self(
-			"No file handler configured for field '{$fieldName}'.",
-			'FILE_HANDLER_MISSING',
-			$fieldName,
-			400
-		);
-	}
-
 	public static function preconditionFailed(): self
 	{
 		return new self('ETag mismatch — the resource has been modified.', 'PRECONDITION_FAILED', null, 412);

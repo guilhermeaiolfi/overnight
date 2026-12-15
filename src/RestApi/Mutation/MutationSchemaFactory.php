@@ -7,7 +7,7 @@ namespace ON\RestApi\Mutation;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
-use ON\Data\Mapper\Exception\ConversionException;
+use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
@@ -16,6 +16,7 @@ use function ON\Data\Query\x;
 use ON\Data\Schema\RepresentationSchema;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Support\PrimaryKey;
+use Psr\Http\Message\UploadedFileInterface;
 use stdClass;
 
 /**
@@ -138,28 +139,37 @@ final class MutationSchemaFactory
 	public function toPhpValues(CollectionInterface $collection, array $values): array
 	{
 		$scalars = [];
+		$preserved = [];
 		foreach ($values as $field => $value) {
 			$name = (string) $field;
-			if ($collection->hasField($name)) {
-				$scalars[$name] = $value;
+			if (! $collection->hasField($name)) {
+				continue;
 			}
+			if ($value instanceof UploadedFileInterface) {
+				$preserved[$name] = $value;
+
+				continue;
+			}
+			$scalars[$name] = $value;
 		}
 		if ($scalars === []) {
-			return [];
+			return $preserved;
 		}
 
 		try {
-			return map($scalars)
+			$mapped = map($scalars)
 				->args($collection)
 				->from(WireRepresentation::class)
 				->as(PhpRepresentation::class)
 				->to([]);
-		} catch (ConversionException) {
-			return map($scalars)
+		} catch (MappingException) {
+			$mapped = map($scalars)
 				->args($collection)
 				->from(PhpRepresentation::class)
 				->as(PhpRepresentation::class)
 				->to([]);
 		}
+
+		return array_replace($mapped, $preserved);
 	}
 }

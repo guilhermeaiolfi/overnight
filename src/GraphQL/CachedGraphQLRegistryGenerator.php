@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\GraphQL;
 
 use GraphQL\Type\Schema;
+use ON\Data\Mapper\StorageType;
 use ON\GraphQL\Resolver\NestedCreateRelations;
 use WeakMap;
 
@@ -81,18 +82,24 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 				$enumMetadata = $field->metadata('enum');
 				$enumPart = is_array($enumMetadata) ? json_encode($enumMetadata) : '';
 				$overrideType = $this->typeOverrideFingerprint($field->metadata('gql::type'));
+				$inputOverrideType = $this->typeOverrideFingerprint($field->metadata('gql::inputType'));
+				$dataType = $field->getDataType();
+				$dataTypePart = $dataType instanceof StorageType ? $dataType->toArray() : $dataType;
 
 				$parts[] = [
 					$name,
 					$field->getColumn(),
 					$field->getType(),
+					$dataTypePart,
 					$field->isPrimaryKey() ? 'pk' : 'npk',
 					$field->isRequired() ? 'r' : 'o',
 					$field->isNullable() ? 'n' : 'nn',
 					$field->isHidden() ? 'h' : 'v',
 					$field->isFilterable() ? 'f' : 'nf',
+					$field->metadata('upload') === true ? 'u' : 'nu',
 					$enumPart,
 					$overrideType,
+					$inputOverrideType,
 				];
 			}
 
