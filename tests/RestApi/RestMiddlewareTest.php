@@ -14,7 +14,6 @@ use ON\Auth\AbstractPolicy;
 use ON\Auth\AllowAllPolicy;
 use ON\Auth\User\StandardUser;
 use ON\Data\Definition\Registry;
-use ON\DataIntegration\Behavior\FilesCollection;
 use ON\DataIntegration\Behavior\FileUpload;
 use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\OperationContext;
@@ -137,7 +136,30 @@ final class RestMiddlewareTest extends TestCase
 	public function testDirectusFilesEndpointStoresFileAndPopulatesMetadata(): void
 	{
 		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
-			FilesCollection::define($registry, $hooks, policy: AllowAllPolicy::class);
+			$registry->collection('files')
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('storage', 'string')->maxLength(64)->nullable(false)->end()
+				->field('filename_disk', 'string')->maxLength(255)->nullable(false)->end()
+				->field('filename_download', 'string')->maxLength(255)->nullable(true)->end()
+				->field('title', 'string')->maxLength(255)->nullable(true)->end()
+				->field('type', 'string')->maxLength(128)->nullable(true)->end()
+				->field('filesize', 'int')->nullable(true)->end()
+				->field('uploaded_on', 'datetime')->nullable(true)->end();
+
+			$hooks->collection('files')
+				->policy(AllowAllPolicy::class)
+				->use(FileUpload::class, [
+					'field' => 'filename_disk',
+					'metadata' => [
+						'disk' => 'storage',
+						'filename' => 'filename_download',
+						'title' => 'title',
+						'mimeType' => 'type',
+						'size' => 'filesize',
+						'uploadedAt' => 'uploaded_on',
+					],
+				]);
 		});
 
 		$res = $this->sendMultipart('POST', '/items/files', ['title' => 'Uploaded file'], [
@@ -258,10 +280,6 @@ final class RestMiddlewareTest extends TestCase
 	private function bootAssetApp(?bool $uploadRequired = null): void
 	{
 		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks) use ($uploadRequired): void {
-			if ($uploadRequired !== null) {
-				FilesCollection::define($registry, $hooks, policy: AllowAllPolicy::class);
-			}
-
 			$registry->collection('asset')
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
@@ -280,6 +298,8 @@ final class RestMiddlewareTest extends TestCase
 				$attachmentHooks->use(FileUpload::class, [
 					'field' => 'file_id',
 					'targetCollection' => 'files',
+					'createTarget' => true,
+					'targetPolicy' => AllowAllPolicy::class,
 				]);
 			}
 		});

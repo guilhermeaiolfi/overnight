@@ -25,7 +25,7 @@ final class GraphQLArchitectureGuardTest extends TestCase
 		'ON\\DataIntegration\\Behavior\\Slug',
 		'ON\\DataIntegration\\Behavior\\Auditable',
 		'ON\\DataIntegration\\Behavior\\FileUpload',
-		'ON\\DataIntegration\\Behavior\\FilesCollection',
+		'ON\\DataIntegration\\Behavior\\Upload\\',
 		'ON\\Storage\\',
 		'ON\\RestApi\\',
 		'ON\\DB\\DatabaseInterface',

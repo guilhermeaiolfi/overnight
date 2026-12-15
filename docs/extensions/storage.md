@@ -130,6 +130,44 @@ $storageConfig->addFlysystemDisk(
 
 You can also pass `'driver' => 'flysystem'` in array configuration with `'filesystem'` or `'adapter'` set to a service ID, class name, or callable. Calling `FlysystemStorageDriver` without `league/flysystem` installed throws `StorageException` with installation instructions.
 
+## DB-Agnostic Upload Staging (`UploadedFileStager`)
+
+`ON\Storage\UploadedFileStager` provides reusable PSR-7 `UploadedFileInterface` validation, content-sniffed MIME checking, optional checksum/image-dimension extraction, safe unique key generation, and atomic disk streaming — completely decoupled from `ON\Data` or database behaviors so custom controllers, REST actions, or standalone `Behavior` implementations can use it directly:
+
+```php
+use ON\Storage\Exception\UploadValidationException;
+use ON\Storage\StagedUpload;
+use ON\Storage\UploadedFileStager;
+
+/** @var UploadedFileStager $stager */
+$stager = $container->get(UploadedFileStager::class);
+
+try {
+    /** @var StagedUpload $staged */
+    $staged = $stager->stage($uploadedFile, [
+        'disk' => 'assets',                 // nullable; defaults to default disk
+        'directory' => 'docs/{Y}/{m}',      // optional template: {Y}, {m}, {d}, {H}
+        'maxSize' => 5 * 1024 * 1024,       // bytes (enforced on stream even if getSize() is null)
+        'allowedMimeTypes' => ['image/*'],  // checked via finfo content inspection
+        'allowedExtensions' => ['jpg', 'png', 'webp'],
+        'preserveExtension' => true,
+        'computeChecksum' => true,
+        'checksumAlgo' => 'sha256',
+        'readDimensions' => true,           // width/height for images when requested
+    ]);
+} catch (UploadValidationException $e) {
+    // Handle invalid upload error code, size limit, MIME type, or extension
+}
+
+// $staged->disk, $staged->key, $staged->filename, $staged->mimeType,
+// $staged->size, $staged->title, $staged->uploadedAt,
+// $staged->extension, $staged->checksum, $staged->width, $staged->height
+// $staged->metadata() returns all fields as an associative array.
+
+// Best-effort rollback cleanup (swallows I/O exceptions):
+$stager->deleteSilently($staged->disk, $staged->key);
+```
+
 ## Exceptions
 
 All storage exceptions implement `ON\Storage\Exception\StorageExceptionInterface`:
@@ -139,6 +177,7 @@ All storage exceptions implement `ON\Storage\Exception\StorageExceptionInterface
 | `InvalidStorageKeyException` | Unsafe/traversal key, invalid directory, or deleting root directory `""` |
 | `FileNotFoundException` | Reading, copying, moving, or stat-ing a missing key |
 | `DiskNotConfiguredException` | Requesting an unregistered or unresolvable disk name |
+| `UploadValidationException` | Failed PSR-7 upload validation (`UPLOAD_ERR_*`, max size, MIME type, or extension) |
 | `StorageException` | I/O failure, invalid driver configuration, or missing `league/flysystem` |
 
 For declarative collection uploads tied to database writes, rollbacks, and post-commit cleanup, see [Collection policies and behaviors — FileUpload](../collection-policies.md#file-uploads-fileupload).

@@ -100,24 +100,48 @@ public function before(OperationContext $context): ?bool
 
 ### File uploads (`FileUpload`)
 
-`ON\DataIntegration\Behavior\FileUpload` requires [`StorageExtension`](extensions/storage.md) (`StorageManager`) and handles `Psr\Http\Message\UploadedFileInterface` values supplied through `RepositoryManager`, REST multipart requests, or GraphQL `Upload` mutations.
+`ON\DataIntegration\Behavior\FileUpload` requires [`StorageExtension`](extensions/storage.md) (`UploadedFileStager` / `StorageManager`) and handles `Psr\Http\Message\UploadedFileInterface` values supplied through `RepositoryManager`, REST multipart requests, or GraphQL `Upload` mutations.
 
-Three storage modes are supported:
+`FileUpload` separates transactional upload orchestration (`define`, `beforeFlush`, `transform`, `afterFlushRollback`, `afterFlushCommit`) from persistence layout via pluggable [`UploadStrategyInterface`](../src/DataIntegration/Behavior/Upload/UploadStrategyInterface.php) implementations:
 
-1. **Direct field key (default):** Stores only the generated storage key string on the upload field column.
-2. **Metadata columns on current collection (`metadata`):** Stores the key on the upload field and populates mapped columns on the same record (`filename`, `mimeType`, `size`, `disk`, `title`, `uploadedAt`, `extension`, `checksum`, `width`, `height`). Client-supplied `title` values are preserved when non-empty.
-3. **Asset-reference collection (`targetCollection`):** Inserts a metadata row into a separate asset collection (such as the `FilesCollection::define()` preset) in the same database transaction via `ValueRef` and writes the generated primary key onto the source record's upload field.
+1. **Direct field key (`InlineUploadStrategy`, default):** Stores only the generated storage key string on the upload field column.
+2. **Metadata columns on current collection (`InlineUploadStrategy` with `'metadata'`):** Stores the key on the upload field and populates mapped columns on the same record (`filename`, `mimeType`, `size`, `disk`, `title`, `uploadedAt`, `extension`, `checksum`, `width`, `height`). Client-supplied `title` values are preserved when non-empty.
+3. **Asset-reference collection (`CollectionUploadStrategy` with `'targetCollection'`):** Inserts a metadata row into a separate asset collection (pre-defined or auto-created via `createTarget: true`) in the same database transaction via `ValueRef` and writes the generated primary key onto the source record's upload field.
 
 ```php
-use ON\DataIntegration\Behavior\FilesCollection;
 use ON\DataIntegration\Behavior\FileUpload;
 
-// Optional Directus-compatible files collection preset (int auto-increment or 'string' UUID)
-FilesCollection::define($event->registry, $event->hooks, directory: 'assets', policy: FilePolicy::class);
+// Example A: Pre-defined target collection (e.g., to attach TenantScoped or match an existing table like `storage_file`)
+$event->registry->collection('files')
+    ->primaryKey('id')
+    ->field('id', 'int')->autoIncrement(true)->end()
+    ->field('storage', 'string')->maxLength(64)->nullable(false)->end()
+    ->field('filename_disk', 'string')->maxLength(255)->nullable(false)->end()
+    ->field('filename_download', 'string')->maxLength(255)->nullable(true)->end()
+    ->field('title', 'string')->maxLength(255)->nullable(true)->end()
+    ->field('type', 'string')->maxLength(128)->nullable(true)->end()
+    ->field('filesize', 'int')->nullable(true)->end()
+    ->field('uploaded_on', 'datetime')->nullable(true)->end();
+
+$event->hooks->collection('files')
+    ->policy(FilePolicy::class)
+    ->use(FileUpload::class, [
+        'field' => 'filename_disk',
+        'directory' => 'assets',
+        'metadata' => [
+            'disk' => 'storage',
+            'filename' => 'filename_download',
+            'title' => 'title',
+            'mimeType' => 'type',
+            'size' => 'filesize',
+            'uploadedAt' => 'uploaded_on',
+        ],
+    ])
+    ->use(TenantScoped::class);
 
 $event->hooks->collection('articles')
     ->policy(ArticlePolicy::class)
-    // Mode 1 & Mode 2 can share options under `fields`, or configure a single `field`
+    // Modes 1, 2, 3, or custom strategies can share options under `fields`, or configure a single `field`
     ->use(FileUpload::class, [
         'directory' => 'articles/{Y}/{m}',
         'maxSize' => 5 * 1024 * 1024,
@@ -141,6 +165,34 @@ $event->hooks->collection('articles')
     ])
     ->use(TenantScoped::class);
 ```
+
+When you don't need extra behaviors on the target asset collection, `CollectionUploadStrategy` can also create the target collection (and `belongsTo` relation) declaratively during `define()`:
+
+```php
+$event->hooks->collection('articles')
+    ->policy(ArticlePolicy::class)
+    ->use(FileUpload::class, [
+        'field' => 'badge_id',
+        'targetCollection' => 'uuid_files',
+        'createTarget' => true,          // creates `uuid_files` if not registered yet
+        'targetIdType' => 'string',      // 'int' (auto-increment, default) or 'string' (UUID)
+        'targetPolicy' => FilePolicy::class,
+        'targetDirectory' => 'badges',
+        'targetUploadOptions' => ['maxSize' => 2 * 1024 * 1024],
+        'relation' => 'badge',           // optional belongsTo relation added on `articles`
+    ]);
+```
+
+Mode 3 (`CollectionUploadStrategy`) options:
+- `targetCollection` (required): Existing collection name, or new collection when `createTarget: true` (or `targetPolicy` / `targetIdType`) is set. Unknown names without auto-creation fail loudly to catch typos.
+- `targetKey`: Override target primary key validation (defaults to the single-column PK of `targetCollection`).
+- `targetColumns`: Maps metadata slots (`key`, `disk`, `filename`, `mimeType`, `size`, `title`, `uploadedAt`, `extension`, `checksum`, `width`, `height`) to columns on `targetCollection` (set a slot to `null` to skip it).
+- `relation`: Optional `belongsTo` relation name added on the source collection pointing to `targetCollection`.
+- `deleteTargetRow` (default `true`): Deletes the unreferenced target row alongside its stored file when replaced, cleared, or deleted.
+
+Custom upload strategies & standalone behaviors:
+- **Pluggable strategy (`'strategy' => MyStrategy::class`):** Implement `ON\DataIntegration\Behavior\Upload\UploadStrategyInterface` or extend `ON\DataIntegration\Behavior\Upload\AbstractUploadStrategy` (or `InlineUploadStrategy` / `CollectionUploadStrategy`), then pass `'strategy' => MyStrategy::class` to reuse `FileUpload`'s staging, validation, rollback, and post-commit cleanup lifecycle with your own column encoding or target persistence.
+- **Full-control standalone `Behavior`:** For completely bespoke request/transaction workflows (such as saving derived variants, updating external indices, or non-standard multi-step staging), inject `ON\Storage\UploadedFileStager` directly into your own `Behavior` implementing `beforeFlush()`, `transform()`, `afterFlushRollback()`, and `afterFlushCommit()`.
 
 Key behavior guarantees:
 - **Schema & GraphQL integration:** `define()` creates missing upload/metadata columns using the collection's target key type and tags upload fields with `->metadata('upload', true)` so GraphQL exposes `Upload` on input types while keeping the stored scalar type on output and query filters.

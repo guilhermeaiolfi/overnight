@@ -14,25 +14,34 @@ use ON\Auth\Exception\AccessDeniedException;
 use ON\Auth\TenantResolverInterface;
 use ON\Auth\User\StandardUser;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
+use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
+use ON\Data\ORM\Persistence\RowEffect;
+use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Session;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
+use ON\DataIntegration\Behavior;
 use ON\DataIntegration\Behavior\Clock;
-use ON\DataIntegration\Behavior\FilesCollection;
 use ON\DataIntegration\Behavior\FileUpload;
 use ON\DataIntegration\Behavior\SoftDeletes;
 use ON\DataIntegration\Behavior\TenantScoped;
+use ON\DataIntegration\Behavior\Upload\AbstractUploadStrategy;
+use ON\DataIntegration\Behavior\Upload\UploadFieldOptions;
 use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\CollectionWriter;
 use ON\DataIntegration\DataExtension;
 use ON\DataIntegration\OperationContext;
 use ON\DataIntegration\RepositoryManager;
+use ON\Storage\StagedUpload;
 use ON\Storage\StorageEntry;
 use ON\Storage\StorageExtension;
 use ON\Storage\StorageManager;
+use ON\Storage\UploadedFileStager;
 use ON\Testing\TestApplication;
 use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
@@ -41,6 +50,7 @@ use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use Psr\Http\Message\UploadedFileInterface;
 use RuntimeException;
 use Throwable;
+use WeakMap;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class FileUploadBehaviorTest extends TestCase
@@ -265,9 +275,18 @@ final class FileUploadBehaviorTest extends TestCase
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
 			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
-				FilesCollection::define($registry, $hooks, name: 'files', idType: 'int', policy: AllowAllPolicy::class);
-				FilesCollection::define($registry, $hooks, name: 'uuid_files', idType: 'string', policy: AllowAllPolicy::class);
-				$hooks->collection('files')->use(TenantScoped::class);
+				// Pre-defined target collection with additional behaviors (TenantScoped)
+				$registry->collection('files')
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('storage', 'string')->maxLength(64)->nullable(false)->end()
+					->field('filename_disk', 'string')->maxLength(255)->nullable(false)->end()
+					->field('filename_download', 'string')->maxLength(255)->nullable(true)->end()
+					->field('title', 'string')->maxLength(255)->nullable(true)->end()
+					->field('type', 'string')->maxLength(128)->nullable(true)->end()
+					->field('filesize', 'int')->nullable(true)->end()
+					->field('uploaded_on', 'datetime')->nullable(true)->end();
+				$hooks->collection('files')->policy(AllowAllPolicy::class)->use(TenantScoped::class);
 
 				$registry->collection('article')
 					->primaryKey('id')
@@ -276,15 +295,21 @@ final class FileUploadBehaviorTest extends TestCase
 					->field('cover_id', 'int')->nullable(true)->end()
 					->field('badge_id', 'string')->maxLength(36)->nullable(true)->end()
 					->belongsTo('cover', 'files')->innerKey('cover_id')->outerKey('id')->end()
-					->belongsTo('badge', 'uuid_files')->innerKey('badge_id')->outerKey('id')->end()
 					->hasMany('attachments', 'article_attachment')->innerKey('id')->outerKey('article_id')->end();
 
+				// `uuid_files` and its `badge` relation are auto-created by CollectionUploadStrategy::define()
 				$hooks->collection('article')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'fields' => [
 							'cover_id' => ['targetCollection' => 'files', 'directory' => 'covers'],
-							'badge_id' => ['targetCollection' => 'uuid_files', 'directory' => 'badges'],
+							'badge_id' => [
+								'targetCollection' => 'uuid_files',
+								'targetIdType' => 'string',
+								'targetPolicy' => AllowAllPolicy::class,
+								'relation' => 'badge',
+								'directory' => 'badges',
+							],
 						],
 					])
 					->use(TenantScoped::class);
@@ -382,8 +407,6 @@ final class FileUploadBehaviorTest extends TestCase
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
 			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
-				FilesCollection::define($registry, $hooks, policy: AllowAllPolicy::class);
-
 				$registry->collection('banner')
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
@@ -394,6 +417,8 @@ final class FileUploadBehaviorTest extends TestCase
 					->use(FileUpload::class, [
 						'field' => 'media_id',
 						'targetCollection' => 'files',
+						'createTarget' => true,
+						'targetPolicy' => AllowAllPolicy::class,
 						'deleteTargetRow' => false,
 					]);
 			},
@@ -420,8 +445,6 @@ final class FileUploadBehaviorTest extends TestCase
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
 			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
-				FilesCollection::define($registry, $hooks, policy: AllowAllPolicy::class);
-
 				$registry->collection('validated_doc')
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
@@ -446,6 +469,8 @@ final class FileUploadBehaviorTest extends TestCase
 							],
 							'ref_id' => [
 								'targetCollection' => 'files',
+								'createTarget' => true,
+								'targetPolicy' => AllowAllPolicy::class,
 							],
 						],
 					]);
@@ -582,8 +607,6 @@ final class FileUploadBehaviorTest extends TestCase
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
 			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
-				FilesCollection::define($registry, $hooks, policy: AllowAllPolicy::class);
-
 				$registry->collection('soft_doc')
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
@@ -596,6 +619,8 @@ final class FileUploadBehaviorTest extends TestCase
 					->use(FileUpload::class, [
 						'field' => 'asset_id',
 						'targetCollection' => 'files',
+						'createTarget' => true,
+						'targetPolicy' => AllowAllPolicy::class,
 						'directory' => 'soft',
 					]);
 			},
@@ -623,6 +648,123 @@ final class FileUploadBehaviorTest extends TestCase
 		SoftDeletes::forceDelete($repo, 'soft_doc', $docId);
 		$this->assertNull($repo->get('files', $created['asset_id']));
 		$this->assertFalse($storage->exists($fileRow['filename_disk']));
+	}
+
+	public function testCustomUploadStrategyPluggedIntoFileUpload(): void
+	{
+		$dir = $this->makeTempDir('custom-strategy');
+		$app = $this->bootWithStorage(
+			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
+			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				$registry->collection('media_item')
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('title', 'string')->validation('required')->end()
+					->field('payload', 'text')->nullable(true)->end();
+
+				$hooks->collection('media_item')
+					->policy(AllowAllPolicy::class)
+					->use(FileUpload::class, [
+						'field' => 'payload',
+						'strategy' => CustomJsonUploadStrategy::class,
+						'directory' => 'custom',
+						'allowedExtensions' => ['txt'],
+					]);
+			},
+		);
+
+		$repo = $app->service(RepositoryManager::class);
+		$storage = $app->service(StorageManager::class);
+
+		// Create stores JSON descriptor serialized by CustomJsonUploadStrategy
+		$res = $repo->create('media_item', [
+			'title' => 'First',
+			'payload' => $this->uploadedFile('first.txt', 'custom-v1', 'text/plain'),
+		]);
+		$id = $this->createdId($res, 'media_item');
+		$created = $repo->get('media_item', $id);
+		$decoded1 = json_decode((string) $created['payload'], true, flags: JSON_THROW_ON_ERROR);
+		$this->assertSame('local', $decoded1['disk']);
+		$this->assertSame('first.txt', $decoded1['name']);
+		$this->assertSame('custom-v1', $storage->get($decoded1['key']));
+
+		// Sibling validation failure removes staged file and keeps first JSON & file intact
+		try {
+			$repo->update('media_item', $id, [
+				'title' => '',
+				'payload' => $this->uploadedFile('rollback.txt', 'should-rollback', 'text/plain'),
+			]);
+			$this->fail('Expected validation failure.');
+		} catch (ValidationFailedException) {
+			// expected
+		}
+		$this->assertSame([$decoded1['key']], $this->storedFiles($storage));
+
+		// Replace removes previous custom-strategy file post-commit
+		$repo->update('media_item', $id, [
+			'payload' => $this->uploadedFile('second.txt', 'custom-v2', 'text/plain'),
+		]);
+		$updated = $repo->get('media_item', $id);
+		$decoded2 = json_decode((string) $updated['payload'], true, flags: JSON_THROW_ON_ERROR);
+		$this->assertFalse($storage->exists($decoded1['key']));
+		$this->assertSame('custom-v2', $storage->get($decoded2['key']));
+
+		// Delete cleans up final file post-commit
+		$repo->delete('media_item', $id);
+		$this->assertSame([], $this->storedFiles($storage));
+	}
+
+	public function testCustomStandaloneBehaviorUsingUploadedFileStagerDirectly(): void
+	{
+		$dir = $this->makeTempDir('standalone-behavior');
+		$app = $this->bootWithStorage(
+			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
+			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				$registry->collection('custom_gallery')
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('name', 'string')->validation('required')->end()
+					->hasMany('items', 'custom_item')->innerKey('id')->outerKey('gallery_id')->end();
+
+				$registry->collection('custom_item')
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('gallery_id', 'int')->end()
+					->field('raw_file', 'string')->nullable(true)->end();
+
+				$hooks->collection('custom_gallery')->policy(AllowAllPolicy::class);
+				$hooks->collection('custom_item')->policy(AllowAllPolicy::class)->use(CustomRawImageBehavior::class);
+			},
+		);
+
+		$repo = $app->service(RepositoryManager::class);
+		$storage = $app->service(StorageManager::class);
+
+		// Nested child upload intercepted directly by module-owned custom Behavior
+		$res = $repo->create('custom_gallery', [
+			'name' => 'Gallery 1',
+			'items' => [
+				['raw_file' => $this->uploadedFile('item.txt', 'standalone-bytes', 'text/plain')],
+			],
+		]);
+		$stored = (string) $app->pdo()->query('SELECT raw_file FROM custom_item LIMIT 1')->fetchColumn();
+		$this->assertStringStartsWith('custom:standalone/', $stored);
+		$key = substr($stored, strlen('custom:'));
+		$this->assertSame('standalone-bytes', $storage->get($key));
+
+		// Validation failure rolls back staged file written by custom Behavior
+		try {
+			$repo->create('custom_gallery', [
+				'name' => '',
+				'items' => [
+					['raw_file' => $this->uploadedFile('fail.txt', 'rolled-back', 'text/plain')],
+				],
+			]);
+			$this->fail('Expected validation failure.');
+		} catch (ValidationFailedException) {
+			// expected
+		}
+		$this->assertSame([$key], $this->storedFiles($storage));
 	}
 
 	/**
@@ -734,5 +876,127 @@ final class TestClock extends Clock
 	public function now(): DateTimeImmutable
 	{
 		return $this->now;
+	}
+}
+
+final class CustomJsonUploadStrategy extends AbstractUploadStrategy
+{
+	public function __construct(
+		private readonly UploadedFileStager $stager,
+	) {
+	}
+
+	public function define(
+		CollectionInterface $collection,
+		UploadFieldOptions $options,
+	): void {
+		if (! $collection->hasField($options->field)) {
+			$collection->field($options->field, 'text')->nullable(true);
+		}
+		$collection->getField($options->field)->metadata('upload', true);
+	}
+
+	public function apply(
+		FlushDraft $draft,
+		RowEffect $effect,
+		StagedUpload $staged,
+		mixed $prepared,
+		UploadFieldOptions $options,
+	): array {
+		return [
+			$options->field => json_encode([
+				'disk' => $staged->disk,
+				'key' => $staged->key,
+				'name' => $staged->filename,
+				'size' => $staged->size,
+			], JSON_THROW_ON_ERROR),
+		];
+	}
+
+	public function captureCleanup(
+		CollectionInterface $collection,
+		array $previous,
+		UploadFieldOptions $options,
+	): ?array {
+		$raw = $previous[$options->field] ?? null;
+		if (! is_string($raw) || $raw === '') {
+			return null;
+		}
+		$decoded = json_decode($raw, true);
+
+		return is_array($decoded) && isset($decoded['disk'], $decoded['key']) ? $decoded : null;
+	}
+
+	public function cleanupSignature(mixed $captured): ?string
+	{
+		return is_array($captured) ? 'json:' . $captured['disk'] . ':' . $captured['key'] : null;
+	}
+
+	public function cleanupCommitted(mixed $captured): void
+	{
+		if (is_array($captured)) {
+			$this->stager->deleteSilently($captured['disk'], $captured['key']);
+		}
+	}
+}
+
+final class CustomRawImageBehavior extends Behavior
+{
+	/** @var WeakMap<OperationContext, array{pending: array<string, string>, staged: list<array{disk: string, key: string}>}> */
+	private WeakMap $states;
+
+	public function __construct(
+		private readonly UploadedFileStager $stager,
+	) {
+		$this->states = new WeakMap();
+	}
+
+	public function beforeFlush(Session $session, OperationContext $context, array $registrations): void
+	{
+		$pending = [];
+		$staged = [];
+
+		try {
+			foreach ($session->getRecords()->getAll() as $record) {
+				$name = $record->getCollection()->getName();
+				if (! isset($registrations[$name]) || $record->isRemoved() || $record->isClean()) {
+					continue;
+				}
+				$values = $record->isNew() ? $record->getValues() : $record->getDirtyValues();
+				$upload = $values['raw_file'] ?? null;
+				if (! $upload instanceof UploadedFileInterface) {
+					continue;
+				}
+				$result = $this->stager->stage($upload, ['directory' => 'standalone']);
+				$staged[] = ['disk' => $result->disk, 'key' => $result->key];
+				$pending[$record->getStateHash()] = 'custom:' . $result->key;
+			}
+		} finally {
+			$this->states[$context] = ['pending' => $pending, 'staged' => $staged];
+		}
+	}
+
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	{
+		$effect = $draft->get($id);
+		$hash = $effect->record?->getStateHash();
+		$value = $hash !== null ? ($this->states[$context]['pending'][$hash] ?? null) : null;
+		if ($value !== null && $effect->operation !== RowEffectOperation::Delete) {
+			$draft->replace($id, $effect->withValue('raw_file', $value));
+		}
+	}
+
+	public function afterFlushRollback(Throwable $exception, OperationContext $context, array $registrations): void
+	{
+		$state = $this->states[$context] ?? null;
+		unset($this->states[$context]);
+		foreach ($state['staged'] ?? [] as $entry) {
+			$this->stager->deleteSilently($entry['disk'], $entry['key']);
+		}
+	}
+
+	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $registrations): void
+	{
+		unset($this->states[$context]);
 	}
 }

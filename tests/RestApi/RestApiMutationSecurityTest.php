@@ -20,8 +20,8 @@ use ON\Data\Query\Scope\ScopeContext;
 use function ON\Data\Query\x;
 use ON\DataIntegration\Behavior;
 use ON\DataIntegration\Behavior\Clock;
-use ON\DataIntegration\Behavior\FilesCollection;
 use ON\DataIntegration\Behavior\FileUpload;
+use ON\DataIntegration\Behavior\Upload\CollectionUploadStrategy;
 use ON\DataIntegration\Container\DataRuntimeProvider;
 use ON\DataIntegration\OperationContext;
 use ON\FS\Path;
@@ -33,6 +33,7 @@ use ON\RestApi\Query\RestConditionTag;
 use ON\Storage\Driver\LocalStorageDriver;
 use ON\Storage\StorageConfig;
 use ON\Storage\StorageManager;
+use ON\Storage\UploadedFileStager;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
@@ -435,7 +436,16 @@ final class RestApiMutationSecurityTest extends TestCase
 	{
 		$registry = new Registry();
 		if ($withFileUpload) {
-			FilesCollection::define($registry, name: 'files');
+			$registry->collection('files')
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('storage', 'string')->maxLength(64)->nullable(false)->end()
+				->field('filename_disk', 'string')->maxLength(255)->nullable(false)->end()
+				->field('filename_download', 'string')->maxLength(255)->nullable(true)->end()
+				->field('title', 'string')->maxLength(255)->nullable(true)->end()
+				->field('type', 'string')->maxLength(128)->nullable(true)->end()
+				->field('filesize', 'int')->nullable(true)->end()
+				->field('uploaded_on', 'datetime')->nullable(true)->end();
 		}
 		$asset = $registry->collection('asset')
 			->primaryKey('id')
@@ -504,10 +514,15 @@ final class RestApiMutationSecurityTest extends TestCase
 	 */
 	private function fileUploadServices(DataRuntime $runtime, StorageManager $storage): array
 	{
-		$container = $this->createServiceContainer([DataRuntime::class => $runtime]);
+		$runtimeContainer = $this->createServiceContainer([DataRuntime::class => $runtime]);
+		$runtimeProvider = new DataRuntimeProvider($runtimeContainer);
+		$stager = new UploadedFileStager($storage);
+		$strategyContainer = $this->createServiceContainer([
+			CollectionUploadStrategy::class => new CollectionUploadStrategy($storage, $runtimeProvider),
+		]);
 
 		return [
-			FileUpload::class => new FileUpload($storage, new DataRuntimeProvider($container), new Clock()),
+			FileUpload::class => new FileUpload($stager, $runtimeProvider, new Clock(), $strategyContainer),
 		];
 	}
 

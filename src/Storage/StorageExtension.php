@@ -31,7 +31,7 @@ class StorageExtension extends AbstractExtension
 				if (! is_string($name)) {
 					continue;
 				}
-				if ((is_string($definition) && $definition !== '') || (is_array($definition) && $this->isExportableArray($definition))) {
+				if ((is_string($definition) && $definition !== '') || (is_array($definition) && StorageConfig::isExportableArray($definition))) {
 					$config->addDisk($name, $definition);
 				}
 			}
@@ -56,7 +56,7 @@ class StorageExtension extends AbstractExtension
 				}
 				if ($definition instanceof StorageDriverInterface || is_callable($definition)) {
 					$config->addDisk($name, $definition);
-				} elseif (is_array($definition) && ! $this->isExportableArray($definition)) {
+				} elseif (is_array($definition) && ! StorageConfig::isExportableArray($definition)) {
 					$config->addDisk($name, $definition);
 				}
 			}
@@ -77,19 +77,5 @@ class StorageExtension extends AbstractExtension
 	{
 		$event->containerConfig->addFactory(StorageManager::class, StorageManagerFactory::class);
 		$event->containerConfig->addAlias(StorageDriverInterface::class, StorageManager::class);
-	}
-
-	private function isExportableArray(array $value): bool
-	{
-		foreach ($value as $item) {
-			if (is_object($item)) {
-				return false;
-			}
-			if (is_array($item) && ! $this->isExportableArray($item)) {
-				return false;
-			}
-		}
-
-		return true;
 	}
 }

@@ -13,7 +13,6 @@ use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\DataIntegration\Behavior;
-use ON\DataIntegration\Behavior\FilesCollection;
 use ON\DataIntegration\Behavior\FileUpload;
 use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\OperationContext;
@@ -265,8 +264,6 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 					],
 				])
 				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
-					FilesCollection::define($registry, $hooks, policy: AllowAllPolicy::class);
-
 					$registry->collection('news_article')
 						->primaryKey('id')
 						->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
@@ -295,6 +292,8 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 						->use(FileUpload::class, [
 							'field' => 'file_id',
 							'targetCollection' => 'files',
+							'createTarget' => true,
+							'targetPolicy' => AllowAllPolicy::class,
 							'directory' => 'news',
 						])
 						->use(NewsArticleImageBehavior::class);

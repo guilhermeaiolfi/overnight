@@ -456,27 +456,29 @@ map: { "0": ["variables.avatar"], "1": ["variables.cover"] }
 
 ### Handling Uploads with `FileUpload` & Input/Output Split
 
-`UploadType` and multipart request parsing deliver PSR-7 `UploadedFileInterface` values directly through `ON\DataIntegration\Behavior\FileUpload` (all three modes: direct key, metadata columns, and `targetCollection` / `FilesCollection`) as well as custom `gql::resolver::*` handlers:
+`UploadType` and multipart request parsing deliver PSR-7 `UploadedFileInterface` values directly through `ON\DataIntegration\Behavior\FileUpload` (inline direct key / metadata columns, Mode 3 `targetCollection` asset references, or custom `UploadStrategyInterface` plugins) as well as custom `gql::resolver::*` handlers:
 
 - **Input types (`*Input`, `*UpdateInput`, `*NestedInput`):** Fields marked with `->metadata('upload', true)` (set automatically by `FileUpload::define()`), `->metadata('gql::inputType', 'Upload')` (or a GraphQL `Type` instance), or legacy types `'file'`, `'image'`, `'upload'` expose the `Upload` input scalar (nullable on inputs so `null` can clear an upload and omitted fields stay optional on updates).
 - **Output types and Query filters:** Never expose `Upload`. They use the field's underlying scalar type (`String`, `Int`, `ID`, etc.) or `mapStorageTypeToGraphQL($field->getDataType())` for legacy `'file'|'image'|'upload'` fields. Mode 3 collections can additionally select the `belongsTo` file relation (`cover { id filename_disk filename_download type filesize }`).
 
 ```php
-use ON\DataIntegration\Behavior\FilesCollection;
 use ON\DataIntegration\Behavior\FileUpload;
-
-FilesCollection::define($registry, $hooks, policy: AllowAllPolicy::class);
 
 $registry->collection('article')
     ->primaryKey('id')
     ->field('id', 'int')->autoIncrement(true)->end()
     ->field('title', 'string')->validation('required')->end()
-    ->field('cover_id', 'int')->nullable(true)->end()
-    ->belongsTo('cover', 'files')->innerKey('cover_id')->outerKey('id')->end();
+    ->field('cover_id', 'int')->nullable(true)->end();
 
 $hooks->collection('article')
     ->policy(AllowAllPolicy::class)
-    ->use(FileUpload::class, ['field' => 'cover_id', 'targetCollection' => 'files']);
+    ->use(FileUpload::class, [
+        'field' => 'cover_id',
+        'targetCollection' => 'files',
+        'createTarget' => true,
+        'targetPolicy' => AllowAllPolicy::class,
+        'relation' => 'cover',
+    ]);
 ```
 
 ```graphql

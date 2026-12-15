@@ -18,8 +18,8 @@ final class DataIntegrationArchitectureGuardTest extends TestCase
 	private const FORBIDDEN_CORE_FRAGMENTS = [
 		'ON\\DataIntegration\\Behavior\\Auditable',
 		'ON\\DataIntegration\\Behavior\\Blameable',
-		'ON\\DataIntegration\\Behavior\\FilesCollection',
 		'ON\\DataIntegration\\Behavior\\FileUpload',
+		'ON\\DataIntegration\\Behavior\\Upload\\',
 		'ON\\DataIntegration\\Behavior\\Slug',
 		'ON\\DataIntegration\\Behavior\\SoftDeletePermission',
 		'ON\\DataIntegration\\Behavior\\SoftDeletes',

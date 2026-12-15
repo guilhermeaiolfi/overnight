@@ -49,7 +49,7 @@ final class MutationArchitectureGuardTest extends TestCase
 		'ON\\DataIntegration\\Behavior\\Slug',
 		'ON\\DataIntegration\\Behavior\\Auditable',
 		'ON\\DataIntegration\\Behavior\\FileUpload',
-		'ON\\DataIntegration\\Behavior\\FilesCollection',
+		'ON\\DataIntegration\\Behavior\\Upload\\',
 		'ON\\Storage\\',
 		'ON\\RestApi\\Event\\FileUpload',
 		'ON\\RestApi\\Mutation\\FileUploadEventEmitter',

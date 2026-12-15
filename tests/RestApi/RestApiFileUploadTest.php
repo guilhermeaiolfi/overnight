@@ -9,7 +9,6 @@ use Laminas\Diactoros\UploadedFile;
 use ON\Application;
 use ON\Auth\AllowAllPolicy;
 use ON\Data\Definition\Registry;
-use ON\DataIntegration\Behavior\FilesCollection;
 use ON\DataIntegration\Behavior\FileUpload;
 use ON\DataIntegration\BehaviorCompiler;
 use ON\Storage\StorageEntry;
@@ -175,14 +174,11 @@ final class RestApiFileUploadTest extends TestCase
 	public function testMode3TargetCollectionFilesActionAndNestedUploads(): void
 	{
 		$this->bootRestUploadApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
-			FilesCollection::define($registry, $hooks, policy: AllowAllPolicy::class);
-
 			$registry->collection('article')
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('title', 'string')->validation('required')->end()
 				->field('cover_id', 'int')->nullable(true)->end()
-				->belongsTo('cover', 'files')->innerKey('cover_id')->outerKey('id')->end()
 				->hasMany('photos', 'article_photo')->innerKey('id')->outerKey('article_id')->end();
 
 			$hooks->collection('article')
@@ -190,6 +186,9 @@ final class RestApiFileUploadTest extends TestCase
 				->use(FileUpload::class, [
 					'field' => 'cover_id',
 					'targetCollection' => 'files',
+					'createTarget' => true,
+					'targetPolicy' => AllowAllPolicy::class,
+					'relation' => 'cover',
 					'directory' => 'articles',
 				]);
 
@@ -197,14 +196,14 @@ final class RestApiFileUploadTest extends TestCase
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('article_id', 'int')->end()
-				->field('file_id', 'int')->nullable(false)->end()
-				->belongsTo('file', 'files')->innerKey('file_id')->outerKey('id')->end();
+				->field('file_id', 'int')->nullable(false)->end();
 
 			$hooks->collection('article_photo')
 				->policy(AllowAllPolicy::class)
 				->use(FileUpload::class, [
 					'field' => 'file_id',
 					'targetCollection' => 'files',
+					'relation' => 'file',
 					'directory' => 'article-photos',
 				]);
 		});

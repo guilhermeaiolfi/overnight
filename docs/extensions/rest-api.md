@@ -556,12 +556,11 @@ curl -X POST http://localhost/items/files \
   -F 'file=@/path/to/hero.jpg'
 ```
 
-`FilesAction` (`POST /items/files`) resolves the configured `filesCollection` (falling back from `directus_files` to `files`) and automatically maps an incoming `file` part onto a single upload-tagged field (such as `FilesCollection`'s `filename_disk`).
+`FilesAction` (`POST /items/files`) resolves the configured `filesCollection` (falling back from `directus_files` to `files`) and automatically maps an incoming `file` part onto a single upload-tagged field (such as `filename_disk` on an explicitly defined `files` collection or one auto-created via `CollectionUploadStrategy`'s `createTarget` option).
 
 ### Configuring storage & `FileUpload`
 
 ```php
-use ON\DataIntegration\Behavior\FilesCollection;
 use ON\DataIntegration\Behavior\FileUpload;
 use ON\Storage\StorageExtension;
 
@@ -572,14 +571,25 @@ $app->install(StorageExtension::class, [
 ]);
 
 // Inside DataDefinitionConfigureEvent:
-FilesCollection::define($event->registry, $event->hooks, policy: FilePolicy::class);
-
+// Mode 1 (inline key on `post.cover_image`):
 $event->hooks->collection('post')
     ->policy(PostPolicy::class)
     ->use(FileUpload::class, [
         'field' => 'cover_image',
         'directory' => 'posts/{Y}/{m}',
         'allowedMimeTypes' => ['image/*'],
+    ]);
+
+// Mode 3 (optional auto-created `files` collection accessible at /items/files):
+$event->hooks->collection('article')
+    ->policy(ArticlePolicy::class)
+    ->use(FileUpload::class, [
+        'field' => 'cover_id',
+        'targetCollection' => 'files',
+        'createTarget' => true,
+        'targetPolicy' => FilePolicy::class,
+        'relation' => 'cover',
+        'directory' => 'articles/{Y}/{m}',
     ]);
 ```
 

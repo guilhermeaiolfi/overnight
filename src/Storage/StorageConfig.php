@@ -40,7 +40,7 @@ class StorageConfig extends Config
 	 */
 	public function addDisk(string $name, array|string|StorageDriverInterface|callable $config): self
 	{
-		if (is_string($config) || (is_array($config) && $this->isExportableArray($config))) {
+		if (is_string($config) || (is_array($config) && self::isExportableArray($config))) {
 			unset($this->runtimeDisks[$name]);
 			$this->set("disks.{$name}", $config);
 		} else {
@@ -93,21 +93,6 @@ class StorageConfig extends Config
 		array $config = [],
 		?string $baseUrl = null,
 	): self {
-		if (is_object($adapterOrFilesystem)) {
-			$this->runtimeDisks[$name] = [
-				'driver' => 'flysystem',
-				$isFilesystem ? 'filesystem' : 'adapter' => $adapterOrFilesystem,
-				'config' => $config,
-				'baseUrl' => $baseUrl,
-			];
-
-			if (! $this->has('default') || $this->get('default') === null || $this->get('default') === '') {
-				$this->set('default', $name);
-			}
-
-			return $this;
-		}
-
 		return $this->addDisk($name, [
 			'driver' => 'flysystem',
 			$isFilesystem ? 'filesystem' : 'adapter' => $adapterOrFilesystem,
@@ -162,13 +147,13 @@ class StorageConfig extends Config
 		return $resolvers;
 	}
 
-	private function isExportableArray(array $value): bool
+	public static function isExportableArray(array $value): bool
 	{
 		foreach ($value as $item) {
 			if (is_object($item) || is_resource($item)) {
 				return false;
 			}
-			if (is_array($item) && ! $this->isExportableArray($item)) {
+			if (is_array($item) && ! self::isExportableArray($item)) {
 				return false;
 			}
 		}

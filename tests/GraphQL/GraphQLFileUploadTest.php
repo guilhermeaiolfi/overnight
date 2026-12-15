@@ -14,7 +14,6 @@ use ON\Application;
 use ON\Auth\AllowAllPolicy;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\StorageType;
-use ON\DataIntegration\Behavior\FilesCollection;
 use ON\DataIntegration\Behavior\FileUpload;
 use ON\DataIntegration\BehaviorCompiler;
 use ON\GraphQL\CachedGraphQLRegistryGenerator;
@@ -177,8 +176,6 @@ final class GraphQLFileUploadTest extends TestCase
 					],
 				])
 				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
-					FilesCollection::define($registry, $hooks, policy: AllowAllPolicy::class);
-
 					// Mode 1
 					$registry->collection('doc')
 						->primaryKey('id')
@@ -213,19 +210,21 @@ final class GraphQLFileUploadTest extends TestCase
 							],
 						]);
 
-					// Mode 3 + nested upload
+					// Mode 3 + nested upload (`files` and `cover` relation auto-created by CollectionUploadStrategy)
 					$registry->collection('article')
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('title', 'string')->validation('required')->end()
 						->field('cover_id', 'int')->nullable(true)->end()
-						->belongsTo('cover', 'files')->innerKey('cover_id')->outerKey('id')->end()
 						->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('article_id')->end();
 					$hooks->collection('article')
 						->policy(AllowAllPolicy::class)
 						->use(FileUpload::class, [
 							'field' => 'cover_id',
 							'targetCollection' => 'files',
+							'createTarget' => true,
+							'targetPolicy' => AllowAllPolicy::class,
+							'relation' => 'cover',
 							'directory' => 'gql-articles',
 						]);
 
