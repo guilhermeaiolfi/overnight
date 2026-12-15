@@ -6,19 +6,17 @@ namespace ON\RestApi\Action\Directus;
 
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
-use ON\Data\Key;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\RestApi\Action\RestActionInterface;
 use ON\RestApi\Mutation\FileUploadEventEmitter;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\RegistrySupportTrait;
-use ON\RestApi\Support\ValidationTrait;
+use ON\RestApi\Support\RestIdentityResolver;
 
 final class FilesAction implements RestActionInterface
 {
 	use RegistrySupportTrait;
-	use ValidationTrait;
 	use WriteInputTrait;
 
 	public function __construct(
@@ -26,6 +24,7 @@ final class FilesAction implements RestActionInterface
 		private MutationCoordinator $mutations,
 		private FileUploadEventEmitter $fileUploadEventEmitter,
 		private RestApiConfig $config,
+		private RestIdentityResolver $identity,
 	) {
 	}
 
@@ -33,7 +32,6 @@ final class FilesAction implements RestActionInterface
 	{
 		$payload = is_array($payload) ? $payload : [];
 		$options = ($options ?? []) + [
-			'dispatchEvents' => true,
 			'input' => PhpRepresentation::class,
 			'output' => PhpRepresentation::class,
 		];
@@ -41,18 +39,19 @@ final class FilesAction implements RestActionInterface
 		$collection = $this->getFilesCollection();
 		$body = is_array($payload['body'] ?? null) ? $payload['body'] : [];
 		$files = is_array($payload['files'] ?? null) ? $payload['files'] : [];
+		$user = $this->identity->resolve($options);
 
-		return [
-			'data' => $this->mutations->create(
-				$collection,
-				array_replace($body, $files),
-				[],
-				(bool) $options['dispatchEvents'],
-				$options['output'],
-				fn (array $input, ?Key $key, array $validation): array => $this->prepareInput($collection, $input, $validation),
-				$options['input'],
-			),
-		];
+		$result = $this->mutations->create(
+			$collection,
+			array_replace($body, $files),
+			[],
+			$user,
+			$options['output'],
+			fn (array $input): array => $this->prepareInput($collection, $input),
+			$options['input'],
+		);
+
+		return $result === null ? null : ['data' => $result];
 	}
 
 	private function getFilesCollection(): CollectionInterface

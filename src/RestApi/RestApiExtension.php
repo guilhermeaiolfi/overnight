@@ -20,19 +20,16 @@ use ON\RestApi\Addon\RestApiAddonInterface;
 use ON\RestApi\Addon\SchemaAddon;
 use ON\RestApi\Container\DirectusQueryParserFactory;
 use ON\RestApi\Container\FileUploadEventEmitterFactory;
-use ON\RestApi\Container\ItemRepositoryFactory;
 use ON\RestApi\Container\MutationCoordinatorFactory;
 use ON\RestApi\Container\RestApiExecutorFactory;
-use ON\RestApi\Container\RestHookDispatcherFactory;
+use ON\RestApi\Container\RestIdentityResolverFactory;
 use ON\RestApi\Event\RestApiActivatedEvent;
-use ON\RestApi\Hook\RestHookDispatcher;
 use ON\RestApi\Middleware\RestMiddleware;
 use ON\RestApi\Mutation\FileUploadEventEmitter;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Query\Parser\DirectusQueryParser;
 use ON\RestApi\Query\Parser\QueryParserInterface;
-use ON\RestApi\Repository\ItemRepository;
-use ON\RestApi\Repository\ItemRepositoryInterface;
+use ON\RestApi\Support\RestIdentityResolver;
 use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Http\Server\MiddlewareInterface;
@@ -54,14 +51,12 @@ class RestApiExtension extends AbstractExtension
 	public function onContainerConfigure(ContainerConfigureEvent $event): void
 	{
 		$event->containerConfig->addFactories([
-			ItemRepository::class => ItemRepositoryFactory::class,
 			FileUploadEventEmitter::class => FileUploadEventEmitterFactory::class,
-			RestHookDispatcher::class => RestHookDispatcherFactory::class,
 			MutationCoordinator::class => MutationCoordinatorFactory::class,
 			DirectusQueryParser::class => DirectusQueryParserFactory::class,
 			RestApiExecutor::class => RestApiExecutorFactory::class,
+			RestIdentityResolver::class => RestIdentityResolverFactory::class,
 		]);
-		$event->containerConfig->addAlias(ItemRepositoryInterface::class, ItemRepository::class);
 		$event->containerConfig->addAlias(QueryParserInterface::class, DirectusQueryParser::class);
 		$event->containerConfig->addAlias(RestApiExecutorInterface::class, RestApiExecutor::class);
 	}

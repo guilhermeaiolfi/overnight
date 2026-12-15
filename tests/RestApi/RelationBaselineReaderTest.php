@@ -24,12 +24,12 @@ final class RelationBaselineReaderTest extends TestCase
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
-		$items = $this->createItems($registry, $this->createFullDatabase());
-		$session = $this->runtimeForItems($items)->session();
+		$runtime = $this->createItems($registry, $this->createFullDatabase());
+		$session = $runtime->session();
 		$users = $registry->getCollection('user');
 		$owner = RecordState::clean($users->getKey(1), ['id' => 1]);
 
-		$baseline = (new RelationBaselineReader($items))->loadToMany($session, $owner, $users->getRelation('posts'));
+		$baseline = (new RelationBaselineReader($runtime))->loadToMany($session, $owner, $users->getRelation('posts'));
 
 		$ids = [];
 		foreach ($baseline->items() as $item) {

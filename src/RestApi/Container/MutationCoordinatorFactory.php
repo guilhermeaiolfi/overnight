@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Container;
 
+use ON\Auth\PolicyGate;
+use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
-use ON\RestApi\Hook\RestHookDispatcher;
+use ON\DataIntegration\BehaviorResolver;
+use ON\DataIntegration\ExecutedWriteValidator;
+use ON\DataIntegration\QueryScopePlanner;
 use ON\RestApi\Mutation\DirectusMutationBinder;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Mutation\Payload\DirectusPayloadParser;
 use ON\RestApi\Mutation\SessionFactory;
-use ON\RestApi\Repository\ItemRepositoryInterface;
 use ON\RestApi\RestApiConfig;
+use ON\Validation\CollectionValidator;
 use Psr\Container\ContainerInterface;
 
 final class MutationCoordinatorFactory
@@ -19,18 +23,23 @@ final class MutationCoordinatorFactory
 	public function __invoke(ContainerInterface $container): MutationCoordinator
 	{
 		$runtime = $container->get(DataRuntime::class);
-		$items = $container->get(ItemRepositoryInterface::class);
-
-		$sessions = new SessionFactory($runtime);
+		$config = $container->get(RestApiConfig::class);
+		$validator = new CollectionValidator(
+			$config->get('validationMessages', []),
+			$config->get('validationLang', 'en'),
+		);
 
 		return new MutationCoordinator(
-			$sessions,
-			new DirectusMutationBinder($items, $runtime, $sessions),
+			new SessionFactory($runtime),
+			new DirectusMutationBinder($runtime),
 			new DirectusPayloadParser(),
-			$items,
-			$container->get(RestHookDispatcher::class),
 			$runtime,
-			$container->get(RestApiConfig::class),
+			$container->get(PolicyGate::class),
+			$container->get(PolicyResolver::class),
+			$container->get(BehaviorResolver::class),
+			$container->get(QueryScopePlanner::class),
+			new ExecutedWriteValidator($validator),
+			$validator,
 		);
 	}
 }

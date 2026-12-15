@@ -1,8 +1,8 @@
 # Collection policies and behaviors
 
-Use `ON\DataIntegration\RepositoryManager` for collection operations that must enforce policies and run behaviors. Install the data and database extensions and inject the manager into an application service. Pass the current identity explicitly on each call. Omitting it means guest access.
+Use `ON\DataIntegration\RepositoryManager` or `RestApiExtension` for collection operations that must enforce policies and run behaviors. Install the data and database extensions and inject `RepositoryManager` into application services (passing the current identity explicitly on each call; omitting it means guest access). `RestApi` resolves the current identity automatically from `AuthenticationServiceInterface` (or `null` for guests).
 
-Direct `DataRuntime` calls, REST and GraphQL still use their existing execution paths. Registering a policy alone does not protect those entry points.
+Direct `DataRuntime` calls and GraphQL still use their existing execution paths. Registering a policy alone does not protect those entry points.
 
 For permissions such as opening an admin module or exporting a report, call the [application authorization service](extensions/auth.md#authorization) directly. Collection policies can inject the same service.
 
@@ -235,6 +235,27 @@ Each write stages one session and flushes once. The ORM owns the outermost trans
 `ExecutedWriteValidator` applies the collection's `validation()` rules to the values reported by each applied write. Inserts use the full ruleset. Updates check only fields present in the receipt. Deletes and skipped writes have no values to validate. For example, if a generated foreign key fails a child field rule, the parent insert rolls back too.
 
 The returned `FlushResult` contains internal execution receipts. They can include restricted values. Use a new authorized read for a client response. For commit-dependent work use the successful return from `$next()` or the ORM observer's `afterCommit()`.
+
+## REST API integration
+
+`RestApi` enforces the same collection policies, query scopes, behaviors, and pre-commit `ExecutedWriteValidator` checks as `RepositoryManager`:
+
+- **Default-deny:** Collections without a registered policy deny all REST endpoints (`401 UNAUTHENTICATED` for guests, `403 FORBIDDEN` for authenticated users). Use `AllowAllPolicy` only for deliberately public collections or tests.
+- **Fields and relations:** Wildcard projections (including omitted `fields`) omit unreadable fields. Explicit unreadable fields in `fields`, `filter`, `sort`, `groupBy`, or `aggregate` fail with `401`/`403`. `search` only inspects readable searchable string fields. Write responses reload through `Action::Get` and `readableFields()` (returning `204 No Content` when the caller cannot read back the written row).
+- **Row scopes:** `policy.*` and behavior `scope.*` predicates apply across `list`, `get`, `meta=total_count,filter_count`, filters (including relation `EXISTS` subqueries), `aggregate`/`groupBy`, M2M membership tables, and single/batch writes. Scoped-out single `get`, `update`, and `delete` targets return `404 NOT_FOUND`.
+- **Opt-in behavior permission endpoints:** Register generic routes on `RestApiConfig::addPermissionAction()` without coupling core REST to any behavior:
+
+```php
+use ON\DataIntegration\Behavior\SoftDeletePermission;
+use ON\RestApi\RestApiConfig;
+
+$config->get(RestApiConfig::class)
+    ->addPermissionAction('trash.list', 'GET', '{collection}/trashed', SoftDeletePermission::ViewTrashed)
+    ->addPermissionAction('trash.restore', 'POST', '{collection}/{id}/restore', SoftDeletePermission::Restore)
+    ->addPermissionAction('trash.force', 'DELETE', '{collection}/{id}/force', SoftDeletePermission::ForceDelete);
+```
+
+`PerformAction` resolves the claiming behavior via `BehaviorResolver::operationFor()`, enforces the policy permission, applies `operationScope()`, and never accepts caller-supplied write payloads.
 
 ## Trusted mode
 

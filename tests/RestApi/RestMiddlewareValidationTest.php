@@ -4,9 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi;
 
+use ON\Application;
+use ON\Auth\AllowAllPolicy;
 use ON\Data\Definition\Registry;
-use ON\RestApi\Event\AuthorizationAwareEventInterface;
-use ON\RestApi\Hook\RestHooks;
+use ON\DataIntegration\BehaviorCompiler;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
@@ -19,7 +20,7 @@ final class RestMiddlewareValidationTest extends TestCase
 	{
 		$this->bootValidationApp(['rule.required' => 'The :attribute field is required.']);
 
-		$this->postJson('/items/user', ['name' => 'Jo'])
+		$this->postJson('/items/user', ['id' => 1, 'name' => 'Jo'])
 			->assertBadRequest()
 			->assertJsonPath('errors.0.extensions.code', 'VALIDATION_ERROR')
 			->assertJsonPath('errors.0.extensions.validationErrors.name', ['Name must be at least 3 characters.']);
@@ -41,8 +42,8 @@ final class RestMiddlewareValidationTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder) use ($messages): void {
 			$builder->with(RestApiPreset::class, ['validationMessages' => $messages])
-				->withCollections(static function (Registry $registry): void {
-					$user = $registry->collection('user')
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('user')
 						->primaryKey('id')
 						->field('id', 'int')->nullable(false)->end()
 						->field('name', 'string')->nullable(true)
@@ -50,18 +51,8 @@ final class RestMiddlewareValidationTest extends TestCase
 							->end()
 						->field('bio', 'string')->nullable(true)->validation('required')->end();
 
-					RestHooks::for($user)
-						->on('create.before', AllowValidationWrite::class)
-						->on('update.before', AllowValidationWrite::class);
+					$hooks->collection('user')->policy(AllowAllPolicy::class);
 				});
 		});
-	}
-}
-
-final class AllowValidationWrite
-{
-	public function __invoke(AuthorizationAwareEventInterface $event): void
-	{
-		$event->allow(true);
 	}
 }

@@ -4,21 +4,21 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi;
 
+use Closure;
+use ON\Auth\AbstractPolicy;
+use ON\Auth\Exception\AccessDeniedException;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Registry;
 use ON\Data\Key;
 use ON\Data\ORM\Exception\SyncException;
+use ON\Data\ORM\Persistence\ExecutedWrite;
+use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\DataIntegration\Behavior;
+use ON\DataIntegration\OperationContext;
 use ON\RestApi\Error\RestApiError;
-use ON\RestApi\Event\ItemCreating;
-use ON\RestApi\Event\ItemDeleted;
-use ON\RestApi\Event\ItemDeleting;
-use ON\RestApi\Event\ItemUpdated;
-use ON\RestApi\Event\ItemUpdating;
-use ON\RestApi\Hook\RestHooks;
-use ON\RestApi\Mutation\DirectusMutationBinder;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Mutation\Payload\DirectusPayloadParser;
-use ON\RestApi\Mutation\SessionFactory;
-use ON\RestApi\Repository\ItemRepositoryInterface;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
@@ -399,18 +399,15 @@ final class MutationHardeningTest extends TestCase
 		$this->assertSame($first->getHash(), $second->getHash());
 	}
 
-	public function testBeforeHookScalarChangePersists(): void
+	public function testBehaviorTransformScalarChangePersists(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
-		RestHooks::for($registry->getCollection('user'))
-			->on('create.before', static function (ItemCreating $event): void {
-				$event->getState()->setValue('name', 'Hooked');
-			});
+		$registry->getCollection('user')->metadata('overnight.behaviors', [ForceUserNameBehavior::class => []]);
 
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
-		$service = $this->createDirectusOperations($registry, $items);
+		$runtime = $this->createItems($registry, $db);
+		$service = $this->createDirectusOperations($registry, $runtime);
 
 		$created = $service->create('user', [
 			'name' => 'Original',
@@ -420,7 +417,7 @@ final class MutationHardeningTest extends TestCase
 		$this->assertSame('Hooked', $created['name']);
 	}
 
-	public function testBeforeHookCanPersistScalarAbsentFromCreatePayload(): void
+	public function testBehaviorTransformCanPersistScalarAbsentFromCreatePayload(): void
 	{
 		$registry = new Registry();
 		$this->createUserCollection($registry);
@@ -436,13 +433,7 @@ final class MutationHardeningTest extends TestCase
 			->innerKey('createdby_id')
 			->outerKey('id')
 			->end();
-
-		RestHooks::for($registry->getCollection('article'))
-			->on('create.before', static function (ItemCreating $event): void {
-				// Mirrors NewsRestSubscriber::forceArticleMetadata: admin serialize omits
-				// createdby_id, so the hook introduces a root scalar absent from the payload.
-				$event->getState()->setValue('createdby_id', 1);
-			});
+		$registry->getCollection('article')->metadata('overnight.behaviors', [StampArticleCreatorBehavior::class => []]);
 
 		$db = new PdoSqliteTestDatabase([
 			'user' => [
@@ -460,15 +451,14 @@ final class MutationHardeningTest extends TestCase
 				'columns' => [
 					'id' => 'INTEGER PRIMARY KEY',
 					'title' => 'TEXT NOT NULL',
-					// No DEFAULT — missing projection must fail the same way MySQL does.
 					'createdby' => 'INTEGER NOT NULL',
 				],
 				'rows' => [],
 			],
 		]);
 
-		$items = $this->createItems($registry, $db);
-		$service = $this->createDirectusOperations($registry, $items);
+		$runtime = $this->createItems($registry, $db);
+		$service = $this->createDirectusOperations($registry, $runtime);
 
 		$created = $service->create('article', [
 			'title' => 'Hooked metadata',
@@ -482,114 +472,41 @@ final class MutationHardeningTest extends TestCase
 		$this->assertSame(1, (int) $row['createdby']);
 	}
 
-	public function testDeleteHookMetadataSurvivesFlushIncludingNull(): void
+	public function testDeniedPolicySkipsFlushAndAfterCommit(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
-
-		$seen = [
-			'has_null' => false,
-			'null_value' => 'sentinel',
-			'ids' => null,
-		];
-
-		RestHooks::for($registry->getCollection('tag'))
-			->on('delete.before', static function (ItemDeleting $event): void {
-				$event->getState()->setMetadata('pending_file_ids', [10, 20]);
-				$event->getState()->setMetadata('optional_note', null);
-			})
-			->on('delete.after', static function (ItemDeleted $event) use (&$seen): void {
-				$seen['has_null'] = $event->getState()->hasMetadata('optional_note');
-				$seen['null_value'] = $event->getState()->getMetadata('optional_note', 'missing');
-				$seen['ids'] = $event->getState()->getMetadata('pending_file_ids');
-			});
+		$recorder = new HardeningWriteRecorderBehavior();
+		$registry->getCollection('user')->metadata('overnight.policy', DenyUserCreatePolicy::class);
+		$registry->getCollection('user')->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
-		$service = $this->createDirectusOperations($registry, $items);
-
-		$created = $service->create('tag', ['name' => 'temp-meta']);
-		$service->delete('tag', (string) $created['id']);
-
-		$this->assertTrue($seen['has_null']);
-		$this->assertNull($seen['null_value']);
-		$this->assertSame([10, 20], $seen['ids']);
-	}
-
-	public function testBeforeHookIdentityMutationOnExistingFails(): void
-	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		RestHooks::for($registry->getCollection('user'))
-			->on('update.before', static function (ItemUpdating $event): void {
-				$event->getState()->setValue('id', 999);
-			});
-
-		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
-		$service = $this->createDirectusOperations($registry, $items);
-
-		try {
-			$service->update('user', '1', ['name' => 'Changed']);
-			$this->fail('Expected IDENTITY_MUTATION_NOT_ALLOWED');
-		} catch (RestApiError $error) {
-			$this->assertSame('IDENTITY_MUTATION_NOT_ALLOWED', $error->getErrorCode());
-		}
-	}
-
-	public function testPreventedBeforeEventSkipsFlushAndAfterEvents(): void
-	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$afterFired = false;
-		RestHooks::for($registry->getCollection('user'))
-			->on('create.before', static function (ItemCreating $event): void {
-				$event->preventDefault();
-			})
-			->on('create.after', static function () use (&$afterFired): void {
-				$afterFired = true;
-			});
-
-		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
-		$service = $this->createDirectusOperations($registry, $items);
+		$runtime = $this->createItems($registry, $db);
+		$service = $this->createDirectusOperations($registry, $runtime, services: [HardeningWriteRecorderBehavior::class => $recorder]);
 		$before = $this->countRows($db, 'user');
 
 		try {
 			$service->create('user', ['name' => 'Nope', 'email' => 'nope@test.com']);
-			$this->fail('Expected MUTATION_PREVENTED');
-		} catch (RestApiError $error) {
-			$this->assertSame('MUTATION_PREVENTED', $error->getErrorCode());
+			$this->fail('Expected AccessDeniedException');
+		} catch (AccessDeniedException) {
 		}
 
-		$this->assertFalse($afterFired);
+		$this->assertSame([], $recorder->events);
 		$this->assertSame($before, $this->countRows($db, 'user'));
 	}
 
-	public function testEventOrderParentBeforeChildrenThenChildrenBeforeParentAfter(): void
+	public function testBehaviorHandleTransformAndAfterCommitRunForParentAndChild(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
-		$order = [];
+		$recorder = new HardeningWriteRecorderBehavior();
 
-		RestHooks::for($registry->getCollection('user'))
-			->on('create.before', static function () use (&$order): void {
-				$order[] = 'user.before';
-			})
-			->on('create.after', static function () use (&$order): void {
-				$order[] = 'user.after';
-			});
-		RestHooks::for($registry->getCollection('post'))
-			->on('create.before', static function () use (&$order): void {
-				$order[] = 'post.before';
-			})
-			->on('create.after', static function () use (&$order): void {
-				$order[] = 'post.after';
-			});
+		$registry->getCollection('user')->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
+		$registry->getCollection('post')->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
-		$service = $this->createDirectusOperations($registry, $items);
+		$runtime = $this->createItems($registry, $db);
+		$service = $this->createDirectusOperations($registry, $runtime, services: [HardeningWriteRecorderBehavior::class => $recorder]);
 
 		$service->create('user', [
 			'name' => 'Nested',
@@ -599,10 +516,12 @@ final class MutationHardeningTest extends TestCase
 			],
 		]);
 
-		$this->assertSame(
-			['user.before', 'post.before', 'post.after', 'user.after'],
-			$order,
-		);
+		$this->assertSame('handle:in:user', $recorder->events[0]);
+		$this->assertContains('transform:user:insert', $recorder->events);
+		$this->assertContains('transform:post:insert', $recorder->events);
+		$this->assertContains('after:user:insert', $recorder->events);
+		$this->assertContains('after:post:insert', $recorder->events);
+		$this->assertSame('handle:out:user', $recorder->events[count($recorder->events) - 1]);
 	}
 
 	public function testBatchRollsBackWhenLaterItemHasMissingRelatedIdentity(): void
@@ -610,8 +529,8 @@ final class MutationHardeningTest extends TestCase
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
-		$coordinator = $this->coordinator($registry, $items);
+		$runtime = $this->createItems($registry, $db);
+		$coordinator = $this->coordinator($registry, $runtime);
 		$before = $this->countRows($db, 'post');
 
 		try {
@@ -629,7 +548,7 @@ final class MutationHardeningTest extends TestCase
 					'status' => 'draft',
 					'author' => 999,
 				],
-			], false);
+			]);
 			$this->fail('Expected RELATED_NOT_FOUND');
 		} catch (RestApiError $error) {
 			$this->assertSame('RELATED_NOT_FOUND', $error->getErrorCode());
@@ -638,19 +557,16 @@ final class MutationHardeningTest extends TestCase
 		$this->assertSame($before, $this->countRows($db, 'post'));
 	}
 
-	public function testBatchNoAfterEventsOnFailure(): void
+	public function testBatchNoAfterCommitOnFailure(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
-		$afterCount = 0;
-		RestHooks::for($registry->getCollection('post'))
-			->on('create.after', static function () use (&$afterCount): void {
-				$afterCount++;
-			});
+		$recorder = new HardeningWriteRecorderBehavior();
+		$registry->getCollection('post')->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
-		$coordinator = $this->coordinator($registry, $items);
+		$runtime = $this->createItems($registry, $db);
+		$coordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 
 		try {
 			$coordinator->batchCreate($registry->getCollection('post'), [
@@ -667,13 +583,14 @@ final class MutationHardeningTest extends TestCase
 					'status' => 'draft',
 					'tags' => [999],
 				],
-			], true);
+			]);
 			$this->fail('Expected RELATED_NOT_FOUND');
 		} catch (RestApiError) {
 			// expected
 		}
 
-		$this->assertSame(0, $afterCount);
+		$afterEvents = array_filter($recorder->events, static fn (string $e): bool => str_starts_with($e, 'after:'));
+		$this->assertSame([], $afterEvents);
 	}
 
 	public function testBatchItemUpdatesRelatedThenAnotherRootReferencesIt(): void
@@ -681,8 +598,8 @@ final class MutationHardeningTest extends TestCase
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
-		$coordinator = $this->coordinator($registry, $items);
+		$runtime = $this->createItems($registry, $db);
+		$coordinator = $this->coordinator($registry, $runtime);
 
 		$results = $coordinator->batchUpdate($registry->getCollection('post'), [
 			[
@@ -699,7 +616,7 @@ final class MutationHardeningTest extends TestCase
 					'tags' => [1],
 				],
 			],
-		], false);
+		]);
 
 		$this->assertCount(2, $results);
 
@@ -714,58 +631,22 @@ final class MutationHardeningTest extends TestCase
 		$this->assertSame([1], $ids);
 	}
 
-	public function testUnchangedRetainedItemPreservesAnEarlierHookEditAndItsOldSnapshot(): void
-	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
-		$post = $registry->getCollection('post');
-		$tag = $registry->getCollection('tag');
-		$oldValues = [];
-		$seenKeys = [];
-
-		RestHooks::for($post)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
-		RestHooks::for($tag)->on('update.before', static function (ItemUpdating $event) use (&$oldValues, &$seenKeys): void {
-			$event->allow();
-			$key = (int) $event->getKey()->getValue();
-			$seenKeys[] = $key;
-			if ($key !== 2) {
-				return;
-			}
-
-			$oldValues[$event->getPathString()] = $event->getState()->getRow()['name'];
-			if ($event->getRootState()->getKey()?->getValue() === 1) {
-				$event->getState()->setValue('name', 'Edited by hook');
-			}
-		});
-
-		$this->coordinator($registry, $items)->batchUpdate($post, [
-			['identity' => 1, 'input' => ['tags' => [1, ['id' => 2, 'name' => 'GraphQL']]]],
-			['identity' => 3, 'input' => ['tags' => [['id' => 2, 'name' => 'GraphQL'], 3]]],
-		]);
-
-		$this->assertSame([2, 2], $seenKeys);
-		$this->assertSame(['tags.1' => 'GraphQL', 'tags.0' => 'GraphQL'], $oldValues);
-		$this->assertSame('Edited by hook', $items->findByIdentity($tag, $tag->getKey(2))['name']);
-	}
-
 	public function testBatchRetainedAndExplicitPatchesToTheSameFieldConflict(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
+		$runtime = $this->createItems($registry, $db);
 		$tag = $registry->getCollection('tag');
 
 		try {
-			$this->coordinator($registry, $items)->batchUpdate($registry->getCollection('post'), [
+			$this->coordinator($registry, $runtime)->batchUpdate($registry->getCollection('post'), [
 				['identity' => 1, 'input' => ['tags' => [1, ['id' => 2, 'name' => 'First']]]],
 				['identity' => 3, 'input' => ['tags' => ['update' => [['id' => 2, 'name' => 'Second']]]]],
-			], false);
+			]);
 			$this->fail('Expected conflicting representations of the same tag');
 		} catch (SyncException) {
-			$this->assertSame('GraphQL', $items->findByIdentity($tag, $tag->getKey(2))['name']);
+			$this->assertSame('GraphQL', $this->findRow($runtime, $tag, 2)['name']);
 		}
 	}
 
@@ -774,13 +655,13 @@ final class MutationHardeningTest extends TestCase
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
+		$runtime = $this->createItems($registry, $db);
 
 		try {
-			$this->coordinator($registry, $items)->batchUpdate($registry->getCollection('post'), [
+			$this->coordinator($registry, $runtime)->batchUpdate($registry->getCollection('post'), [
 				['identity' => 1, 'input' => ['title' => 'Rolled back', 'tags' => ['delete' => [2]]]],
 				['identity' => 3, 'input' => ['tags' => ['delete' => [3, 2]]]],
-			], false);
+			]);
 			$this->fail('Expected RELATED_NOT_FOUND for the second delete of tag 2');
 		} catch (RestApiError $error) {
 			$this->assertSame('RELATED_NOT_FOUND', $error->getErrorCode());
@@ -791,35 +672,24 @@ final class MutationHardeningTest extends TestCase
 		$this->assertSame(0, $this->countRows($db, 'post', "title = 'Rolled back'"));
 	}
 
-	public function testBatchRepeatingAnExclusiveOmissionDeletesOnceAndPreservesTheHookSnapshot(): void
+	public function testBatchRepeatingAnExclusiveOmissionDeletesOnce(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
+		$runtime = $this->createItems($registry, $db);
 		$user = $registry->getCollection('user');
 		$user->getRelations()->get('posts')->exclusive(true);
-		$deleted = [];
+		$recorder = new HardeningWriteRecorderBehavior();
+		$registry->getCollection('post')->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
-		RestHooks::for($user)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
-		RestHooks::for($registry->getCollection('post'))
-			->on('update.before', function (): void {
-				$this->fail('Retained bare reference in HasMany must not emit ItemUpdating.');
-			})
-			->on('delete.before', static function (ItemDeleting $event): void {
-				$event->allow();
-				$event->getState()->setMetadata('oldTitle', $event->getState()->getRow()['title']);
-			})
-			->on('delete.after', static function (ItemDeleted $event) use (&$deleted): void {
-				$deleted[] = [$event->getPath(), $event->getRow()['title'], $event->getState()->getMetadata('oldTitle')];
-			});
-
-		$this->coordinator($registry, $items)->batchUpdate($user, [
+		$this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder])->batchUpdate($user, [
 			['identity' => 1, 'input' => ['posts' => [1]]],
 			['identity' => 1, 'input' => ['posts' => [1]]],
 		]);
 
-		$this->assertSame([[['posts', 'delete', 0], 'Draft Post', 'Draft Post']], $deleted);
+		$this->assertSame([2], $recorder->deletedIds('post'));
+		$this->assertSame([], $recorder->updatedIds('post'));
 		$this->assertSame(0, $this->countRows($db, 'post', 'id = 2'));
 		$this->assertSame(1, $this->countRows($db, 'post', 'id = 1 AND user_id = 1'));
 	}
@@ -849,7 +719,7 @@ final class MutationHardeningTest extends TestCase
 						'tags' => [2],
 					],
 				],
-			], false);
+			]);
 			$this->fail('Expected RELATED_NOT_FOUND after earlier batch root deleted the identity');
 		} catch (RestApiError $error) {
 			$this->assertSame('RELATED_NOT_FOUND', $error->getErrorCode());
@@ -876,7 +746,7 @@ final class MutationHardeningTest extends TestCase
 				'identity' => '2',
 				'input' => ['tags' => [3]],
 			],
-		], false);
+		]);
 
 		$stmt = $db->database()->query('SELECT tag_id FROM post_tag WHERE post_id = 1 ORDER BY tag_id');
 		$this->assertSame([1, 3], array_map('intval', array_column($stmt->fetchAll(), 'tag_id')));
@@ -914,7 +784,7 @@ final class MutationHardeningTest extends TestCase
 						],
 					],
 				],
-			], false);
+			]);
 			$this->fail('Expected RELATED_NOT_FOUND for cross-root create-then-reference');
 		} catch (RestApiError $error) {
 			$this->assertSame('RELATED_NOT_FOUND', $error->getErrorCode());
@@ -923,62 +793,50 @@ final class MutationHardeningTest extends TestCase
 		$this->assertSame(0, $this->countRows($db, 'user', 'id = 50'));
 	}
 
-	public function testBelongsToBareReferencesDoNotEmitItemUpdatingWhileEditsDo(): void
+	public function testBelongsToBareReferencesDoNotUpdateTargetWhileEditsDo(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
+		$runtime = $this->createItems($registry, $db);
 		$post = $registry->getCollection('post');
 		$user = $registry->getCollection('user');
-		$userUpdates = [];
+		$recorder = new HardeningWriteRecorderBehavior();
+		$user->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
-		RestHooks::for($post)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
-		RestHooks::for($user)
-			->on('update.before', static fn (ItemUpdating $event) => $event->allow())
-			->on('update.after', static function (ItemUpdated $event) use (&$userUpdates): void {
-				$userUpdates[] = (int) $event->getState()->getKey()->getValue();
-			});
-
-		$coordinator = $this->coordinator($registry, $items);
+		$coordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 		$coordinator->update($post, 1, ['author' => 2]);
 		$coordinator->update($post, 1, ['author' => ['id' => 3]]);
-		$this->assertSame([], $userUpdates);
-		$this->assertSame(3, (int) $items->findByIdentity($post, $post->getKey(1))['user_id']);
+		$this->assertSame([], $recorder->updatedIds('user'));
+		$this->assertSame(3, (int) $this->findRow($runtime, $post, 1)['user_id']);
 
 		$coordinator->update($post, 1, ['author' => ['id' => 2, 'name' => 'Ada']]);
-		$this->assertSame([2], $userUpdates);
-		$this->assertSame('Ada', $items->findByIdentity($user, $user->getKey(2))['name']);
+		$this->assertSame([2], $recorder->updatedIds('user'));
+		$this->assertSame('Ada', $this->findRow($runtime, $user, 2)['name']);
 	}
 
-	public function testManyToManyBareReferencesDoNotEmitItemUpdatingWhileEditsDo(): void
+	public function testManyToManyBareReferencesDoNotUpdateTargetWhileEditsDo(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
+		$runtime = $this->createItems($registry, $db);
 		$post = $registry->getCollection('post');
 		$tag = $registry->getCollection('tag');
-		$tagUpdates = [];
+		$recorder = new HardeningWriteRecorderBehavior();
+		$tag->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
-		RestHooks::for($post)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
-		RestHooks::for($tag)
-			->on('update.before', static fn (ItemUpdating $event) => $event->allow())
-			->on('update.after', static function (ItemUpdated $event) use (&$tagUpdates): void {
-				$tagUpdates[] = (int) $event->getState()->getKey()->getValue();
-			});
-
-		$coordinator = $this->coordinator($registry, $items);
+		$coordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 		$coordinator->update($post, 1, ['tags' => [1, 3]]);
 		$coordinator->update($post, 1, ['tags' => [['id' => 1], ['id' => 2]]]);
-		$this->assertSame([], $tagUpdates);
+		$this->assertSame([], $recorder->updatedIds('tag'));
 
 		$coordinator->update($post, 1, ['tags' => [1, ['id' => 2, 'name' => 'GraphQL Edited']]]);
-		$this->assertSame([2], $tagUpdates);
-		$this->assertSame('GraphQL Edited', $items->findByIdentity($tag, $tag->getKey(2))['name']);
+		$this->assertSame([2], $recorder->updatedIds('tag'));
+		$this->assertSame('GraphQL Edited', $this->findRow($runtime, $tag, 2)['name']);
 	}
 
-	public function testHasManyRetainedBareRefsAreSilentWhileReparentAndNullableUnlinkEmitItemUpdating(): void
+	public function testHasManyRetainedBareRefsAreSilentWhileReparentAndNullableUnlinkEnforceChildUpdatePolicy(): void
 	{
 		$registry = new Registry();
 		$this->createUserCollection($registry);
@@ -1005,41 +863,35 @@ final class MutationHardeningTest extends TestCase
 				],
 			],
 		]);
-		$items = $this->createItems($registry, $db);
-		$updatedIds = [];
+		$runtime = $this->createItems($registry, $db);
+		$recorder = new HardeningWriteRecorderBehavior();
+		$post->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
-		RestHooks::for($user)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
-		RestHooks::for($post)
-			->on('update.before', static fn (ItemUpdating $event) => $event->allow())
-			->on('update.after', static function (ItemUpdated $event) use (&$updatedIds): void {
-				$updatedIds[] = (int) $event->getState()->getKey()->getValue();
-			});
-
-		$coordinator = $this->coordinator($registry, $items);
+		$coordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 		$coordinator->update($user, 1, ['posts' => [1, 2]]);
-		$this->assertSame([], $updatedIds);
+		$this->assertSame([], $recorder->updatedIds('post'));
 
 		$coordinator->update($user, 1, ['posts' => [1, 3]]);
+		$updatedIds = $recorder->updatedIds('post');
 		sort($updatedIds);
 		$this->assertSame([2, 3], $updatedIds);
-		$this->assertNull($items->findByIdentity($post, $post->getKey(2))['user_id']);
-		$this->assertSame(1, (int) $items->findByIdentity($post, $post->getKey(3))['user_id']);
+		$this->assertNull($this->findRow($runtime, $post, 2)['user_id']);
+		$this->assertSame(1, (int) $this->findRow($runtime, $post, 3)['user_id']);
 
-		// Child update.before can forbid both reparenting and nullable unlinking.
-		RestHooks::for($post)->on('update.before', static fn (ItemUpdating $event) => $event->forbid(), -10);
+		// Child update policy can deny both reparenting and nullable unlinking.
+		$post->metadata('overnight.policy', DenyChildUpdatePolicy::class);
+		$strictCoordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 
 		try {
-			$coordinator->update($user, 1, ['posts' => [1, 2, 3]]);
-			$this->fail('Expected FORBIDDEN on reparent');
-		} catch (RestApiError $error) {
-			$this->assertSame('FORBIDDEN', $error->getErrorCode());
+			$strictCoordinator->update($user, 1, ['posts' => [1, 2, 3]]);
+			$this->fail('Expected AccessDeniedException on reparent');
+		} catch (AccessDeniedException) {
 		}
 
 		try {
-			$coordinator->update($user, 1, ['posts' => [1]]);
-			$this->fail('Expected FORBIDDEN on unlink');
-		} catch (RestApiError $error) {
-			$this->assertSame('FORBIDDEN', $error->getErrorCode());
+			$strictCoordinator->update($user, 1, ['posts' => [1]]);
+			$this->fail('Expected AccessDeniedException on unlink');
+		} catch (AccessDeniedException) {
 		}
 	}
 
@@ -1074,60 +926,50 @@ final class MutationHardeningTest extends TestCase
 				],
 			],
 		]);
-		$items = $this->createItems($registry, $db);
-		$updatedIds = [];
-		$deletedIds = [];
+		$runtime = $this->createItems($registry, $db);
+		$recorder = new HardeningWriteRecorderBehavior();
+		$profile->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
-		RestHooks::for($user)->on('update.before', static fn (ItemUpdating $event) => $event->allow());
-		RestHooks::for($profile)
-			->on('update.before', static fn (ItemUpdating $event) => $event->allow())
-			->on('delete.before', static fn (ItemDeleting $event) => $event->allow())
-			->on('update.after', static function (ItemUpdated $event) use (&$updatedIds): void {
-				$updatedIds[] = (int) $event->getState()->getKey()->getValue();
-			})
-			->on('delete.after', static function (ItemDeleted $event) use (&$deletedIds): void {
-				$deletedIds[] = (int) $event->getState()->getKey()->getValue();
-			});
-
-		$coordinator = $this->coordinator($registry, $items);
+		$coordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 
 		// Retained bare references (scalar and ID-only object) stay silent.
 		$coordinator->update($user, 1, ['profile' => 1]);
 		$coordinator->update($user, 1, ['profile' => ['id' => 1]]);
-		$this->assertSame([], $updatedIds);
+		$this->assertSame([], $recorder->updatedIds('profile'));
 
 		// Reparenting profile #2 onto user #1 updates both #2 (new owner) and #1 (nullable unlink).
 		$coordinator->update($user, 1, ['profile' => 2]);
+		$updatedIds = $recorder->updatedIds('profile');
 		sort($updatedIds);
 		$this->assertSame([1, 2], $updatedIds);
-		$this->assertNull($items->findByIdentity($profile, $profile->getKey(1))['user_id']);
-		$this->assertSame(1, (int) $items->findByIdentity($profile, $profile->getKey(2))['user_id']);
+		$this->assertNull($this->findRow($runtime, $profile, 1)['user_id']);
+		$this->assertSame(1, (int) $this->findRow($runtime, $profile, 2)['user_id']);
 
 		// Clearing nullable has-one updates the unlinked child.
-		$updatedIds = [];
+		$recorder->reset();
 		$coordinator->update($user, 1, ['profile' => null]);
-		$this->assertSame([2], $updatedIds);
-		$this->assertNull($items->findByIdentity($profile, $profile->getKey(2))['user_id']);
+		$this->assertSame([2], $recorder->updatedIds('profile'));
+		$this->assertNull($this->findRow($runtime, $profile, 2)['user_id']);
 
 		// Exclusive has-one: retained scalar edit updates without deleting; replacing/clearing deletes previous.
 		$user->getRelations()->get('profile')->exclusive(true);
-		$updatedIds = [];
+		$recorder->reset();
 		$coordinator->update($user, 2, ['profile' => ['id' => 3, 'displayName' => 'Jane Edited']]);
-		$this->assertSame([3], $updatedIds);
-		$this->assertSame([], $deletedIds);
-		$this->assertSame('Jane Edited', $items->findByIdentity($profile, $profile->getKey(3))['displayName']);
-		$this->assertSame(2, (int) $items->findByIdentity($profile, $profile->getKey(3))['user_id']);
+		$this->assertSame([3], $recorder->updatedIds('profile'));
+		$this->assertSame([], $recorder->deletedIds('profile'));
+		$this->assertSame('Jane Edited', $this->findRow($runtime, $profile, 3)['displayName']);
+		$this->assertSame(2, (int) $this->findRow($runtime, $profile, 3)['user_id']);
 
-		$updatedIds = [];
+		$recorder->reset();
 		$coordinator->update($user, 2, ['profile' => ['id' => 1]]);
-		$this->assertSame([1], $updatedIds);
-		$this->assertSame([3], $deletedIds);
-		$this->assertNull($items->findByIdentity($profile, $profile->getKey(3)));
+		$this->assertSame([1], $recorder->updatedIds('profile'));
+		$this->assertSame([3], $recorder->deletedIds('profile'));
+		$this->assertNull($this->findRow($runtime, $profile, 3));
 
-		$deletedIds = [];
+		$recorder->reset();
 		$coordinator->update($user, 2, ['profile' => null]);
-		$this->assertSame([1], $deletedIds);
-		$this->assertNull($items->findByIdentity($profile, $profile->getKey(1)));
+		$this->assertSame([1], $recorder->deletedIds('profile'));
+		$this->assertNull($this->findRow($runtime, $profile, 1));
 	}
 
 	/**
@@ -1221,19 +1063,12 @@ final class MutationHardeningTest extends TestCase
 		return [$this->createDirectusOperations($registry, $items), $db];
 	}
 
-	private function coordinator(Registry $registry, ItemRepositoryInterface $items): MutationCoordinator
+	/**
+	 * @param array<string, object> $services
+	 */
+	private function coordinator(Registry $registry, DataRuntime $runtime, array $services = []): MutationCoordinator
 	{
-		$runtime = $this->runtimeForItems($items);
-		$sessions = new SessionFactory($runtime);
-
-		return new MutationCoordinator(
-			$sessions,
-			new DirectusMutationBinder($items, $runtime, $sessions),
-			new DirectusPayloadParser(),
-			$items,
-			$this->noopHookDispatcher($registry),
-			$runtime,
-		);
+		return $this->createMutationCoordinator($registry, $runtime, services: $services);
 	}
 
 	private function countRows(PdoSqliteTestDatabase $db, string $table, ?string $where = null): int
@@ -1247,5 +1082,135 @@ final class MutationHardeningTest extends TestCase
 		$stmt->close();
 
 		return (int) ($row['c'] ?? 0);
+	}
+}
+
+final class ForceUserNameBehavior extends Behavior
+{
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	{
+		$effect = $draft->get($id);
+		if ($effect->operation === RowEffectOperation::Insert) {
+			$draft->replace($id, $effect->withValue('name', 'Hooked'));
+		}
+	}
+}
+
+final class StampArticleCreatorBehavior extends Behavior
+{
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	{
+		$effect = $draft->get($id);
+		if ($effect->operation === RowEffectOperation::Insert) {
+			$draft->replace($id, $effect->withValue('createdby_id', 1));
+		}
+	}
+}
+
+final class DenyUserCreatePolicy extends AbstractPolicy
+{
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function update(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function delete(OperationContext $context): bool
+	{
+		return true;
+	}
+}
+
+final class DenyChildUpdatePolicy extends AbstractPolicy
+{
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function create(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function delete(OperationContext $context): bool
+	{
+		return true;
+	}
+}
+
+final class HardeningWriteRecorderBehavior extends Behavior
+{
+	/** @var list<string> */
+	public array $events = [];
+
+	/** @var list<ExecutedWrite> */
+	public array $writes = [];
+
+	public function reset(): void
+	{
+		$this->events = [];
+		$this->writes = [];
+	}
+
+	public function handle(OperationContext $context, Closure $next, array $options): mixed
+	{
+		$this->events[] = 'handle:in:' . $context->collection->getName();
+		$result = $next();
+		$this->events[] = 'handle:out:' . $context->collection->getName();
+
+		return $result;
+	}
+
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	{
+		$effect = $draft->get($id);
+		$this->events[] = 'transform:' . $effect->collection->getName() . ':' . $effect->operation->value;
+	}
+
+	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void
+	{
+		$this->events[] = 'after:' . $write->collection->getName() . ':' . $write->operation->value;
+		$this->writes[] = $write;
+	}
+
+	/** @return list<int> */
+	public function updatedIds(string $collection): array
+	{
+		$ids = [];
+		foreach ($this->writes as $write) {
+			if ($write->collection->getName() === $collection && $write->operation === RowEffectOperation::Update) {
+				$ids[] = (int) $write->getKey()?->getValue();
+			}
+		}
+
+		return $ids;
+	}
+
+	/** @return list<int> */
+	public function deletedIds(string $collection): array
+	{
+		$ids = [];
+		foreach ($this->writes as $write) {
+			if ($write->collection->getName() === $collection && $write->operation === RowEffectOperation::Delete) {
+				$ids[] = (int) $write->getKey()?->getValue();
+			}
+		}
+
+		return $ids;
 	}
 }

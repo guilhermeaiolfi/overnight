@@ -45,13 +45,37 @@ final readonly class FlushHooks implements FlushPlanTransformerInterface
 
 	public function afterCommit(FlushResult $result): void
 	{
+		/** @var array<int, array{handler: Behavior, registrations: array<string, array<string, mixed>>}> $participants */
+		$participants = [];
+		$applied = false;
+
 		foreach ($result->getExecutedWrites() as $write) {
 			if (! $write->wasApplied()) {
 				continue;
 			}
+			$applied = true;
+			$collectionName = $write->collection->getName();
 			foreach ($this->behaviors->forCollection($write->collection) as [$handler, $options]) {
 				$handler->afterCommit($write, $this->context, $options);
+				$id = spl_object_id($handler);
+				$participants[$id] ??= ['handler' => $handler, 'registrations' => []];
+				$participants[$id]['registrations'][$collectionName] = $options;
 			}
+		}
+
+		if (! $applied) {
+			return;
+		}
+
+		$rootName = $this->context->collection->getName();
+		foreach ($this->behaviors->forCollection($this->context->collection) as [$handler, $options]) {
+			$id = spl_object_id($handler);
+			$participants[$id] ??= ['handler' => $handler, 'registrations' => []];
+			$participants[$id]['registrations'][$rootName] ??= $options;
+		}
+
+		foreach ($participants as $participant) {
+			$participant['handler']->afterFlushCommit($result, $this->context, $participant['registrations']);
 		}
 	}
 }

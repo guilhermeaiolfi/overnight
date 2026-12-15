@@ -17,16 +17,14 @@ use ON\RateLimit\InMemoryRateLimiter;
 use ON\RateLimit\RateLimiterInterface;
 use ON\RateLimit\RateLimitExtension;
 use ON\RestApi\Addon\SchemaAddon;
-use ON\RestApi\Repository\ItemRepository;
-use ON\RestApi\Repository\ItemRepositoryInterface;
 use ON\RestApi\RestApiExtension;
+use ON\RestApi\Support\RestIdentityResolver;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
-use Tests\ON\RestApi\Support\PdoSqliteTestDatabase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
 
 final class SchemaAddonTest extends TestCase
@@ -140,7 +138,7 @@ final class SchemaAddonTest extends TestCase
 		$this->getJson('/items/_schema')->assertTooManyRequests();
 	}
 
-	public function testRepositoryInterfaceResolvesToTheConcreteContainerInstance(): void
+	public function testRestIdentityResolverFactoryResolvesWithoutAuthExtension(): void
 	{
 		$app = new class () extends Application {
 			public function __construct()
@@ -154,9 +152,9 @@ final class SchemaAddonTest extends TestCase
 		$init->registerExtension(new RestApiExtension($app));
 		$init->emit(new ContainerConfigureEvent($extension, $config));
 		$container = $extension->createContainer($config);
-		$repository = $this->createItems(new Registry(), new PdoSqliteTestDatabase());
-		$container->set(ItemRepository::class, $repository);
 
-		$this->assertSame($repository, $container->get(ItemRepositoryInterface::class));
+		$resolver = $container->get(RestIdentityResolver::class);
+		$this->assertInstanceOf(RestIdentityResolver::class, $resolver);
+		$this->assertNull($resolver->resolve());
 	}
 }

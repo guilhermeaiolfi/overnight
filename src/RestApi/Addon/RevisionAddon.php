@@ -7,19 +7,22 @@ namespace ON\RestApi\Addon;
 use Cycle\Database\DatabaseManager as CycleDatabaseManager;
 use Cycle\Database\Injection\Parameter;
 use InvalidArgumentException;
+use ON\Auth\Action;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\BelongsToRelation;
+use ON\Data\Definition\Relation\HasManyRelation;
+use ON\Data\Definition\Relation\HasOneRelation;
+use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Key;
+use ON\Data\ORM\Persistence\ExecutedWrite;
+use ON\Data\ORM\Persistence\FlushResult;
+use ON\Data\ORM\Persistence\RowEffectOperation;
+use function ON\Data\Query\x;
+use ON\DataIntegration\Behavior;
+use ON\DataIntegration\OperationContext;
 use ON\DB\DatabaseManager;
-use ON\RestApi\Event\AuthState;
-use ON\RestApi\Event\ItemCreated;
-use ON\RestApi\Event\ItemDeleted;
-use ON\RestApi\Event\ItemUpdated;
-use ON\RestApi\Event\ItemUpdating;
-use ON\RestApi\Hook\RestHooks;
-use ON\RestApi\Mutation\JunctionChange;
-use ON\RestApi\Mutation\MutationStateInterface;
-use ON\RestApi\Repository\ItemRepositoryInterface;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\PrimaryKey;
 use PDO;
@@ -28,7 +31,8 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Tracks create/update/delete operations in a Directus-style revisions table.
+ * Tracks create/update/delete operations in a Directus-style revisions table
+ * through the standard collection Behavior pipeline (afterFlushCommit).
  *
  * Options:
  *   'table'        => 'revisions'  (default)
@@ -47,11 +51,8 @@ use Throwable;
  *       created_at DATETIME NOT NULL
  *   );
  */
-class RevisionAddon implements RestApiAddonInterface
+class RevisionAddon extends Behavior implements RestApiAddonInterface
 {
-	private const PREVIOUS_ROW = self::class . '.previousRow';
-	private const CHILD_REVISION_IDS = self::class . '.childRevisionIds';
-
 	protected string $table = 'revisions';
 	protected ?array $collections = null;
 	protected ?string $parentColumn = 'parent';
@@ -59,15 +60,76 @@ class RevisionAddon implements RestApiAddonInterface
 	public function __construct(
 		protected Registry $registry,
 		protected DatabaseManager $databaseManager,
-		protected ItemRepositoryInterface $items,
+		protected DataRuntime $runtime,
 		protected ?LoggerInterface $logger = null,
 		protected ?RestApiConfig $config = null,
 	) {
 	}
 
+	public function define(CollectionInterface $collection, array $options): void
+	{
+		$this->validateOptions($options);
+	}
+
 	public function register(array $options = []): void
 	{
-		$table = $options['table'] ?? 'revisions';
+		[$table, $parentColumn] = $this->validateOptions($options);
+
+		$this->table = $table;
+		$this->parentColumn = $parentColumn;
+		$this->collections = $options['collections'] ?? null;
+
+		$behaviorOptions = [
+			'table' => $table,
+			'parentColumn' => $parentColumn,
+		];
+
+		foreach ($this->registry->getCollections() as $collection) {
+			if ($this->shouldTrack($collection->getName())) {
+				$this->attachBehavior($collection, $behaviorOptions);
+			}
+		}
+	}
+
+	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $registrations): void
+	{
+		if ($context->operation === Action::List || $context->operation === Action::Get) {
+			return;
+		}
+
+		$entries = [];
+		foreach ($result->getExecutedWrites() as $write) {
+			if (! $write->wasApplied()) {
+				continue;
+			}
+			$name = $write->collection->getName();
+			if (! isset($registrations[$name])) {
+				continue;
+			}
+			$options = $registrations[$name];
+			if ($name === $this->tableFrom($options)) {
+				continue;
+			}
+			$entries[] = ['write' => $write, 'options' => $options];
+		}
+
+		if ($entries === []) {
+			return;
+		}
+
+		$rootName = $context->collection->getName();
+		$rootOptions = $registrations[$rootName] ?? null;
+
+		$this->flushFrame($entries, $context, $rootOptions);
+	}
+
+	/**
+	 * @param array<string, mixed> $options
+	 * @return array{0: string, 1: ?string}
+	 */
+	private function validateOptions(array $options): array
+	{
+		$table = $options['table'] ?? $this->table;
 		if (! is_string($table) || preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/D', $table) !== 1) {
 			throw new InvalidArgumentException('Revision table must be a single SQL identifier.');
 		}
@@ -77,129 +139,368 @@ class RevisionAddon implements RestApiAddonInterface
 			if ($parentColumn !== null && (! is_string($parentColumn) || preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/D', $parentColumn) !== 1)) {
 				throw new InvalidArgumentException('Revision parent column must be a single SQL identifier.');
 			}
-			$this->parentColumn = $parentColumn;
 		} else {
-			$this->parentColumn = 'parent';
+			$parentColumn = $this->parentColumn;
 		}
 
-		$this->table = $table;
-		$this->collections = $options['collections'] ?? null;
-
-		foreach ($this->registry->getCollections() as $collection) {
-			if ($this->shouldTrack($collection->getName())) {
-				$this->registerCollectionHooks($collection);
-			}
-		}
-	}
-
-	public function onItemCreate(ItemCreated $event): void
-	{
-		$collection = $event->getCollection();
-		$state = $event->getState();
-		$current = $this->publicFields($collection, $state->getRow() ?? $state->getData());
-		$childIds = $this->collectChildRevisionIds($state);
-		$revisionId = $this->record($collection, $state->getKey(), 'create', $current, $current);
-		$this->finalizeRevision($event, $revisionId, $childIds);
-	}
-
-	public function capturePreviousRow(ItemUpdating $event): void
-	{
-		if ($event->getAuthState() !== AuthState::Allowed || $event->isDefaultPrevented()) {
-			return;
-		}
-
-		$state = $event->getState();
-		$row = $state->getRow() ?? $this->items->findByIdentity($event->getCollection(), $event->getKey());
-		$state->setMetadata(self::PREVIOUS_ROW, $this->publicFields($event->getCollection(), $row));
-	}
-
-	public function onItemUpdate(ItemUpdated $event): void
-	{
-		$collection = $event->getCollection();
-		$state = $event->getState();
-		$previous = $state->getMetadata(self::PREVIOUS_ROW);
-		$current = $this->publicFields($collection, $state->getRow() ?? $state->getData());
-		$delta = array_filter(
-			$current ?? [],
-			fn (mixed $value, string $field): bool => ! array_key_exists($field, $previous ?? [])
-				|| ! $this->sameRevisionValue($value, $previous[$field]),
-			ARRAY_FILTER_USE_BOTH,
-		);
-		$childIds = $this->collectChildRevisionIds($state);
-		if ($delta === [] && $childIds === []) {
-			return;
-		}
-
-		$revisionId = $this->record($collection, $state->getKey(), 'update', $current, $delta);
-		$this->finalizeRevision($event, $revisionId, $childIds);
-	}
-
-	public function onItemDelete(ItemDeleted $event): void
-	{
-		if (! $event->getResult()) {
-			return;
-		}
-
-		$collection = $event->getCollection();
-		$state = $event->getState();
-		$snapshot = $this->publicFields($collection, $event->getRow());
-		$childIds = $this->collectChildRevisionIds($state);
-		$revisionId = $this->record($collection, $event->getKey(), 'delete', $snapshot, null);
-		$this->finalizeRevision($event, $revisionId, $childIds);
+		return [$table, $parentColumn];
 	}
 
 	/**
-	 * @return list<int|string>
+	 * @param array<string, mixed> $behaviorOptions
 	 */
-	private function collectChildRevisionIds(MutationStateInterface $state): array
+	private function attachBehavior(CollectionInterface $collection, array $behaviorOptions): void
 	{
-		$childIds = $state->getMetadata(self::CHILD_REVISION_IDS, []);
-		$junctions = $state->getMetadata(JunctionChange::METADATA_KEY, []);
+		$behaviors = $collection->metadata('overnight.behaviors') ?? [];
+		$behaviors[static::class] = $behaviorOptions;
+		$collection->metadata('overnight.behaviors', $behaviors);
+	}
 
-		foreach ($junctions as $change) {
-			if (! $change instanceof JunctionChange || $change->collection->getName() === $this->table) {
+	/**
+	 * @param list<array{write: ExecutedWrite, options: array<string, mixed>}> $entries
+	 * @param array<string, mixed>|null $rootOptions
+	 */
+	private function flushFrame(array $entries, OperationContext $context, ?array $rootOptions): void
+	{
+		$nodes = [];
+		foreach ($entries as $entry) {
+			$node = $this->buildWriteNode($entry['write'], $entry['options']);
+			if ($node !== null) {
+				$nodes[] = $node;
+			}
+		}
+
+		if ($nodes === []) {
+			return;
+		}
+
+		$rootIndices = [];
+		if ($context->key !== null) {
+			$rootId = PrimaryKey::of($context->collection)->toUrlId($context->key);
+			foreach ($nodes as $idx => $node) {
+				if ($node['collection'] === $context->collection && PrimaryKey::of($context->collection)->toUrlId($node['key']) === $rootId) {
+					$nodes[$idx]['isRoot'] = true;
+					$rootIndices[] = $idx;
+				}
+			}
+
+			if ($rootIndices === [] && $rootOptions !== null) {
+				$row = $this->loadCurrentRow($context->collection, $context->key);
+				$syntheticIdx = count($nodes);
+				$nodes[$syntheticIdx] = [
+					'collection' => $context->collection,
+					'key' => $context->key,
+					'action' => $context->operation === Action::Delete ? 'delete' : 'update',
+					'data' => $this->publicFields($context->collection, $row),
+					'delta' => $context->operation === Action::Delete ? null : [],
+					'currentRow' => $row ?? $context->key->getValues(),
+					'previousRow' => $row ?? $context->key->getValues(),
+					'options' => $rootOptions,
+					'isRoot' => true,
+					'synthetic' => true,
+					'children' => [],
+				];
+				$rootIndices[] = $syntheticIdx;
+			}
+		} else {
+			foreach ($nodes as $idx => $node) {
+				if ($node['collection'] === $context->collection) {
+					$nodes[$idx]['isRoot'] = true;
+					$rootIndices[] = $idx;
+				}
+			}
+		}
+
+		$orphans = [];
+		$parents = [];
+		foreach ($nodes as $idx => $node) {
+			if ($node['isRoot']) {
 				continue;
 			}
 
-			$public = $this->publicFields($change->collection, $change->values);
-			$delta = $change->operation === 'create' ? $public : null;
-			$revisionId = $this->writeRevision(
-				$change->collection->getName(),
-				PrimaryKey::of($change->collection)->toUrlId($change->key),
-				$change->operation,
-				$public,
-				$delta,
-			);
-			if ($revisionId !== null) {
-				$childIds[] = $revisionId;
+			$parentIdx = $this->findParentIndex($idx, $nodes, $parents);
+			if ($parentIdx !== null) {
+				$parents[$idx] = $parentIdx;
+				$nodes[$parentIdx]['children'][] = $idx;
+			} else {
+				$orphans[] = $idx;
 			}
 		}
 
-		return $childIds;
+		foreach ($orphans as $idx) {
+			$this->emitNode($idx, $nodes);
+		}
+		foreach ($rootIndices as $idx) {
+			$this->emitNode($idx, $nodes);
+		}
 	}
 
 	/**
-	 * @param list<int|string> $childIds
+	 * @param array<string, mixed> $options
+	 * @return array{
+	 *     collection: CollectionInterface,
+	 *     key: Key,
+	 *     action: string,
+	 *     data: ?array<string, mixed>,
+	 *     delta: ?array<string, mixed>,
+	 *     currentRow: array<string, mixed>,
+	 *     previousRow: array<string, mixed>,
+	 *     options: array<string, mixed>,
+	 *     isRoot: bool,
+	 *     synthetic: bool,
+	 *     children: list<int>
+	 * }|null
 	 */
-	private function finalizeRevision(
-		ItemCreated|ItemDeleted $event,
-		int|string|null $revisionId,
-		array $childIds,
-	): void {
-		if ($revisionId === null) {
-			return;
+	private function buildWriteNode(ExecutedWrite $write, array $options): ?array
+	{
+		$collection = $write->collection;
+		$key = $write->getKey();
+		if ($key === null && $write->uniqueIdentity !== [] && $collection->hasPrimaryKey()) {
+			$key = PrimaryKey::of($collection)->extractFromInput($write->uniqueIdentity);
+		}
+		if ($key === null) {
+			return null;
 		}
 
-		if ($childIds !== []) {
-			$this->linkChildRevisions($childIds, $revisionId);
+		if ($write->operation === RowEffectOperation::Insert) {
+			$currentRow = array_replace($write->uniqueIdentity, $write->identity, $write->values);
+			$public = $this->publicFields($collection, $currentRow);
+
+			return [
+				'collection' => $collection,
+				'key' => $key,
+				'action' => 'create',
+				'data' => $public,
+				'delta' => $public,
+				'currentRow' => $currentRow,
+				'previousRow' => [],
+				'options' => $options,
+				'isRoot' => false,
+				'synthetic' => false,
+				'children' => [],
+			];
 		}
 
-		if (! $event->isRoot()) {
-			$parentState = $event->getParentState() ?? $event->getRootState();
-			$existing = $parentState->getMetadata(self::CHILD_REVISION_IDS, []);
-			$existing[] = $revisionId;
-			$parentState->setMetadata(self::CHILD_REVISION_IDS, $existing);
+		if ($write->removesRecord) {
+			$previousRow = $write->record?->getOriginalValues() ?? ($write->identity ?: $write->uniqueIdentity);
+			$snapshot = $this->publicFields($collection, $previousRow);
+
+			return [
+				'collection' => $collection,
+				'key' => $key,
+				'action' => 'delete',
+				'data' => $snapshot,
+				'delta' => null,
+				'currentRow' => $previousRow,
+				'previousRow' => $previousRow,
+				'options' => $options,
+				'isRoot' => false,
+				'synthetic' => false,
+				'children' => [],
+			];
 		}
+
+		$previousRow = $write->record?->getOriginalValues() ?? [];
+		$currentRow = array_replace($previousRow, $write->identity, $write->values);
+		$publicPrev = $this->publicFields($collection, $previousRow) ?? [];
+		$publicCurr = $this->publicFields($collection, $currentRow) ?? [];
+		$delta = array_filter(
+			$publicCurr,
+			fn (mixed $value, string $field): bool => ! array_key_exists($field, $publicPrev)
+				|| ! $this->sameRevisionValue($value, $publicPrev[$field]),
+			ARRAY_FILTER_USE_BOTH,
+		);
+
+		return [
+			'collection' => $collection,
+			'key' => $key,
+			'action' => 'update',
+			'data' => $publicCurr,
+			'delta' => $delta,
+			'currentRow' => $currentRow,
+			'previousRow' => $previousRow,
+			'options' => $options,
+			'isRoot' => false,
+			'synthetic' => false,
+			'children' => [],
+		];
+	}
+
+	/**
+	 * @param array<int, array<string, mixed>> $nodes
+	 * @param array<int, int> $parents
+	 */
+	private function findParentIndex(int $childIdx, array $nodes, array $parents): ?int
+	{
+		$child = $nodes[$childIdx];
+		$rootCandidate = null;
+
+		foreach ($nodes as $parentIdx => $parent) {
+			if ($parentIdx === $childIdx || $this->wouldCreateCycle($childIdx, $parentIdx, $parents)) {
+				continue;
+			}
+			if (! $this->isParentOf($parent, $child)) {
+				continue;
+			}
+			// Prefer immediate non-root parent (e.g. comment -> post -> user).
+			if (! $parent['isRoot']) {
+				return $parentIdx;
+			}
+			$rootCandidate ??= $parentIdx;
+		}
+
+		return $rootCandidate;
+	}
+
+	/**
+	 * @param array<int, int> $parents
+	 */
+	private function wouldCreateCycle(int $childIdx, int $candidateParentIdx, array $parents): bool
+	{
+		$cursor = $candidateParentIdx;
+		while (isset($parents[$cursor])) {
+			$cursor = $parents[$cursor];
+			if ($cursor === $childIdx) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param array<string, mixed> $parent
+	 * @param array<string, mixed> $child
+	 */
+	private function isParentOf(array $parent, array $child): bool
+	{
+		/** @var CollectionInterface $parentCollection */
+		$parentCollection = $parent['collection'];
+		/** @var CollectionInterface $childCollection */
+		$childCollection = $child['collection'];
+
+		foreach ($parentCollection->getRelations() as $relation) {
+			if ($relation instanceof M2MRelation && $relation->getThrough()->getCollection() === $childCollection) {
+				if ($this->keysMatch($parent, $relation->getInnerKeys(), $child, $relation->getThrough()->getInnerKeys())) {
+					return true;
+				}
+			}
+
+			if (($relation instanceof HasManyRelation || $relation instanceof HasOneRelation) && $relation->getCollection() === $childCollection) {
+				if ($this->keysMatch($parent, $relation->getInnerKeys(), $child, $relation->getOuterKeys())) {
+					return true;
+				}
+			}
+
+			if ($relation instanceof BelongsToRelation && $relation->getCollection() === $childCollection) {
+				if ($this->keysMatch($parent, $relation->getInnerKeys(), $child, $relation->getOuterKeys())) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param array<string, mixed> $leftNode
+	 * @param list<string> $leftFields
+	 * @param array<string, mixed> $rightNode
+	 * @param list<string> $rightFields
+	 */
+	private function keysMatch(array $leftNode, array $leftFields, array $rightNode, array $rightFields): bool
+	{
+		if ($leftFields === [] || count($leftFields) !== count($rightFields)) {
+			return false;
+		}
+
+		$leftSources = array_filter([$leftNode['currentRow'], $leftNode['previousRow']], static fn (array $r): bool => $r !== []);
+		$rightSources = array_filter([$rightNode['currentRow'], $rightNode['previousRow']], static fn (array $r): bool => $r !== []);
+
+		foreach ($leftSources as $leftRow) {
+			foreach ($rightSources as $rightRow) {
+				$matched = true;
+				foreach ($leftFields as $index => $leftField) {
+					$rightField = $rightFields[$index];
+					if (
+						! array_key_exists($leftField, $leftRow)
+						|| ! array_key_exists($rightField, $rightRow)
+						|| $leftRow[$leftField] === null
+						|| $rightRow[$rightField] === null
+						|| (string) $leftRow[$leftField] !== (string) $rightRow[$rightField]
+					) {
+						$matched = false;
+
+						break;
+					}
+				}
+				if ($matched) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param array<int, array<string, mixed>> $nodes
+	 */
+	private function emitNode(int $idx, array $nodes): int|string|null
+	{
+		$node = $nodes[$idx];
+		$childIds = [];
+		foreach ($node['children'] as $childIdx) {
+			$childId = $this->emitNode($childIdx, $nodes);
+			if ($childId !== null) {
+				$childIds[] = $childId;
+			}
+		}
+
+		if ($node['synthetic'] && $childIds === []) {
+			return null;
+		}
+		if ($node['action'] === 'update' && $node['delta'] === [] && $childIds === []) {
+			return null;
+		}
+
+		$revisionId = $this->writeRevision(
+			$node['collection']->getName(),
+			PrimaryKey::of($node['collection'])->toUrlId($node['key']),
+			$node['action'],
+			$node['data'],
+			$node['delta'],
+			$node['options'],
+		);
+
+		if ($revisionId !== null && $childIds !== []) {
+			$this->linkChildRevisions($childIds, $revisionId, $node['options']);
+		}
+
+		return $revisionId;
+	}
+
+	/**
+	 * @return array<string, mixed>|null
+	 */
+	private function loadCurrentRow(CollectionInterface $collection, Key $key): ?array
+	{
+		$query = $this->runtime->query($collection);
+		$visible = $collection->getVisibleFields();
+		if ($visible !== []) {
+			$query->select(...array_map(
+				static fn (string $fieldName) => $query->field($fieldName),
+				$visible,
+			));
+		}
+		foreach ($key->getValues() as $fieldName => $value) {
+			$query->where(x()->eq($query->field((string) $fieldName), $value));
+		}
+		$query->limit(1);
+
+		$row = $query->fetchOne();
+
+		return is_array($row) ? $row : null;
 	}
 
 	private function sameRevisionValue(mixed $current, mixed $previous): bool
@@ -209,35 +510,6 @@ class RevisionAddon implements RestApiAddonInterface
 		}
 
 		return $current === $previous;
-	}
-
-	protected function registerCollectionHooks(CollectionInterface $collection): void
-	{
-		RestHooks::for($collection)
-			->on('create.after', [$this, 'onItemCreate'])
-			->on('update.before', [$this, 'capturePreviousRow'], PHP_INT_MIN)
-			->on('update.after', [$this, 'onItemUpdate'])
-			->on('delete.after', [$this, 'onItemDelete']);
-	}
-
-	private function record(
-		CollectionInterface $collection,
-		?Key $key,
-		string $action,
-		?array $data,
-		?array $delta,
-	): int|string|null {
-		if ($key === null || ! $this->shouldTrack($collection->getName())) {
-			return null;
-		}
-
-		return $this->writeRevision(
-			$collection->getName(),
-			PrimaryKey::of($collection)->toUrlId($key),
-			$action,
-			$this->publicFields($collection, $data),
-			$this->publicFields($collection, $delta),
-		);
 	}
 
 	private function publicFields(CollectionInterface $collection, ?array $row): ?array
@@ -269,13 +541,36 @@ class RevisionAddon implements RestApiAddonInterface
 		return in_array($collectionName, $this->collections, true);
 	}
 
+	/**
+	 * @param array<string, mixed> $options
+	 */
+	private function tableFrom(array $options): string
+	{
+		return isset($options['table']) && is_string($options['table']) ? $options['table'] : $this->table;
+	}
+
+	/**
+	 * @param array<string, mixed> $options
+	 */
+	private function parentColumnFrom(array $options): ?string
+	{
+		return array_key_exists('parentColumn', $options) ? $options['parentColumn'] : $this->parentColumn;
+	}
+
+	/**
+	 * @param array<string, mixed> $options
+	 */
 	protected function writeRevision(
 		string $collectionName,
 		string $itemId,
 		string $action,
 		?array $data,
-		?array $delta
+		?array $delta,
+		array $options = [],
 	): int|string|null {
+		$tableName = $this->tableFrom($options);
+		$parentCol = $this->parentColumnFrom($options);
+
 		try {
 			$connection = $this->revisionConnection();
 			$values = [
@@ -286,13 +581,13 @@ class RevisionAddon implements RestApiAddonInterface
 				'delta' => $delta !== null ? json_encode($delta, JSON_THROW_ON_ERROR) : null,
 				'created_at' => date('Y-m-d H:i:s'),
 			];
-			if ($this->parentColumn !== null) {
-				$values[$this->parentColumn] = null;
+			if ($parentCol !== null) {
+				$values[$parentCol] = null;
 			}
 
 			if (class_exists(CycleDatabaseManager::class) && $connection instanceof CycleDatabaseManager) {
 				$id = $connection->database($this->config?->get('cycleDatabase', 'default'))
-					->insert($this->table)
+					->insert($tableName)
 					->values($values)
 					->run();
 
@@ -301,7 +596,7 @@ class RevisionAddon implements RestApiAddonInterface
 
 			/** @var PDO $connection */
 
-			$table = $this->quoteIdentifier($connection, $this->table);
+			$table = $this->quoteIdentifier($connection, $tableName);
 			$columns = implode(', ', array_map(fn (string $column): string => $this->quoteIdentifier($connection, $column), array_keys($values)));
 			$placeholders = implode(', ', array_fill(0, count($values), '?'));
 			$connection->prepare("INSERT INTO {$table} ({$columns}) VALUES ({$placeholders})")->execute(array_values($values));
@@ -320,10 +615,13 @@ class RevisionAddon implements RestApiAddonInterface
 
 	/**
 	 * @param list<int|string> $childIds
+	 * @param array<string, mixed> $options
 	 */
-	private function linkChildRevisions(array $childIds, int|string $parentId): void
+	private function linkChildRevisions(array $childIds, int|string $parentId, array $options = []): void
 	{
-		if ($this->parentColumn === null || $childIds === []) {
+		$tableName = $this->tableFrom($options);
+		$parentCol = $this->parentColumnFrom($options);
+		if ($parentCol === null || $childIds === []) {
 			return;
 		}
 
@@ -331,7 +629,7 @@ class RevisionAddon implements RestApiAddonInterface
 			$connection = $this->revisionConnection();
 			if (class_exists(CycleDatabaseManager::class) && $connection instanceof CycleDatabaseManager) {
 				$connection->database($this->config?->get('cycleDatabase', 'default'))
-					->update($this->table, [$this->parentColumn => $parentId])
+					->update($tableName, [$parentCol => $parentId])
 					->where('id', 'in', new Parameter($childIds))
 					->run();
 
@@ -340,8 +638,8 @@ class RevisionAddon implements RestApiAddonInterface
 
 			/** @var PDO $connection */
 
-			$table = $this->quoteIdentifier($connection, $this->table);
-			$parentColumn = $this->quoteIdentifier($connection, $this->parentColumn);
+			$table = $this->quoteIdentifier($connection, $tableName);
+			$parentColumn = $this->quoteIdentifier($connection, $parentCol);
 			$idColumn = $this->quoteIdentifier($connection, 'id');
 			$placeholders = implode(', ', array_fill(0, count($childIds), '?'));
 			$connection->prepare("UPDATE {$table} SET {$parentColumn} = ? WHERE {$idColumn} IN ({$placeholders})")->execute([$parentId, ...$childIds]);

@@ -9,21 +9,24 @@ use Laminas\Diactoros\Response\JsonResponse;
 use Laminas\Diactoros\ServerRequest;
 use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
+use ON\Auth\AbstractPolicy;
 use ON\Data\Definition\Registry;
+use ON\Data\ORM\Persistence\ExecutedWrite;
+use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\Query\FieldSourceInterface;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeContext;
 use function ON\Data\Query\x;
+use ON\DataIntegration\Behavior;
+use ON\DataIntegration\OperationContext;
 use ON\RestApi\Event\FileUpload;
-use ON\RestApi\Event\ItemCreated;
-use ON\RestApi\Event\ItemCreating;
-use ON\RestApi\Event\ItemDeleting;
-use ON\RestApi\Event\ItemList;
-use ON\RestApi\Event\ItemUpdating;
-use ON\RestApi\Hook\RestHooks;
 use ON\RestApi\Middleware\RestMiddleware;
 use ON\RestApi\Query\Parser\DirectusQueryParser;
 use ON\RestApi\Query\QueryContext;
 use ON\RestApi\Query\RestConditionTag;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
+use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
@@ -35,37 +38,20 @@ final class RestApiMutationSecurityTest extends TestCase
 {
 	use RestApiTestFixtures;
 
-	public function testPreventedDeleteReportsAnErrorAndKeepsTheWholeBatch(): void
+	public function testDeniedDeleteReportsErrorAndKeepsTheWholeBatch(): void
 	{
 		[$registry, $database] = $this->assetFixtures();
-		RestHooks::for($registry->getCollection('asset'))
-			->on('delete.before', static function (ItemDeleting $event): void {
-				if ((int) $event->getKey()->getValue() === 1) {
-					$event->preventDefault();
-				}
-			});
+		$registry->getCollection('asset')->metadata('overnight.policy', ProtectAssetOneDeletePolicy::class);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
 		$this->sendJson($middleware, 'POST', '/items/asset', ['title' => 'Second']);
 
 		foreach ([['/items/asset/1', []], ['/items/asset', [2, 1]]] as [$path, $body]) {
 			$response = $this->sendJson($middleware, 'DELETE', $path, $body);
-			$this->assertSame(400, $response->getStatusCode());
-			$this->assertSame('MUTATION_PREVENTED', $this->bodyOf($response)['errors'][0]['extensions']['code']);
+			$this->assertSame(401, $response->getStatusCode());
+			$this->assertSame('UNAUTHENTICATED', $this->bodyOf($response)['errors'][0]['extensions']['code']);
 		}
 		$list = $this->respond($middleware, new ServerRequest(uri: '/items/asset'));
 		$this->assertEqualsCanonicalizing([1, 2], array_column($this->bodyOf($list)['data'], 'id'));
-	}
-
-	public function testChildBeforeHookCanAddAFieldToItsParent(): void
-	{
-		[$registry, $database] = $this->assetFixtures();
-		RestHooks::for($registry->getCollection('attachment'))
-			->on('create.before', static fn (ItemCreating $event) => $event->getRootState()->setValue('file_id', 42));
-		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
-
-		$response = $this->sendJson($middleware, 'POST', '/items/asset', ['title' => 'Parent', 'attachments' => [['title' => 'Child']]]);
-		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
-		$this->assertSame(42, $this->bodyOf($response)['data']['file_id']);
 	}
 
 	public function testNestedDateRulesValidateTheSubmittedFormat(): void
@@ -108,15 +94,17 @@ final class RestApiMutationSecurityTest extends TestCase
 		$this->assertSame('asset_id', $this->bodyOf($standalone)['errors'][0]['extensions']['field']);
 	}
 
-	public function testInvalidGeneratedForeignKeyRollsBackTheBatchBeforeAfterHooks(): void
+	public function testInvalidGeneratedForeignKeyRollsBackTheBatchBeforeAfterCommit(): void
 	{
 		[$registry, $database] = $this->assetFixtures();
 		$registry->getCollection('attachment')->getField('asset_id')->validation('required|in:2');
-		$afterCalls = 0;
-		RestHooks::for($registry->getCollection('asset'))->on('create.after', static function () use (&$afterCalls): void {
-			++$afterCalls;
-		});
-		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$recorder = new AfterCommitRecorderBehavior();
+		$registry->getCollection('asset')->metadata('overnight.behaviors', [AfterCommitRecorderBehavior::class => []]);
+		$middleware = $this->createRestMiddleware(
+			$registry,
+			$this->createItems($registry, $database),
+			services: [AfterCommitRecorderBehavior::class => $recorder],
+		);
 
 		$response = $this->sendJson($middleware, 'POST', '/items/asset', [
 			['title' => 'Allowed parent', 'attachments' => [['title' => 'First child']]],
@@ -124,7 +112,7 @@ final class RestApiMutationSecurityTest extends TestCase
 		]);
 		$this->assertSame(400, $response->getStatusCode(), (string) $response->getBody());
 		$this->assertSame('attachments.0.asset_id', $this->bodyOf($response)['errors'][0]['extensions']['field']);
-		$this->assertSame(0, $afterCalls);
+		$this->assertSame(0, $recorder->count);
 		$parents = $this->respond($middleware, new ServerRequest(uri: '/items/asset'));
 		$children = $this->respond($middleware, new ServerRequest(uri: '/items/attachment'));
 		$this->assertSame([1], array_column($this->bodyOf($parents)['data'], 'id'));
@@ -149,31 +137,48 @@ final class RestApiMutationSecurityTest extends TestCase
 	{
 		[$registry, $database] = $this->assetFixtures();
 		$uploads = 0;
-		RestHooks::for($registry->getCollection('asset'))
-			->on('create.before', static fn (ItemCreating $event) => $event->forbid(), 100)
-			->on('update.before', static fn (ItemUpdating $event) => $event->forbid(), 100)
-			->on('file.upload', static function () use (&$uploads): void {
-				++$uploads;
-			});
-		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$registry->getCollection('asset')->metadata('overnight.policy', DenyAssetWritesPolicy::class);
+		$dispatcher = new class ($uploads) implements EventDispatcherInterface {
+			public function __construct(private int &$uploads)
+			{
+			}
+
+			public function dispatch(object $event): object
+			{
+				if ($event instanceof FileUpload) {
+					++$this->uploads;
+				}
+
+				return $event;
+			}
+		};
+		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database), eventDispatcher: $dispatcher);
 
 		$upload = new UploadedFile((new StreamFactory())->createStream('document'), 8, UPLOAD_ERR_OK, 'document.txt');
 		$request = (new ServerRequest(uri: '/items/asset', method: 'POST', headers: [
 			'Content-Type' => 'multipart/form-data; boundary=sample',
 		]))->withParsedBody(['data' => '{"title":"Document"}'])->withUploadedFiles(['file_id' => $upload]);
-		$this->assertSame(403, $this->respond($middleware, $request)->getStatusCode());
+		$this->assertSame(401, $this->respond($middleware, $request)->getStatusCode());
 		$this->assertSame(0, $uploads);
 
 		$request = new ServerRequest(uri: '/items/asset/27', method: 'PATCH', headers: ['If-Match' => 'W/"previous"']);
-		$this->assertSame(403, $this->respond($middleware, $request)->getStatusCode());
+		$this->assertSame(401, $this->respond($middleware, $request)->getStatusCode());
 	}
 
 	public function testRawMultipartPatchPreservesJsonFieldsAndUploadedFiles(): void
 	{
 		[$registry, $database] = $this->assetFixtures();
-		RestHooks::for($registry->getCollection('asset'))
-			->on('file.upload', static fn (FileUpload $event) => $event->setStoredValue(42));
-		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$dispatcher = new class () implements EventDispatcherInterface {
+			public function dispatch(object $event): object
+			{
+				if ($event instanceof FileUpload) {
+					$event->setStoredValue(42);
+				}
+
+				return $event;
+			}
+		};
+		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database), eventDispatcher: $dispatcher);
 		$multipart = "--sample\r\n"
 			. "Content-Disposition: form-data; name=\"data\"\r\n\r\n"
 			. "{\"title\":\"Updated\",\"id\":99}\r\n"
@@ -210,51 +215,47 @@ final class RestApiMutationSecurityTest extends TestCase
 		$this->assertSame(200, $this->respond($mounted, new ServerRequest(uri: '/asset/1'))->getStatusCode());
 	}
 
-	public function testNestedCreatesValidateAndExposePersistedKeyToAfterHooks(): void
+	public function testNestedCreatesValidateAndExposePersistedKeyToAfterCommit(): void
 	{
 		[$registry, $database] = $this->assetFixtures();
-		$seen = [];
-		RestHooks::for($registry->getCollection('attachment'))
-			->on('create.before', static fn (ItemCreating $event) => $event->getState()->setMetadata('origin', 'upload'))
-			->on('create.after', static function (ItemCreated $event) use (&$seen): void {
-				$state = $event->getState();
-				$seen[] = [$state->isReady(), $state->getKey()?->getValue(), $event->getRow()['title'], $state->getMetadata('origin')];
-			});
-		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$recorder = new AfterCommitRecorderBehavior();
+		$registry->getCollection('attachment')->metadata('overnight.behaviors', [AfterCommitRecorderBehavior::class => []]);
+		$middleware = $this->createRestMiddleware(
+			$registry,
+			$this->createItems($registry, $database),
+			services: [AfterCommitRecorderBehavior::class => $recorder],
+		);
 
 		$invalid = $this->sendJson($middleware, 'POST', '/items/asset', ['title' => 'Owner', 'attachments' => [['title' => '']]]);
 		$this->assertSame(400, $invalid->getStatusCode(), (string) $invalid->getBody());
 		$this->assertSame('attachments.0.title', $this->bodyOf($invalid)['errors'][0]['extensions']['field']);
-		$this->assertSame([], $seen);
+		$this->assertSame([], $recorder->writes);
 
 		$valid = $this->sendJson($middleware, 'POST', '/items/asset', [
 			'title' => 'Owner',
 			'attachments' => [['title' => 'Attachment']],
 		]);
 		$this->assertSame(200, $valid->getStatusCode(), (string) $valid->getBody());
-		$this->assertSame([[true, 1, 'Attachment', 'upload']], $seen);
+		$this->assertCount(1, $recorder->writes);
+		$this->assertSame(1, $recorder->writes[0]->getKey()?->getValue());
+		$this->assertSame('Attachment', $recorder->writes[0]->values['title']);
 
 		$partial = $this->sendJson($middleware, 'PATCH', '/items/asset/2', ['attachments' => [['id' => 1]]]);
 		$this->assertSame(200, $partial->getStatusCode(), (string) $partial->getBody());
 	}
 
-	public function testRootHooksKeepTypedStateAndMetadataAcrossPersistence(): void
+	public function testTransformReceivesTypedValuesBeforeFlush(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$database = $this->createFullDatabase();
-		$beforeState = null;
-		RestHooks::for($registry->getCollection('post'))
-			->on('create.before', function (ItemCreating $event) use (&$beforeState): void {
-				$beforeState = $event->getState();
-				$this->assertInstanceOf(DateTimeImmutable::class, $beforeState->getValue('created_at'));
-				$beforeState->setMetadata('origin', 'api');
-			})
-			->on('create.after', function (ItemCreated $event) use (&$beforeState): void {
-				$this->assertSame($beforeState, $event->getState());
-				$this->assertSame('api', $event->getState()->getMetadata('origin'));
-			});
-		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
+		$observer = new TypedCreatedAtObserverBehavior();
+		$registry->getCollection('post')->metadata('overnight.behaviors', [TypedCreatedAtObserverBehavior::class => []]);
+		$middleware = $this->createRestMiddleware(
+			$registry,
+			$this->createItems($registry, $database),
+			services: [TypedCreatedAtObserverBehavior::class => $observer],
+		);
 
 		$response = $this->sendJson($middleware, 'POST', '/items/post', [
 			'user_id' => 1,
@@ -263,7 +264,7 @@ final class RestApiMutationSecurityTest extends TestCase
 		]);
 
 		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
-		$this->assertNotNull($beforeState);
+		$this->assertInstanceOf(DateTimeImmutable::class, $observer->seenCreatedAt);
 	}
 
 	public function testBatchLimitsAndElementTypesAreCheckedBeforeWrites(): void
@@ -319,18 +320,12 @@ final class RestApiMutationSecurityTest extends TestCase
 		$this->assertSame('INVALID_PRIMARY_KEY', $this->bodyOf($response)['errors'][0]['extensions']['code']);
 	}
 
-	public function testListTotalCountPreservesHookScopeAndNestedAliasesKeepTheirParents(): void
+	public function testListTotalCountPreservesPolicyScopeAndNestedAliasesKeepTheirParents(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$database = $this->createFullDatabase();
-		RestHooks::for($registry->getCollection('user'))
-			->on('list', static function (ItemList $event): void {
-				$query = $event->getQuery()->copy();
-				$query->where(x()->lte($query->field('id'), 2));
-				$event->setQuery($query);
-				$event->allow();
-			});
+		$registry->getCollection('user')->metadata('overnight.policy', FirstTwoUsersPolicy::class);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
 		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
 			'fields' => 'id,articles.id,articles.replies.id',
@@ -355,42 +350,12 @@ final class RestApiMutationSecurityTest extends TestCase
 		$this->assertSame($articles, $this->bodyOf($single)['data']['articles']);
 	}
 
-	public function testListTotalCountPreservesInPlaceHookScope(): void
+	public function testListTotalCountPreservesPolicyScopeWithRelationExistsFilter(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$database = $this->createFullDatabase();
-		RestHooks::for($registry->getCollection('user'))
-			->on('list', static function (ItemList $event): void {
-				$query = $event->getQuery();
-				$query->where(x()->lte($query->field('id'), 2));
-				$event->allow();
-			});
-		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
-		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
-			'filter' => ['id' => ['_eq' => 1]],
-			'meta' => 'total_count,filter_count',
-		]);
-
-		$response = $this->respond($middleware, $request);
-		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
-		$body = $this->bodyOf($response);
-		$this->assertSame(['total_count' => 2, 'filter_count' => 1], $body['meta']);
-		$this->assertSame([1], array_column($body['data'], 'id'));
-	}
-
-	public function testListTotalCountPreservesCopiedQueryHookWithRelationExistsFilter(): void
-	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$database = $this->createFullDatabase();
-		RestHooks::for($registry->getCollection('user'))
-			->on('list', static function (ItemList $event): void {
-				$query = $event->getQuery()->copy();
-				$query->where(x()->lte($query->field('id'), 2));
-				$event->setQuery($query);
-				$event->allow();
-			});
+		$registry->getCollection('user')->metadata('overnight.policy', FirstTwoUsersPolicy::class);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
 		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
 			'filter' => ['posts.tags.name' => ['_eq' => 'PHP']],
@@ -404,71 +369,12 @@ final class RestApiMutationSecurityTest extends TestCase
 		$this->assertSame([1], array_column($body['data'], 'id'));
 	}
 
-	public function testListTotalCountPreservesBrandNewHookQueryConditions(): void
+	public function testListTotalCountPreservesBehaviorScopeWithSearchAndParserTagsDeepConditions(): void
 	{
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$database = $this->createFullDatabase();
-		$items = $this->createItems($registry, $database);
-		$runtime = $this->runtimeForItems($items);
-		$collection = $registry->getCollection('user');
-		RestHooks::for($collection)
-			->on('list', static function (ItemList $event) use ($runtime, $collection): void {
-				$replacement = $runtime->query($collection);
-				$replacement->where(x()->lte($replacement->field('id'), 2));
-				$event->setQuery($replacement);
-				$event->allow();
-			});
-		$middleware = $this->createRestMiddleware($registry, $items);
-		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
-			'filter' => ['id' => ['_eq' => 3]],
-			'meta' => 'total_count,filter_count',
-		]);
-
-		$response = $this->respond($middleware, $request);
-		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
-		$body = $this->bodyOf($response);
-		$this->assertSame(['total_count' => 2, 'filter_count' => 2], $body['meta']);
-		$this->assertSame([1, 2], array_column($body['data'], 'id'));
-	}
-
-	public function testListTotalCountPreservesHookPredicateIdenticalToRequestFilter(): void
-	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$database = $this->createFullDatabase();
-		RestHooks::for($registry->getCollection('user'))
-			->on('list', static function (ItemList $event): void {
-				$query = $event->getQuery()->copy();
-				$query->where(x()->eq($query->field('id'), 1));
-				$event->setQuery($query);
-				$event->allow();
-			});
-		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
-		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
-			'filter' => ['id' => ['_eq' => 1]],
-			'meta' => 'total_count,filter_count',
-		]);
-
-		$response = $this->respond($middleware, $request);
-		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
-		$body = $this->bodyOf($response);
-		$this->assertSame(['total_count' => 1, 'filter_count' => 1], $body['meta']);
-		$this->assertSame([1], array_column($body['data'], 'id'));
-	}
-
-	public function testListTotalCountStripsSearchAndParserTagsDeepRelationConditions(): void
-	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$database = $this->createFullDatabase();
-		RestHooks::for($registry->getCollection('user'))
-			->on('list', static function (ItemList $event): void {
-				$query = $event->getQuery()->copy();
-				$query->whereTagged('scope.app.active', x()->lte($query->field('id'), 2));
-				$event->setQuery($query);
-				$event->allow();
-			});
+		$registry->getCollection('user')->metadata('overnight.behaviors', [FirstTwoUsersScopeBehavior::class => []]);
 
 		$runtime = $this->createDataRuntime($database);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
@@ -565,5 +471,101 @@ final class RestApiMutationSecurityTest extends TestCase
 	private function bodyOf(ResponseInterface $response): array
 	{
 		return json_decode((string) $response->getBody(), true, flags: JSON_THROW_ON_ERROR);
+	}
+}
+
+final class ProtectAssetOneDeletePolicy extends AbstractPolicy
+{
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function create(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function update(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function delete(OperationContext $context): bool
+	{
+		return (int) $context->key?->getValue() !== 1;
+	}
+}
+
+final class DenyAssetWritesPolicy extends AbstractPolicy
+{
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function delete(OperationContext $context): bool
+	{
+		return true;
+	}
+}
+
+final class FirstTwoUsersPolicy extends AbstractPolicy
+{
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function scope(mixed $user, ScopeContext $scope): ?Scope
+	{
+		return new Scope('first_two', static fn (FieldSourceInterface $row) => x()->lte($row->field('id'), 2));
+	}
+}
+
+final class FirstTwoUsersScopeBehavior extends Behavior
+{
+	public function scope(mixed $user, ScopeContext $scope, array $options): ?Scope
+	{
+		return new Scope('first_two', static fn (FieldSourceInterface $row) => x()->lte($row->field('id'), 2));
+	}
+}
+
+final class AfterCommitRecorderBehavior extends Behavior
+{
+	public int $count = 0;
+
+	/** @var list<ExecutedWrite> */
+	public array $writes = [];
+
+	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void
+	{
+		++$this->count;
+		$this->writes[] = $write;
+	}
+}
+
+final class TypedCreatedAtObserverBehavior extends Behavior
+{
+	public mixed $seenCreatedAt = null;
+
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	{
+		$this->seenCreatedAt = $draft->get($id)->values['created_at'] ?? null;
 	}
 }

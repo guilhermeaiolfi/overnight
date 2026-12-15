@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Mutation;
 
+use DateTimeInterface;
+use ON\Auth\Action;
+use ON\Auth\PolicyGate;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\HasManyRelation;
@@ -15,6 +18,7 @@ use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationEditor;
 use ON\Data\ORM\Session;
+use ON\DataIntegration\OperationContext;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Mutation\Payload\DirectusMutation;
 use ON\RestApi\Mutation\Payload\PayloadPath;
@@ -24,12 +28,12 @@ use ON\RestApi\Mutation\Payload\ToManyExplicitMutation;
 use ON\RestApi\Mutation\Payload\ToManyImplicitMutation;
 use ON\RestApi\Mutation\Payload\ToOneKind;
 use ON\RestApi\Mutation\Payload\ToOneMutation;
-use ON\RestApi\Repository\ItemRepositoryInterface;
 use ON\RestApi\Support\PrimaryKey;
 use Psr\Http\Message\UploadedFileInterface;
 
 /**
- * Binds Directus-normalized mutations onto ON\Data Session save intents and RelationEditor edits.
+ * Binds Directus-normalized mutations onto ON\Data Session save intents and RelationEditor edits,
+ * enforcing collection policies and planned query scopes at every node.
  */
 final class DirectusMutationBinder
 {
@@ -43,16 +47,12 @@ final class DirectusMutationBinder
 	private array $pendingRemovedIdentities = [];
 
 	public function __construct(
-		private readonly ItemRepositoryInterface $items,
-		DataRuntime|MutationSchemaFactory $runtimeOrSchemas,
-		SessionFactory|RelationBaselineReader|null $sessionsOrBaselines = null,
+		private readonly DataRuntime $runtime,
+		?MutationSchemaFactory $schemas = null,
+		?RelationBaselineReader $baselines = null,
 	) {
-		$this->schemas = $runtimeOrSchemas instanceof MutationSchemaFactory
-			? $runtimeOrSchemas
-			: new MutationSchemaFactory($runtimeOrSchemas, $items);
-		$this->baselines = $sessionsOrBaselines instanceof RelationBaselineReader
-			? $sessionsOrBaselines
-			: new RelationBaselineReader($items);
+		$this->schemas = $schemas ?? new MutationSchemaFactory($runtime);
+		$this->baselines = $baselines ?? new RelationBaselineReader($runtime);
 	}
 
 	public function resetLookupCache(): void
@@ -79,23 +79,54 @@ final class DirectusMutationBinder
 		return array_replace($values, $typed);
 	}
 
+	/** @return array<string, mixed>|null */
+	public function findExistingRow(CollectionInterface $collection, Key $identity, DataRuntime $scopedRuntime): ?array
+	{
+		return $this->findRow($collection, $identity, $scopedRuntime);
+	}
+
+	/**
+	 * @param array<string, mixed> $submittedValues
+	 */
 	public function bindCreate(
 		Session $session,
 		CollectionInterface $collection,
 		DirectusMutation $mutation,
-		?BoundItemState $state = null,
+		DataRuntime $scopedRuntime,
+		?OperationContext $authorizedContext = null,
+		?PolicyGate $authorization = null,
 		bool $valuesArePhp = false,
+		array $submittedValues = [],
 	): BoundMutation {
-		return $this->bindRoot($session, $collection, $mutation, 'create', null, $state, $valuesArePhp);
+		return $this->bindRoot(
+			$session,
+			$collection,
+			$mutation,
+			'create',
+			null,
+			$scopedRuntime,
+			$authorizedContext,
+			$authorization,
+			$valuesArePhp,
+			$submittedValues,
+		);
 	}
 
+	/**
+	 * @param array<string, mixed> $submittedValues
+	 * @param (callable(CollectionInterface, Key, array<string, mixed>): void)|null $checkPrecondition
+	 */
 	public function bindUpdate(
 		Session $session,
 		CollectionInterface $collection,
 		DirectusMutation $mutation,
 		Key|string|int $identity,
-		?BoundItemState $state = null,
+		DataRuntime $scopedRuntime,
+		?OperationContext $authorizedContext = null,
+		?PolicyGate $authorization = null,
 		bool $valuesArePhp = false,
+		array $submittedValues = [],
+		?callable $checkPrecondition = null,
 	): BoundMutation {
 		return $this->bindRoot(
 			$session,
@@ -103,31 +134,58 @@ final class DirectusMutationBinder
 			$mutation,
 			'update',
 			$identity instanceof Key ? $identity : PrimaryKey::of($collection)->getValue($identity),
-			$state,
+			$scopedRuntime,
+			$authorizedContext,
+			$authorization,
 			$valuesArePhp,
+			$submittedValues,
+			$checkPrecondition,
 		);
 	}
 
+	/**
+	 * @param (callable(CollectionInterface, Key, array<string, mixed>): void)|null $checkPrecondition
+	 */
 	public function bindDelete(
 		Session $session,
 		CollectionInterface $collection,
 		Key|string|int $identity,
-		?BoundItemState $state = null,
+		DataRuntime $scopedRuntime,
+		?callable $checkPrecondition = null,
 	): BoundMutation {
 		$key = $identity instanceof Key ? $identity : PrimaryKey::of($collection)->getValue($identity);
-		$previous = $this->findRow($collection, $key) ?? throw RestApiError::notFound();
+		$previous = $this->findRow($collection, $key, $scopedRuntime) ?? throw RestApiError::notFound();
+		if ($checkPrecondition !== null) {
+			$checkPrecondition($collection, $key, $previous);
+		}
 
-		return $this->stageRow($session, $collection, new DirectusMutation([]), 'delete', $key, $previous, state: $state);
+		return $this->stageRow(
+			$session,
+			$collection,
+			new DirectusMutation([]),
+			'delete',
+			$key,
+			$previous,
+			$scopedRuntime,
+		);
 	}
 
+	/**
+	 * @param array<string, mixed> $submittedValues
+	 * @param (callable(CollectionInterface, Key, array<string, mixed>): void)|null $checkPrecondition
+	 */
 	private function bindRoot(
 		Session $session,
 		CollectionInterface $collection,
 		DirectusMutation $mutation,
 		string $operation,
 		?Key $identity,
-		?BoundItemState $state,
+		DataRuntime $scopedRuntime,
+		?OperationContext $authorizedContext,
+		?PolicyGate $authorization,
 		bool $valuesArePhp,
+		array $submittedValues,
+		?callable $checkPrecondition = null,
 	): BoundMutation {
 		$primaryKey = PrimaryKey::of($collection);
 		$values = $operation === 'update' ? $primaryKey->withoutFields($mutation->values) : $mutation->values;
@@ -144,8 +202,12 @@ final class DirectusMutationBinder
 		if ($operation === 'create') {
 			$identity = $primaryKey->extractFromInput($values);
 		} else {
-			$previous = ($identity === null ? null : $this->findRow($collection, $identity))
+			$previous = ($identity === null ? null : $this->findRow($collection, $identity, $scopedRuntime))
 				?? throw RestApiError::notFound();
+			if ($checkPrecondition !== null) {
+				assert($identity instanceof Key);
+				$checkPrecondition($collection, $identity, $previous);
+			}
 		}
 
 		return $this->stageRow(
@@ -155,14 +217,16 @@ final class DirectusMutationBinder
 			$operation,
 			$identity,
 			$previous,
-			state: $state,
+			$scopedRuntime,
+			authorizedContext: $authorizedContext,
+			authorization: $authorization,
+			submittedValues: $submittedValues,
 		);
 	}
 
 	/**
 	 * @param array<string, mixed>|null $previous
 	 * @param array<string, mixed> $submittedValues
-	 * @param array<string, array{RecordState, string}> $parentKeys
 	 */
 	private function stageRow(
 		Session $session,
@@ -171,72 +235,73 @@ final class DirectusMutationBinder
 		string $operation,
 		?Key $identity,
 		?array $previous,
+		DataRuntime $scopedRuntime,
 		?object $representation = null,
-		?BoundItemState $state = null,
+		?OperationContext $authorizedContext = null,
+		?PolicyGate $authorization = null,
 		array $submittedValues = [],
-		array $parentKeys = [],
 	): BoundMutation {
 		$creating = $operation === 'create';
 		$deleting = $operation === 'delete';
 		$fields = array_map('strval', array_keys($mutation->values));
-		$fieldPaths = array_combine($fields, $fields);
 
 		if ($creating) {
 			$seed = $mutation->values + ($identity?->getValues() ?? []);
 			$representation = (object) $seed;
-			$session->create($representation, $this->schemas->projectFields($collection, array_keys($seed)));
+			$session->create($representation, $this->schemas->projectFields($collection, array_keys($seed), $scopedRuntime));
 			$session->sync($representation);
+			$record = $session->getRepresentations()->get($representation)?->getSingleRecord()
+				?? throw RestApiError::validationFailed(['_root' => ['Unable to resolve Session record for mutation binding.']]);
 		} else {
 			assert($identity !== null);
 			if ($operation === 'reference') {
 				$representation ??= $session->identify($collection, $identity);
 			} else {
-				$representation ??= $this->schemas->loadWritable($session, $collection, $identity, $deleting ? null : $fields);
-				if ($deleting) {
-					$session->remove($representation);
-					$this->pendingRemovedIdentities[$this->identityCacheKey($collection, $identity)] = true;
+				$representation ??= $this->schemas->loadWritable(
+					$session,
+					$collection,
+					$identity,
+					$deleting ? null : $fields,
+					$scopedRuntime,
+				);
+			}
+			$record = $session->getRepresentations()->get($representation)?->getSingleRecord()
+				?? throw RestApiError::validationFailed(['_root' => ['Unable to resolve Session record for mutation binding.']]);
+			if ($previous !== null) {
+				$record->mergeCleanValues($previous);
+			}
+			if ($deleting) {
+				$session->remove($representation);
+				$this->pendingRemovedIdentities[$this->identityCacheKey($collection, $identity)] = true;
+			} elseif ($operation === 'update') {
+				foreach ($mutation->values as $field => $value) {
+					$name = (string) $field;
+					if ($collection->hasField($name)) {
+						$representation->{$name} = $value;
+					}
 				}
 			}
-		}
-
-		$record = $session->getRepresentations()->get($representation)?->getSingleRecord()
-			?? throw RestApiError::validationFailed(['_root' => ['Unable to resolve Session record for mutation binding.']]);
-		if ($previous !== null) {
-			$record->mergeCleanValues($previous);
-		}
-
-		$values = $deleting ? $previous : $mutation->values;
-		assert($values !== null);
-		if ($state === null) {
-			$state = new BoundItemState(
-				$collection,
-				$representation,
-				$values,
-				$previous,
-				! $creating,
-				$mutation->path,
-				$fieldPaths,
-				identityMutable: $creating,
-				creating: $creating,
-			);
-		} else {
-			$state->attachRepresentation($representation, $values, $previous, $fieldPaths);
 		}
 
 		$bound = new BoundMutation(
 			operation: $operation,
 			collection: $collection,
 			representation: $representation,
-			state: $state,
 			mutation: $mutation,
 			identity: $identity,
 			path: $mutation->path,
 			rootRecord: $record,
 			submittedValues: $submittedValues,
-			parentKeys: $parentKeys,
 		);
 		if ($mutation->relations !== []) {
-			$bound->related = $this->bindRelations($session, $record, $mutation->relations);
+			$bound->related = $this->bindRelations(
+				$session,
+				$record,
+				$mutation->relations,
+				$scopedRuntime,
+				$authorizedContext,
+				$authorization,
+			);
 		}
 
 		return $bound;
@@ -246,8 +311,14 @@ final class DirectusMutationBinder
 	 * @param list<RelationMutation> $relations
 	 * @return list<BoundMutation>
 	 */
-	private function bindRelations(Session $session, RecordState $ownerRecord, array $relations): array
-	{
+	private function bindRelations(
+		Session $session,
+		RecordState $ownerRecord,
+		array $relations,
+		DataRuntime $scopedRuntime,
+		?OperationContext $ownerContext,
+		?PolicyGate $authorization,
+	): array {
 		$bound = [];
 		foreach ($relations as $mutation) {
 			if ($mutation->relation()->getCollection()->isHidden()) {
@@ -255,9 +326,9 @@ final class DirectusMutationBinder
 			}
 
 			$children = match (true) {
-				$mutation instanceof ToOneMutation => $this->bindToOne($session, $ownerRecord, $mutation),
-				$mutation instanceof ToManyImplicitMutation => $this->bindToManyImplicit($session, $ownerRecord, $mutation),
-				$mutation instanceof ToManyExplicitMutation => $this->bindToManyExplicit($session, $ownerRecord, $mutation),
+				$mutation instanceof ToOneMutation => $this->bindToOne($session, $ownerRecord, $mutation, $scopedRuntime, $ownerContext, $authorization),
+				$mutation instanceof ToManyImplicitMutation => $this->bindToManyImplicit($session, $ownerRecord, $mutation, $scopedRuntime, $ownerContext, $authorization),
+				$mutation instanceof ToManyExplicitMutation => $this->bindToManyExplicit($session, $ownerRecord, $mutation, $scopedRuntime, $ownerContext, $authorization),
 				default => [],
 			};
 			array_push($bound, ...$children);
@@ -267,12 +338,18 @@ final class DirectusMutationBinder
 	}
 
 	/** @return list<BoundMutation> */
-	private function bindToOne(Session $session, RecordState $ownerRecord, ToOneMutation $mutation): array
-	{
+	private function bindToOne(
+		Session $session,
+		RecordState $ownerRecord,
+		ToOneMutation $mutation,
+		DataRuntime $scopedRuntime,
+		?OperationContext $ownerContext,
+		?PolicyGate $authorization,
+	): array {
 		$mutation->assertValid();
 		$relation = $mutation->relation();
 		$baseline = $relation instanceof HasOneRelation
-			? $this->baselines->seed($session, $ownerRecord, $relation)
+			? $this->baselines->seed($session, $ownerRecord, $relation, $scopedRuntime)
 			: RelationBaseline::empty();
 		$editor = $session->relation($ownerRecord, $relation->getName());
 		$removedBefore = $this->removedHashes($editor);
@@ -280,7 +357,7 @@ final class DirectusMutationBinder
 		if ($mutation->kind === ToOneKind::Clear) {
 			$editor->clear();
 
-			return $this->stageUnlinked($session, $relation, $editor, $removedBefore, $mutation->path());
+			return $this->stageUnlinked($session, $relation, $editor, $removedBefore, $mutation->path(), $scopedRuntime, $ownerContext, $authorization);
 		}
 
 		$item = $mutation->item ?? ($mutation->identity !== null
@@ -292,31 +369,39 @@ final class DirectusMutationBinder
 
 		[$target, $child] = $this->bindItem(
 			$session,
-			$ownerRecord,
 			$relation,
 			$item,
 			$baseline,
 			$mutation->item === null ? 'assign' : 'reference',
+			$scopedRuntime,
+			$ownerContext,
+			$authorization,
 		);
 		$editor->set($target);
 
 		return [
 			...($child === null ? [] : [$child]),
-			...$this->stageUnlinked($session, $relation, $editor, $removedBefore, $mutation->path()),
+			...$this->stageUnlinked($session, $relation, $editor, $removedBefore, $mutation->path(), $scopedRuntime, $ownerContext, $authorization),
 		];
 	}
 
 	/** @return list<BoundMutation> */
-	private function bindToManyImplicit(Session $session, RecordState $ownerRecord, ToManyImplicitMutation $mutation): array
-	{
+	private function bindToManyImplicit(
+		Session $session,
+		RecordState $ownerRecord,
+		ToManyImplicitMutation $mutation,
+		DataRuntime $scopedRuntime,
+		?OperationContext $ownerContext,
+		?PolicyGate $authorization,
+	): array {
 		$relation = $mutation->relation();
-		$baseline = $this->baselines->seed($session, $ownerRecord, $relation);
+		$baseline = $this->baselines->seed($session, $ownerRecord, $relation, $scopedRuntime);
 		$editor = $session->relation($ownerRecord, $relation->getName());
 		$removedBefore = $this->removedHashes($editor);
 
 		$targets = $bound = [];
 		foreach ($mutation->items as $item) {
-			[$target, $child] = $this->bindItem($session, $ownerRecord, $relation, $item, $baseline, 'reference');
+			[$target, $child] = $this->bindItem($session, $relation, $item, $baseline, 'reference', $scopedRuntime, $ownerContext, $authorization);
 			$targets[] = $target;
 			if ($child !== null) {
 				$bound[] = $child;
@@ -327,40 +412,47 @@ final class DirectusMutationBinder
 
 		return [
 			...$bound,
-			...$this->stageUnlinked($session, $relation, $editor, $removedBefore, $mutation->path()),
+			...$this->stageUnlinked($session, $relation, $editor, $removedBefore, $mutation->path(), $scopedRuntime, $ownerContext, $authorization),
 		];
 	}
 
 	/** @return list<BoundMutation> */
-	private function bindToManyExplicit(Session $session, RecordState $ownerRecord, ToManyExplicitMutation $mutation): array
-	{
+	private function bindToManyExplicit(
+		Session $session,
+		RecordState $ownerRecord,
+		ToManyExplicitMutation $mutation,
+		DataRuntime $scopedRuntime,
+		?OperationContext $ownerContext,
+		?PolicyGate $authorization,
+	): array {
 		$relation = $mutation->relation();
 		$collection = $relation->getCollection();
 		$baseline = ($mutation->update !== [] || $mutation->delete !== [])
-			? $this->baselines->loadToMany($session, $ownerRecord, $relation)
+			? $this->baselines->loadToMany($session, $ownerRecord, $relation, $scopedRuntime)
 			: RelationBaseline::empty();
 		$editor = $session->relation($ownerRecord, $relation->getName());
 		$bound = [];
 
 		foreach ($mutation->create as $item) {
-			[$target, $child] = $this->bindItem($session, $ownerRecord, $relation, $item, RelationBaseline::empty(), 'create');
+			[$target, $child] = $this->bindItem($session, $relation, $item, RelationBaseline::empty(), 'create', $scopedRuntime, $ownerContext, $authorization);
 			$editor->attach($target);
 			assert($child instanceof BoundMutation);
 			$bound[] = $child;
 		}
 
 		foreach ($mutation->update as $item) {
-			$this->assertInRelationScope($baseline, $item->identity, $relation, $item->path, 'update');
-			[, $child] = $this->bindItem($session, $ownerRecord, $relation, $item, $baseline, 'update', allowUpsert: false, allowSilentRef: false);
+			$this->assertInRelationScope($baseline, $item->identity, $relation, $item->path, 'update', $scopedRuntime);
+			[, $child] = $this->bindItem($session, $relation, $item, $baseline, 'update', $scopedRuntime, $ownerContext, $authorization, allowUpsert: false, allowSilentRef: false);
 			assert($child instanceof BoundMutation);
 			$bound[] = $child;
 		}
 
 		foreach ($mutation->delete as $index => $key) {
 			$path = $mutation->path()->append('delete')->append((int) $index);
-			$this->assertInRelationScope($baseline, $key, $relation, $path, 'delete');
-			$previous = $this->findRow($collection, $key) ?? throw $this->relatedNotFound($relation, $key, $path, 'delete');
-			$bound[] = $this->stageRow($session, $collection, new DirectusMutation([], path: $path), 'delete', $key, $previous);
+			$this->assertInRelationScope($baseline, $key, $relation, $path, 'delete', $scopedRuntime);
+			$this->authorizeChild($collection, Action::Delete, $key, [], $ownerContext, $relation->getName(), $authorization);
+			$previous = $this->findRow($collection, $key, $scopedRuntime) ?? throw $this->relatedNotFound($relation, $key, $path, 'delete');
+			$bound[] = $this->stageRow($session, $collection, new DirectusMutation([], path: $path), 'delete', $key, $previous, $scopedRuntime);
 		}
 
 		return $bound;
@@ -371,11 +463,13 @@ final class DirectusMutationBinder
 	 */
 	private function bindItem(
 		Session $session,
-		RecordState $ownerRecord,
 		RelationInterface $relation,
 		RelatedItemInput $item,
 		RelationBaseline $baseline,
 		string $notFoundOp,
+		DataRuntime $scopedRuntime,
+		?OperationContext $ownerContext,
+		?PolicyGate $authorization,
 		bool $allowUpsert = true,
 		bool $allowSilentRef = true,
 	): array {
@@ -395,14 +489,26 @@ final class DirectusMutationBinder
 				return [$record, null];
 			}
 
+			$childContext = $this->authorizeChild(
+				$collection,
+				Action::Update,
+				$identity,
+				$this->relationDataKeys($item->relations),
+				$ownerContext,
+				$relation->getName(),
+				$authorization,
+			);
 			$child = $this->stageRow(
 				$session,
 				$collection,
 				new DirectusMutation([], $item->relations, $item->path),
 				'reference',
 				$identity,
-				$this->findRow($collection, $identity),
+				$this->findRow($collection, $identity, $scopedRuntime),
+				$scopedRuntime,
 				representation: $baseline->find($identity) ?? $session->identify($collection, $identity),
+				authorizedContext: $childContext,
+				authorization: $authorization,
 			);
 
 			return [$record, $child];
@@ -412,7 +518,7 @@ final class DirectusMutationBinder
 		$previous = null;
 		if (! $creating) {
 			assert($identity !== null);
-			$previous = $this->findRow($collection, $identity);
+			$previous = $this->findRow($collection, $identity, $scopedRuntime);
 			if ($previous === null) {
 				$creating = $allowUpsert
 					&& ($item->values !== [] || $item->relations !== [])
@@ -421,10 +527,20 @@ final class DirectusMutationBinder
 					throw $this->relatedNotFound($relation, $identity, $item->path, $notFoundOp);
 				}
 			} elseif ($allowSilentRef && $item->values === [] && ! $isTargetOwnedFk) {
+				$this->authorizeChild($collection, Action::Get, $identity, [], $ownerContext, $relation->getName(), $authorization);
 				if ($item->relations === []) {
 					return [$identity, null];
 				}
 
+				$childContext = $this->authorizeChild(
+					$collection,
+					Action::Update,
+					$identity,
+					$this->relationDataKeys($item->relations),
+					$ownerContext,
+					$relation->getName(),
+					$authorization,
+				);
 				$child = $this->stageRow(
 					$session,
 					$collection,
@@ -432,7 +548,10 @@ final class DirectusMutationBinder
 					'reference',
 					$identity,
 					$previous,
+					$scopedRuntime,
 					representation: $session->identify($collection, $identity),
+					authorizedContext: $childContext,
+					authorization: $authorization,
 				);
 				assert($child->rootRecord instanceof RecordState);
 
@@ -440,19 +559,95 @@ final class DirectusMutationBinder
 			}
 		}
 
+		$action = $creating ? Action::Create : Action::Update;
+		$phpValues = $this->schemas->toPhpValues($collection, $item->values);
+		$childData = $phpValues + $this->relationDataKeys($item->relations);
+		if ($creating && $identity !== null) {
+			$childData += $identity->getValues();
+		}
+		if (! $creating && $isTargetOwnedFk && ! $baseline->contains($identity)) {
+			foreach ($relation->getOuterKeys() as $fkField) {
+				if (! array_key_exists($fkField, $childData)) {
+					$childData[$fkField] = null;
+				}
+			}
+		}
+		$childContext = $this->authorizeChild(
+			$collection,
+			$action,
+			$creating ? null : $identity,
+			$childData,
+			$ownerContext,
+			$relation->getName(),
+			$authorization,
+		);
+
+		$submittedDates = [];
+		foreach ($item->values as $field => $rawValue) {
+			if (is_string($rawValue) && ($phpValues[$field] ?? null) instanceof DateTimeInterface) {
+				$submittedDates[(string) $field] = ['raw' => $rawValue, 'php' => $phpValues[$field]];
+			}
+		}
+
 		$child = $this->stageRow(
 			$session,
 			$collection,
-			new DirectusMutation($this->schemas->toPhpValues($collection, $item->values), $item->relations, $item->path),
+			new DirectusMutation($phpValues, $item->relations, $item->path),
 			$creating ? 'create' : 'update',
 			$identity,
 			$previous,
-			submittedValues: $item->values,
-			parentKeys: $this->parentKeysFor($ownerRecord, $relation),
+			$scopedRuntime,
+			authorizedContext: $childContext,
+			authorization: $authorization,
+			submittedValues: $submittedDates,
 		);
 		assert($child->rootRecord instanceof RecordState);
 
 		return [$child->rootRecord, $child];
+	}
+
+	/**
+	 * @param array<string, mixed> $data
+	 */
+	private function authorizeChild(
+		CollectionInterface $collection,
+		Action $action,
+		?Key $key,
+		array $data,
+		?OperationContext $parent,
+		string $relationName,
+		?PolicyGate $authorization,
+	): ?OperationContext {
+		if ($authorization === null || $parent === null) {
+			return null;
+		}
+
+		$context = new OperationContext(
+			$collection,
+			$action,
+			$parent->user,
+			$key,
+			data: $data,
+			parent: $parent,
+			relation: $relationName,
+		);
+		$authorization->authorize($context);
+
+		return $context;
+	}
+
+	/**
+	 * @param list<RelationMutation> $relations
+	 * @return array<string, mixed>
+	 */
+	private function relationDataKeys(array $relations): array
+	{
+		$data = [];
+		foreach ($relations as $relation) {
+			$data[$relation->relation()->getName()] = [];
+		}
+
+		return $data;
 	}
 
 	/**
@@ -478,6 +673,9 @@ final class DirectusMutationBinder
 		RelationEditor $editor,
 		array $removedBefore,
 		PayloadPath $basePath,
+		DataRuntime $scopedRuntime,
+		?OperationContext $ownerContext,
+		?PolicyGate $authorization,
 	): array {
 		if (! $relation instanceof HasOneRelation && ! $relation instanceof HasManyRelation) {
 			return [];
@@ -496,10 +694,20 @@ final class DirectusMutationBinder
 				continue;
 			}
 			$key = $removedRecord->getKey();
-			$previous = $key === null ? null : $this->findRow($collection, $key);
+			$previous = $key === null ? null : $this->findRow($collection, $key, $scopedRuntime);
 			if ($key === null || $previous === null) {
 				continue;
 			}
+
+			$this->authorizeChild(
+				$collection,
+				$exclusive ? Action::Delete : Action::Update,
+				$key,
+				$exclusive ? [] : array_fill_keys($relation->getOuterKeys(), null),
+				$ownerContext,
+				$relation->getName(),
+				$authorization,
+			);
 
 			$bound[] = $this->stageRow(
 				$session,
@@ -508,24 +716,12 @@ final class DirectusMutationBinder
 				$exclusive ? 'delete' : 'update',
 				$key,
 				$previous,
+				$scopedRuntime,
 				representation: $session->identify($collection, $key),
 			);
 		}
 
 		return $bound;
-	}
-
-	/** @return array<string, array{RecordState, string}> */
-	private function parentKeysFor(RecordState $ownerRecord, RelationInterface $relation): array
-	{
-		$parentKeys = [];
-		if ($relation instanceof HasManyRelation || $relation instanceof HasOneRelation) {
-			foreach ($relation->getKeyPairing()->getPairs() as $pair) {
-				$parentKeys[$pair['right']] = [$ownerRecord, $pair['left']];
-			}
-		}
-
-		return $parentKeys;
 	}
 
 	private function assertInRelationScope(
@@ -534,6 +730,7 @@ final class DirectusMutationBinder
 		RelationInterface $relation,
 		PayloadPath $path,
 		string $operation,
+		DataRuntime $scopedRuntime,
 	): void {
 		if ($identity === null) {
 			throw RestApiError::validationFailed([$path->toString() => ['Related item identity is required.']]);
@@ -541,7 +738,7 @@ final class DirectusMutationBinder
 		if ($baseline->contains($identity)) {
 			return;
 		}
-		if ($this->findRow($relation->getCollection(), $identity) === null) {
+		if ($this->findRow($relation->getCollection(), $identity, $scopedRuntime) === null) {
 			throw $this->relatedNotFound($relation, $identity, $path, $operation);
 		}
 
@@ -566,7 +763,7 @@ final class DirectusMutationBinder
 	}
 
 	/** @return array<string, mixed>|null */
-	private function findRow(CollectionInterface $collection, Key $identity): ?array
+	private function findRow(CollectionInterface $collection, Key $identity, DataRuntime $scopedRuntime): ?array
 	{
 		$cacheKey = $this->identityCacheKey($collection, $identity);
 		if (isset($this->pendingRemovedIdentities[$cacheKey])) {
@@ -576,7 +773,7 @@ final class DirectusMutationBinder
 			return $this->identityLookupCache[$cacheKey];
 		}
 
-		return $this->identityLookupCache[$cacheKey] = $this->items->findByIdentity($collection, $identity);
+		return $this->identityLookupCache[$cacheKey] = $this->schemas->findByIdentity($collection, $identity, $scopedRuntime);
 	}
 
 	private function identityCacheKey(CollectionInterface $collection, Key $identity): string

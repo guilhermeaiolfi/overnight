@@ -32,7 +32,11 @@ final class RestApiExecutor implements RestApiExecutorInterface
 		$this->ensureActivated();
 
 		if (is_string($action)) {
-			$action = $this->container->get($this->resolveActionClass($action));
+			[$actionClass, $registeredOptions] = $this->resolveAction($action);
+			if ($registeredOptions !== []) {
+				$options = ($options ?? []) + $registeredOptions;
+			}
+			$action = $this->container->get($actionClass);
 		}
 
 		return $this->container->get(ExecutorInterface::class)->execute($action, [
@@ -72,18 +76,23 @@ final class RestApiExecutor implements RestApiExecutorInterface
 		}
 	}
 
-	private function resolveActionClass(string $action): string
+	/**
+	 * @return array{0: string, 1: array<string, mixed>}
+	 */
+	private function resolveAction(string $action): array
 	{
 		if (class_exists($action)) {
-			return $action;
+			return [$action, []];
 		}
 
 		foreach ($this->config->get('actions', []) as $registeredAction) {
 			if (($registeredAction['name'] ?? null) === $action) {
-				return $registeredAction['action'];
+				$registeredOptions = is_array($registeredAction['options'] ?? null) ? $registeredAction['options'] : [];
+
+				return [$registeredAction['action'], $registeredOptions];
 			}
 		}
 
-		return $action;
+		return [$action, []];
 	}
 }

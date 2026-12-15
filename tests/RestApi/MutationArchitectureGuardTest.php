@@ -10,7 +10,8 @@ use RecursiveIteratorIterator;
 use RegexIterator;
 
 /**
- * Prevents the legacy RestApi mutation queue/command engine from returning.
+ * Prevents legacy RestApi mutation queue/command engines, legacy RestHooks,
+ * direct command bypasses, and behavior coupling from returning to src/RestApi.
  */
 final class MutationArchitectureGuardTest extends TestCase
 {
@@ -32,6 +33,21 @@ final class MutationArchitectureGuardTest extends TestCase
 		'ON\\RestApi\\Handler\\Mutation\\ManyToManyApply',
 		'ON\\RestApi\\Handler\\Mutation\\BelongsToApply',
 		'ON\\RestApi\\Handler\\Mutation\\ForeignKeyOnTargetApply',
+		'ON\\RestApi\\Hook\\',
+		'ON\\RestApi\\Support\\AuthorizationGuard',
+		'ON\\RestApi\\Repository\\ItemRepository',
+		'ON\\Data\\ORM\\Persistence\\FlushExecutor',
+		'ON\\Data\\ORM\\Persistence\\FlushCompiler',
+		'ON\\Data\\ORM\\Persistence\\InsertCommand',
+		'ON\\Data\\ORM\\Persistence\\UpdateCommand',
+		'ON\\Data\\ORM\\Persistence\\DeleteCommand',
+		'ON\\DataIntegration\\Behavior\\SoftDeletes',
+		'ON\\DataIntegration\\Behavior\\SoftDeletePermission',
+		'ON\\DataIntegration\\Behavior\\TenantScoped',
+		'ON\\DataIntegration\\Behavior\\Timestamps',
+		'ON\\DataIntegration\\Behavior\\Blameable',
+		'ON\\DataIntegration\\Behavior\\Slug',
+		'ON\\DataIntegration\\Behavior\\Auditable',
 		'CycleRecordCommitter',
 		'RecordCommitterInterface',
 		'PivotInsertCommand',
@@ -43,12 +59,15 @@ final class MutationArchitectureGuardTest extends TestCase
 	private const FORBIDDEN_BARE_SYMBOLS = [
 		'MutationQueue',
 		'MutationNodeSpec',
+		'RestHooks',
+		'RestHookDispatcher',
+		'AuthorizationGuard',
 		'getThroughCollection',
 		'getThroughInnerKey',
 		'getThroughOuterKey',
 	];
 
-	public function testProductionRestApiCodeDoesNotReferenceLegacyMutationEngine(): void
+	public function testProductionRestApiCodeDoesNotReferenceLegacyEnginesOrIndividualBehaviors(): void
 	{
 		$root = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'RestApi';
 		$violations = [];
@@ -82,10 +101,10 @@ final class MutationArchitectureGuardTest extends TestCase
 			}
 		}
 
-		self::assertSame([], $violations, "Legacy mutation symbols found:\n" . implode("\n", $violations));
+		self::assertSame([], $violations, "Forbidden symbols found:\n" . implode("\n", $violations));
 	}
 
-	public function testLegacyMutationEngineFilesAreGone(): void
+	public function testLegacyFilesAreGone(): void
 	{
 		$root = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'RestApi';
 		$forbiddenPaths = [
@@ -93,6 +112,15 @@ final class MutationArchitectureGuardTest extends TestCase
 			'Mutation/MutationNode.php',
 			'Mutation/ValueRef.php',
 			'Mutation/InsertCommand.php',
+			'Mutation/BoundItemState.php',
+			'Mutation/MutationStateInterface.php',
+			'Mutation/JunctionChange.php',
+			'Mutation/Event/MutationEventPlan.php',
+			'Hook/RestHooks.php',
+			'Hook/RestHookDispatcher.php',
+			'Repository/ItemRepository.php',
+			'Repository/ItemRepositoryInterface.php',
+			'Support/AuthorizationGuard.php',
 			'Handler/HandlerFactory.php',
 			'Payload/DirectusMutationBuilder.php',
 			'Payload/Parser/DirectusPayloadParser.php',
@@ -105,7 +133,7 @@ final class MutationArchitectureGuardTest extends TestCase
 			}
 		}
 
-		self::assertSame([], $existing, 'Legacy mutation files still present: ' . implode(', ', $existing));
+		self::assertSame([], $existing, 'Legacy files still present: ' . implode(', ', $existing));
 	}
 
 	/**

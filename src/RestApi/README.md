@@ -1,33 +1,44 @@
-# RestApi Extension — Mutation Architecture
+# RestApi Extension — Architecture
 
-Developer reference for the REST API mutation pipeline after the ON\Data Session cutover.
+Developer reference for the REST API read and mutation pipeline built on `ON\Data`, collection policies, and collection behaviors.
 
 User-facing API docs: [`docs/extensions/rest-api.md`](../../docs/extensions/rest-api.md).  
-Upgrade notes: [`docs/extensions/rest-api-mutation-upgrade.md`](../../docs/extensions/rest-api-mutation-upgrade.md).
+Collection policies & behaviors: [`docs/collection-policies.md`](../../docs/collection-policies.md).
 
 ---
 
 ## Pipeline
 
+### Reads (`ListAction`, `GetAction`, `PerformAction`)
+
 ```text
-Directus payload
-    → DirectusPayloadParser
-    → ToOneMutation /
-      ToManyImplicitMutation /
-      ToManyExplicitMutation
-    → DirectusMutationBinder
-    → ON\Data Session save API (update/create/identify/remove)
-      + explicit relation edits via Session::relation() (RelationEditor)
-    → before-events
-    → Session::sync() + Session::flush()
-    → after-events
-    → ON\Data Query reload
-    → Directus response
+Directus query params
+    → DirectusQueryParser::authorize() (PolicyGate + PolicyResolver::readableFields)
+    → Behavior::handle()
+    → QueryScopePlanner::plan() (policy.* + behavior scope.* across root, relations, M2M membership)
+    → DirectusQueryParser::parse() on scoped DataRuntime
+    → SelectQuery::fetchAll() / fetchOne()
+    → strip internal hydration keys + ON\Data\Mapper wire output
 ```
 
-Reads continue to use ON\Data `SelectQuery`. Writes use one Session path only — there is no MutationQueue fallback.
+### Writes (`MutationCoordinator`)
 
-Existing rows are loaded with `SelectQuery` + `writable($session)` (schema comes from the query). Pure creates and field overlays use `SelectQuery::projection()`. Tracked shapes can be reused via `Session::schemaOf()`.
+```text
+Directus payload
+    → PolicyGate::authorize() (root action + writableFields)
+    → Behavior::handle()
+    → DirectusPayloadParser (ToOneMutation / ToManyImplicitMutation / ToManyExplicitMutation)
+    → QueryScopePlanner::plan() across root, nested targets, and M2M membership collections
+    → DirectusMutationBinder (scoped lookups + nested PolicyGate checks + Session save/relation intents)
+    → Session::flush(
+          transformer: FlushHooks + pre-SQL available-field validation,
+          beforeCommit: ExecutedWriteValidator over getExecutedWrites()
+      )
+    → FlushHooks::afterCommit() (including RevisionAddon and best-effort Auditable)
+    → Authorized scoped Action::Get reload (or 204 when write-only)
+```
+
+Batch operations (`batchCreate`, `batchUpdate`, `batchDelete`) share one `Session` and one transactional `Session::flush()`.
 
 ---
 
@@ -36,100 +47,50 @@ Existing rows are loaded with `SelectQuery` + `writable($session)` (schema comes
 | Type | Wire shape | Semantics |
 |------|------------|-----------|
 | `ToOneMutation` | `null` \| identity \| object | clear, assign existing, create/update nested target |
-| `ToManyImplicitMutation` | array of identities/objects | **final membership**; omitted current members are **unlinked**, not deleted |
+| `ToManyImplicitMutation` | array of identities/objects | **final membership**; omitted current members are **unlinked** (or deleted if `exclusive(true)`) |
 | `ToManyExplicitMutation` | `{ create, update, delete }` | incremental deltas only; `delete` removes the **represented** row |
-
-There is no Directus `connect` / `disconnect` payload operation. Linking existing members uses implicit arrays (or nested identities). Unlinking uses implicit omission.
 
 ### Existing related-item validation
 
-Any payload that references an existing related identity is verified through `ItemRepository` / ON\Data before flush:
+Any payload referencing an existing related identity is verified through the scoped `DataRuntime` before flush:
 
-| Path | Existence | Relation scope |
-|------|-----------|----------------|
-| To-one scalar / object identity | Required | N/A (assignment) |
-| Implicit identity (with or without updates) | Required | **Not** required — may assign an unrelated existing item |
-| Explicit `update` / `delete` | Required | **Required** — must be in `RelationBaseline` for that owner+relation |
+| Path | Existence & Scope | Relation scope |
+|------|-------------------|----------------|
+| To-one scalar / object identity | Required (in caller scope) | N/A (assignment) |
+| Implicit identity (with or without updates) | Required (in caller scope) | **Not** required — may assign an unrelated existing item |
+| Explicit `update` / `delete` | Required (in caller scope) | **Required** — must be in `RelationBaseline` for that owner+relation |
 | Nested identities | Same rules recursively | Same rules recursively |
 
 Errors:
 
 | Code | Meaning |
 |------|---------|
-| `RELATED_NOT_FOUND` | Represented identity does not exist |
-| `INVALID_RELATION_TARGET` | Exists but is not a current member of this relation |
-| `DUPLICATE_RELATED_IDENTITY` | Same normalized identity appears twice in one relation payload |
-| `IDENTITY_MUTATION_NOT_ALLOWED` | Before-hook tried to change an existing primary key |
-| `MUTATION_PREVENTED` | Before-hook called `preventDefault()` without an alternate root result |
-
-Duplicate detection uses `ON\Data\Key` normalization (canonical PK field order), including composite keys.
-
-### M2M representation
-
-- Target-represented M2M (common Overnight schemas): baseline and scope use **target** identities currently linked to the parent.
-- Junction-represented M2M (relation collection = through table): baseline and scope use **junction** identities. Do not scope only by nested target FK.
-
----
-
-## Binding rules
-
-- RestApi expresses membership intent only (`add` / `remove` / `Session::remove`).
-- ON\Data planners own FK updates, through-row insert/delete, and generated-key ordering.
-- Relation baselines for implicit reconciliation and explicit scope load through ON\Data queries (`RelationBaselineReader` → `RelationBaseline`), not through-table scans in RestApi.
-- Nested relation payloads bind recursively on the same Session.
-- First-of-many relations are read-only for mutations.
-- Request-local identity lookup cache is cleared per coordinator operation (shared across batch roots).
-- The cache is a **committed-row** snapshot only, plus identities already scheduled for `Session::remove()` in earlier batch roots (treated as missing). Pending Session creates in earlier roots do not populate it. Referencing an identity that another root in the same batch is creating (manual PK) fails with `RELATED_NOT_FOUND` — that cross-root pattern is unsupported by design.
-
----
-
-## Events
-
-`MutationEventPlan` builds separate orders:
-
-- **before:** parent then children (pre-order)
-- **after:** children then parent (post-order)
-
-`preventDefault()` on a before-event stops further child before-events for that plan, skips flush, and skips after-events. After-events are not emitted on rollback.
-
-### Hook mutability
-
-| Supported | Unsupported |
-|-----------|-------------|
-| Scalar `setValue` / `setData` | PK changes on existing items |
-| Hook-only `setMetadata` / `getMetadata` / `hasMetadata` (not flushed) | Relation membership / nested intent |
-| Hook-added scalar fields | Relation membership / relation-intent changes |
-| Explicit null scalars | Restoring removed Relation* events |
-
----
-
-## Batch atomicity
-
-`batchCreate` / `batchUpdate` / `batchDelete` (and array-body create) share:
-
-```text
-one request → one Session → bind all roots → all before-events → one Session::flush() → all after-events → ordered reloads
-```
-
-One flush uses the transactional command executor when available, so the batch is atomic. A failure while binding or flushing any root rolls back the whole batch; no after-events fire.
+| `UNAUTHENTICATED` / `FORBIDDEN` | Collection policy or behavior guard denied access (401 / 403) |
+| `VALIDATION_ERROR` | Pre-SQL available-field or `beforeCommit` `ExecutedWriteValidator` failure (400) |
+| `RELATED_NOT_FOUND` | Represented identity does not exist in caller scope (404) |
+| `INVALID_RELATION_TARGET` | Exists but is not a current member of this relation (400) |
+| `DUPLICATE_RELATED_IDENTITY` | Same normalized identity appears twice in one relation payload (400) |
 
 ---
 
 ## Package map
 
 ```text
-src/RestApi/Mutation/
-├── MutationCoordinator.php      create/update/delete + batch*
-├── DirectusMutationBinder.php   recursive Directus → Session binding
-├── MutationSchemaFactory.php    writable loads + create/overlay projections
-├── RelationBaselineReader.php   current membership via ON\Data queries
-├── RelationBaseline.php         normalized identity baseline
-├── SessionFactory.php
-├── BoundMutation.php / BoundItemState.php
-├── Event/MutationEventPlan.php
-└── Payload/
-    ├── DirectusPayloadParser.php
-    ├── ToOneMutation.php
-    ├── ToManyImplicitMutation.php
-    └── ToManyExplicitMutation.php
+src/RestApi/
+├── Action/Directus/             List, Get, Create, Update, Delete, Batch*, Files, PerformAction
+├── Addon/                       RevisionAddon (Behavior), SchemaAddon
+├── Mutation/
+│   ├── MutationCoordinator.php  create/update/delete/batch*/perform on FlushHooks + ExecutedWriteValidator
+│   ├── DirectusMutationBinder.php
+│   ├── MutationSchemaFactory.php
+│   ├── RelationBaselineReader.php / RelationBaseline.php
+│   ├── SessionFactory.php
+│   ├── BoundMutation.php
+│   ├── FileUploadEventEmitter.php
+│   └── Payload/                 DirectusPayloadParser, ToOne*, ToMany*
+└── Query/
+    ├── AuthorizedQueryPlan.php
+    ├── QueryContext.php
+    ├── RestConditionTag.php
+    └── Parser/DirectusQueryParser.php
 ```
