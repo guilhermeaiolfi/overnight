@@ -55,6 +55,83 @@ final readonly class QueryScopePlanner
 		return $scopes;
 	}
 
+	/**
+	 * Plan read scopes, splitting conflicting root vs nested-relation behavior scopes
+	 * when a custom-permission root collection also appears as a nested relation target.
+	 *
+	 * @param iterable<CollectionInterface> $collections
+	 * @return array{scopes: ScopeSet, rootScopes: list<Scope>, relationScopes: list<Scope>}
+	 */
+	public function planForRead(
+		ScopeSet $base,
+		iterable $collections,
+		mixed $user,
+		OperationContext $context,
+		bool $includePolicies = true,
+		bool $rootReappearsInRelations = false,
+	): array {
+		if (! $rootReappearsInRelations || $context->permission === $context->operation) {
+			return [
+				'scopes' => $this->plan($base, $collections, $user, $context, $includePolicies),
+				'rootScopes' => [],
+				'relationScopes' => [],
+			];
+		}
+
+		$scopes = $base;
+		$rootScopes = [];
+		$relationScopes = [];
+		$seen = [];
+
+		foreach ($collections as $collection) {
+			$id = spl_object_id($collection);
+			if (isset($seen[$id])) {
+				continue;
+			}
+			$seen[$id] = true;
+
+			foreach ($this->behaviors->forCollection($collection) as [$handler, $options]) {
+				$scopeContext = new ScopeContext($scopes);
+				if ($collection !== $context->collection) {
+					$scope = $handler->scope($user, $scopeContext, $options);
+					if ($scope !== null) {
+						$scopes = $scopes->with($collection, $this->tag('scope', $scope));
+					}
+
+					continue;
+				}
+
+				$rootScope = $handler->operationScope($context, $scopeContext, $options);
+				$childScope = $handler->scope($user, $scopeContext, $options);
+
+				if ($rootScope !== null && $childScope !== null && $rootScope->name === $childScope->name) {
+					$scopes = $scopes->with($collection, $this->tag('scope', $rootScope));
+				} else {
+					if ($rootScope !== null) {
+						$rootScopes[] = $this->tag('scope', $rootScope);
+					}
+					if ($childScope !== null) {
+						$relationScopes[] = $this->tag('scope', $childScope);
+					}
+				}
+			}
+
+			if (! $includePolicies) {
+				continue;
+			}
+			$scope = $this->policies->forCollection($collection)?->scope($user, new ScopeContext($scopes));
+			if ($scope !== null) {
+				$scopes = $scopes->with($collection, $this->tag('policy', $scope));
+			}
+		}
+
+		return [
+			'scopes' => $scopes,
+			'rootScopes' => $rootScopes,
+			'relationScopes' => $relationScopes,
+		];
+	}
+
 	private function tag(string $prefix, Scope $scope): Scope
 	{
 		return new Scope(
