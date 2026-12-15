@@ -257,9 +257,9 @@ final class NewsPolicy extends AbstractPolicy
 {
     public function __construct(private AuthorizationService $acl) {}
 
-    public function list(OperationContext $operation): bool
+    public function list(OperationContext $context): bool
     {
-        $user = $operation->user;
+        $user = $context->user;
 
         return $user !== null
             && $this->acl->isAllowed($user->getId(), 'module:news', 'read');

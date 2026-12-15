@@ -20,7 +20,7 @@ final readonly class WriteGraph
 	) {
 	}
 
-	public function stage(OperationContext $context): object
+	public function stage(OperationContext $context, ?OperationContext $parent = null): object
 	{
 		$collection = $context->collection;
 		$values = [];
@@ -61,7 +61,7 @@ final readonly class WriteGraph
 					Action::Create,
 					$context->user,
 					data: $input,
-					parent: $context,
+					parent: $parent ?? $context,
 					relation: $name,
 				);
 				$this->authorization->authorize($child);

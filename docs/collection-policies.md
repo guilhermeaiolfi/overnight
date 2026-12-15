@@ -111,17 +111,17 @@ use ON\DataIntegration\OperationContext;
 
 final class PostPolicy extends AbstractPolicy
 {
-    public function list(OperationContext $operation): bool
+    public function list(OperationContext $context): bool
     {
-        return $operation->user instanceof StandardUser;
+        return $context->user instanceof StandardUser;
     }
 
-    public function get(OperationContext $operation): bool
+    public function get(OperationContext $context): bool
     {
-        return $operation->user instanceof StandardUser;
+        return $context->user instanceof StandardUser;
     }
 
-    public function readableFields(OperationContext $operation): array
+    public function readableFields(OperationContext $context): array
     {
         return ['id', 'title', 'comments'];
     }
@@ -139,7 +139,7 @@ final class PostPolicy extends AbstractPolicy
 - A collection needs an explicit policy. `AbstractPolicy` denies all actions until overridden. `AllowAllPolicy` opens every action. Use it only for deliberately public data or tests.
 - `before()` returns a decision or `null` to continue. Only the five repository actions dispatch to policy methods by name. These are `list`, `get`, `create`, `update` and `delete`.
 - Field lists default to `['*']` for an allowed action. Restrict `readableFields()` and `writableFields()` independently. Include relation names when granting access to them. Wildcards expand to readable, visible scalar fields. Explicit forbidden reads and writes throw `ON\Auth\Exception\AccessDeniedException` with code 401 for guests or 403 for authenticated users.
-- A to-one read checks the target's `get` action. A to-many read checks `list`. Nested inserts check `create`. To let an authorized parent operation cover a nested action check, return the relation name from the parent policy's `covers($operation)`. The target still needs a policy. Its `before()` veto, field permissions and row scopes still apply. Direct access requires its own authorization.
+- A to-one read checks the target's `get` action. A to-many read checks `list`. Nested inserts check `create`. To let an authorized parent operation cover a nested action check, return the relation name from the parent policy's `covers($context)`. The target still needs a policy. Its `before()` veto, field permissions and row scopes still apply. Direct access requires its own authorization.
 - The planner adds required `policy.*` and behavior `scope.*` predicates to the runtime scopes for selected collections, including membership tables. Use field-source predicates that work on both query and write targets. A scoped-out `get` returns `null`. Updates and deletes check the owner and guard the actual SQL write. For creates, use the policy's `create()` and `writableFields()` to control input, and a transform to supply trusted values.
 - The example uses `StandardUser` for ownership checks. Your policies can use the same identity shape as your authentication service and delegate decisions to an application ACL or role service. A separate `ON\Auth\TenantResolverInterface` resolves the current tenant when needed.
 
@@ -169,10 +169,10 @@ final class Publishing extends Behavior
         return $permission === PublishingPermission::Publish ? Action::Update : null;
     }
 
-    public function handle(OperationContext $operation, Closure $next, array $options): mixed
+    public function handle(OperationContext $context, Closure $next, array $options): mixed
     {
-        if ($operation->permission === PublishingPermission::Publish) {
-            $operation->data = ['published' => true];
+        if ($context->permission === PublishingPermission::Publish) {
+            $context->data = ['published' => true];
         }
 
         return $next();
@@ -207,10 +207,10 @@ Keep handlers stateless. The container resolves them on both cold and warm boots
 | `define($collection, $options)` | During compilation. Add fields or plain metadata to the original registry. |
 | `scope($user, $scope, $options)` | While planning predicates. Return a named `Scope` or `null`. |
 | `operationFor($permission, $options)` | Translate a permission before authorization. Exactly one registered handler must return an `Action`. Other handlers return `null`. |
-| `operationScope($operation, $scope, $options)` | For the root collection. Defaults to `scope()`. Other collections retain their own scopes. |
-| `handle($operation, $next, $options)` | Around an authorized repository call. The first registered handler is outermost. Return `$next()` and handle errors or cleanup here. |
-| `transform($draft, $id, $operation, $options)` | For each original effect of this collection, including child and pivot writes. Read the current effect with `$draft->get($id)` and edit the draft before ordering. Appended effects do not recurse. |
-| `afterCommit($write, $operation, $options)` | Once for each applied `ExecutedWrite` of this collection after the flush succeeds. An exception here cannot roll back the write. |
+| `operationScope($context, $scope, $options)` | For the root collection. Defaults to `scope()`. Other collections retain their own scopes. |
+| `handle($context, $next, $options)` | Around an authorized repository call. The first registered handler is outermost. Return `$next()` and handle errors or cleanup here. |
+| `transform($draft, $id, $context, $options)` | For each original effect of this collection, including child and pivot writes. Read the current effect with `$draft->get($id)` and edit the draft before ordering. Appended effects do not recurse. |
+| `afterCommit($write, $context, $options)` | Once for each applied `ExecutedWrite` of this collection after the flush succeeds. An exception here cannot roll back the write. |
 
 ## Read and write
 

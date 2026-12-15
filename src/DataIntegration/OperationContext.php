@@ -29,4 +29,9 @@ final class OperationContext
 	) {
 		$this->permission = $permission ?? $operation ?? throw new InvalidArgumentException('An operation or permission is required.');
 	}
+
+	public static function permission(CollectionInterface $collection, UnitEnum $permission, mixed $user = null): self
+	{
+		return new self($collection, user: $user, permission: $permission);
+	}
 }

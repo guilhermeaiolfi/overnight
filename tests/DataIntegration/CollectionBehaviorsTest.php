@@ -7,6 +7,7 @@ namespace Tests\ON\DataIntegration;
 use Closure;
 use DateTimeImmutable;
 use InvalidArgumentException;
+use LogicException;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
@@ -124,6 +125,13 @@ final class CollectionBehaviorsTest extends TestCase
 		$this->denied(fn () => $this->repository->perform('notes', PreviewAction::Preview));
 		$this->denied(fn () => $this->repository->perform('plain', Action::Delete, key: 1));
 		$this->denied(fn () => $this->repository->perform('plain', PreviewAction::Unknown));
+
+		try {
+			$this->repository->perform('plain', PreviewAction::EmptyUpdate, key: 2);
+			$this->fail('Expected empty translated update to fail.');
+		} catch (LogicException $error) {
+			$this->assertStringContainsString(PreviewAction::EmptyUpdate->name, $error->getMessage());
+		}
 	}
 
 	public function testServerStampsInsertsAndUpdatesAndRecordsGuestsAsNull(): void
@@ -426,6 +434,7 @@ final class BehaviorDefinitions extends AbstractExtension
 enum PreviewAction
 {
 	case Preview;
+	case EmptyUpdate;
 	case Unknown;
 }
 
@@ -442,7 +451,15 @@ final class PreviewBehavior extends Behavior
 
 	public function operationFor(UnitEnum $permission, array $options): ?Action
 	{
-		return $options['enabled'] && $permission === PreviewAction::Preview ? Action::List : null;
+		if (! $options['enabled']) {
+			return null;
+		}
+
+		return match ($permission) {
+			PreviewAction::Preview => Action::List,
+			PreviewAction::EmptyUpdate => Action::Update,
+			default => null,
+		};
 	}
 
 	public function operationScope(OperationContext $operation, ScopeContext $scope, array $options): Scope

@@ -42,18 +42,18 @@ final class TenantScoped extends Behavior
 			x()->eq($row->field('tenant_id'), $tenant), required: true);
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
 		$effect = $draft->get($id);
-		$tenant = $this->tenant($operation->user);
+		$tenant = $this->tenant($context->user);
 		if (array_key_exists('tenant_id', $effect->values) && $effect->values['tenant_id'] !== $tenant) {
-			throw new AccessDeniedException($operation->user);
+			throw new AccessDeniedException($context->user);
 		}
 
 		if ($effect->operation === RowEffectOperation::Insert) {
 			$draft->replace($id, $effect->withValue('tenant_id', $tenant));
 		}
-		$this->checkReferences($effect, $tenant, $operation->user);
+		$this->checkReferences($effect, $tenant, $context->user);
 	}
 
 	private function checkReferences(RowEffect $effect, int|string $tenant, mixed $user): void

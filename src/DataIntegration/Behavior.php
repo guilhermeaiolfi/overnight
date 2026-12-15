@@ -31,21 +31,21 @@ abstract class Behavior
 		return null;
 	}
 
-	public function handle(OperationContext $operation, Closure $next, array $options): mixed
+	public function handle(OperationContext $context, Closure $next, array $options): mixed
 	{
 		return $next();
 	}
 
-	public function operationScope(OperationContext $operation, ScopeContext $scope, array $options): ?Scope
+	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): ?Scope
 	{
-		return $this->scope($operation->user, $scope, $options);
+		return $this->scope($context->user, $scope, $options);
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
 	}
 
-	public function afterCommit(ExecutedWrite $write, OperationContext $operation, array $options): void
+	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void
 	{
 	}
 }

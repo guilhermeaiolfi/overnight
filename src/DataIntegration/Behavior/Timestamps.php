@@ -23,7 +23,7 @@ final class Timestamps extends Behavior
 		$collection->field('updated_at', 'datetime');
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
 		$effect = $draft->get($id);
 		if ($effect->operation === RowEffectOperation::Delete) {
@@ -35,7 +35,7 @@ final class Timestamps extends Behavior
 		if ($effect->operation === RowEffectOperation::Insert) {
 			$values['created_at'] = $now;
 		} elseif (array_key_exists('created_at', $effect->values)) {
-			throw new AccessDeniedException($operation->user);
+			throw new AccessDeniedException($context->user);
 		}
 
 		$draft->replace($id, $effect->withValues($values));

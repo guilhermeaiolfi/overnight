@@ -6,6 +6,7 @@ namespace ON\DataIntegration;
 
 use Closure;
 use InvalidArgumentException;
+use LogicException;
 use ON\Auth\Action;
 use ON\Auth\Exception\AccessDeniedException;
 use ON\Auth\PolicyGate;
@@ -108,7 +109,9 @@ final readonly class RepositoryManager
 
 	private function write(OperationContext $context): FlushResult
 	{
-		return $this->run($context, function () use ($context) {
+		$authorized = clone $context;
+
+		return $this->run($context, function () use ($context, $authorized) {
 			$collection = $context->collection;
 			$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $context->user, $context);
 			if ($context->key !== null) {
@@ -124,9 +127,12 @@ final readonly class RepositoryManager
 			if ($context->operation === Action::Delete) {
 				$session->remove($session->identify($collection, $context->key));
 			} else {
+				if ($context->permission !== $context->operation && $context->operation === Action::Update && $context->data === []) {
+					throw new LogicException("Behavior permission '{$context->permission->name}' must supply write data.");
+				}
 				$graph = new WriteGraph($session, $this->runtime, $this->authorization);
 				// Pending representation intents are weakly held until admitted.
-				$session->sync($graph->stage($context));
+				$session->sync($graph->stage($context, $authorized));
 			}
 
 			$hooks = new FlushHooks($this->behaviors, $context, $scopes);

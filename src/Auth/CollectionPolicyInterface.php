@@ -10,31 +10,31 @@ use ON\DataIntegration\OperationContext;
 
 interface CollectionPolicyInterface
 {
-	/** Return null to use the standard action rules. Unrecognized actions default to denial. */
-	public function before(OperationContext $operation): ?bool;
+	/** Return null to use the standard action rules. Unrecognized permissions default to denial. */
+	public function before(OperationContext $context): ?bool;
 
-	public function list(OperationContext $operation): bool;
+	public function list(OperationContext $context): bool;
 
-	public function get(OperationContext $operation): bool;
+	public function get(OperationContext $context): bool;
 
-	public function create(OperationContext $operation): bool;
+	public function create(OperationContext $context): bool;
 
-	public function update(OperationContext $operation): bool;
+	public function update(OperationContext $context): bool;
 
-	public function delete(OperationContext $operation): bool;
+	public function delete(OperationContext $context): bool;
 
 	/**
 	 * List the relations whose nested action checks this authorized operation can satisfy.
 	 *
 	 * @return list<string>
 	 */
-	public function covers(OperationContext $operation): array;
+	public function covers(OperationContext $context): array;
 
 	/** @return list<string> */
-	public function readableFields(OperationContext $operation): array;
+	public function readableFields(OperationContext $context): array;
 
 	/** @return list<string> */
-	public function writableFields(OperationContext $operation): array;
+	public function writableFields(OperationContext $context): array;
 
 	public function scope(mixed $user, ScopeContext $scope): ?Scope;
 }

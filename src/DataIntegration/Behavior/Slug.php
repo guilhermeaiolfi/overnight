@@ -44,7 +44,7 @@ final class Slug extends Behavior
 		$collection->unique($group === null ? [$field] : [$group, $field]);
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
 		$effect = $draft->get($id);
 		$field = $options['field'] ?? 'slug';
@@ -52,7 +52,7 @@ final class Slug extends Behavior
 		$group = $options['uniqueBy'] ?? null;
 		$sources = $group === null ? $from : [...$from, $group];
 		if (array_key_exists($field, $effect->values)) {
-			throw new AccessDeniedException($operation->user);
+			throw new AccessDeniedException($context->user);
 		}
 		if ($effect->operation !== RowEffectOperation::Insert && ! array_intersect($sources, array_keys($effect->values))) {
 			return;

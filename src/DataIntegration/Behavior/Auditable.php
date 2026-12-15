@@ -48,7 +48,7 @@ final class Auditable extends Behavior
 		}
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
 		if ($options['failSilently'] ?? true) {
 			return;
@@ -64,12 +64,12 @@ final class Auditable extends Behavior
 		}
 		$draft->append(RowEffect::insert(
 			$collection->getRegistry()->getCollection(self::LOG),
-			$this->entry($effect, $identity, $operation),
+			$this->entry($effect, $identity, $context),
 			after: [$id],
 		));
 	}
 
-	public function afterCommit(ExecutedWrite $write, OperationContext $operation, array $options): void
+	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void
 	{
 		if (! ($options['failSilently'] ?? true)) {
 			return;
@@ -78,25 +78,25 @@ final class Auditable extends Behavior
 		try {
 			$this->runtime->get()->getCommandExecutor()->execute(new InsertCommand(
 				$write->collection->getRegistry()->getCollection(self::LOG),
-				$this->entry($write, $write->identity ?: $write->uniqueIdentity, $operation),
+				$this->entry($write, $write->identity ?: $write->uniqueIdentity, $context),
 			));
 		} catch (Throwable) {
 			// The application write has committed. A failed optional log must not invite a retry.
 		}
 	}
 
-	private function entry(RowEffect|ExecutedWrite $write, array $identity, OperationContext $operation): array
+	private function entry(RowEffect|ExecutedWrite $write, array $identity, OperationContext $context): array
 	{
 		$action = $write->removesRecord ? 'delete' : $write->operation->value;
-		if ($write->collection === $operation->collection && $operation->permission !== $operation->operation) {
-			$action = $operation->permission->name;
+		if ($write->collection === $context->collection && $context->permission !== $context->operation) {
+			$action = $context->permission->name;
 		}
 
 		return [
 			'collection' => $write->collection->getName(),
 			'record_id' => $this->recordId($identity),
 			'action' => $action,
-			'actor_id' => $this->actors->resolve($operation->user),
+			'actor_id' => $this->actors->resolve($context->user),
 			'created_at' => $this->clock->now(),
 		];
 	}

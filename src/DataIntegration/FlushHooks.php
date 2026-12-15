@@ -15,7 +15,7 @@ final readonly class FlushHooks implements FlushPlanTransformerInterface
 {
 	public function __construct(
 		private BehaviorResolver $behaviors,
-		private OperationContext $operation,
+		private OperationContext $context,
 		private ScopeSet $scopes,
 	) {
 	}
@@ -38,7 +38,7 @@ final readonly class FlushHooks implements FlushPlanTransformerInterface
 				if (! $draft->has($id)) {
 					break;
 				}
-				$handler->transform($draft, $id, $this->operation, $options);
+				$handler->transform($draft, $id, $this->context, $options);
 			}
 		}
 	}
@@ -50,7 +50,7 @@ final readonly class FlushHooks implements FlushPlanTransformerInterface
 				continue;
 			}
 			foreach ($this->behaviors->forCollection($write->collection) as [$handler, $options]) {
-				$handler->afterCommit($write, $this->operation, $options);
+				$handler->afterCommit($write, $this->context, $options);
 			}
 		}
 	}

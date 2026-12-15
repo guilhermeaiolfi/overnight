@@ -23,19 +23,19 @@ final class Blameable extends Behavior
 		$collection->field('updated_by', $options['type'] ?? 'int')->nullable(true);
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
 		$effect = $draft->get($id);
 		if ($effect->operation === RowEffectOperation::Delete) {
 			return;
 		}
 
-		$actor = $this->actors->resolve($operation->user);
+		$actor = $this->actors->resolve($context->user);
 		$values = ['updated_by' => $actor];
 		if ($effect->operation === RowEffectOperation::Insert) {
 			$values['created_by'] = $actor;
 		} elseif (array_key_exists('created_by', $effect->values)) {
-			throw new AccessDeniedException($operation->user);
+			throw new AccessDeniedException($context->user);
 		}
 
 		$draft->replace($id, $effect->withValues($values));

@@ -62,34 +62,34 @@ final class SoftDeletes extends Behavior
 		return new Scope('live', static fn (FieldSourceInterface $row) => x()->isNull($row->field('deleted_at')));
 	}
 
-	public function operationScope(OperationContext $operation, ScopeContext $scope, array $options): Scope
+	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): Scope
 	{
-		if ($operation->permission instanceof SoftDeletePermission) {
+		if ($context->permission instanceof SoftDeletePermission) {
 			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field('deleted_at')));
 		}
 
-		return $this->scope($operation->user, $scope, $options);
+		return $this->scope($context->user, $scope, $options);
 	}
 
-	public function handle(OperationContext $operation, Closure $next, array $options): mixed
+	public function handle(OperationContext $context, Closure $next, array $options): mixed
 	{
-		if ($operation->permission === SoftDeletePermission::Restore) {
-			$operation->data = ['deleted_at' => null];
+		if ($context->permission === SoftDeletePermission::Restore) {
+			$context->data = ['deleted_at' => null];
 		}
 
 		return $next();
 	}
 
-	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
 		$effect = $draft->get($id);
-		$permission = $effect->collection === $operation->collection ? $operation->permission : null;
+		$permission = $effect->collection === $context->collection ? $context->permission : null;
 		if ($effect->operation === RowEffectOperation::Delete) {
 			if ($permission !== SoftDeletePermission::ForceDelete) {
 				$draft->replace($id, $effect->toUpdate(['deleted_at' => $this->clock->now()], removesRecord: true));
 			}
 		} elseif (array_key_exists('deleted_at', $effect->values) && $permission !== SoftDeletePermission::Restore) {
-			throw new AccessDeniedException($operation->user);
+			throw new AccessDeniedException($context->user);
 		}
 	}
 }
