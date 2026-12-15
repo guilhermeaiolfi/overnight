@@ -6,12 +6,14 @@ namespace ON\RestApi\Middleware;
 
 use Laminas\Diactoros\Response\EmptyResponse;
 use Laminas\Diactoros\Response\JsonResponse;
+use ON\Auth\Exception\AccessDeniedException;
 use ON\Data\Mapper\Representation\WireRepresentation;
 use ON\Http\Exception\InvalidMultipartFormDataException;
 use ON\Http\MultipartFormDataParser;
 use ON\RestApi\Action\RestActionRouter;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Event\RequestComplete;
+use ON\Validation\ValidationFailedException;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -61,15 +63,21 @@ class RestMiddleware implements MiddlewareInterface
 				$route->getMiddleware(),
 				$routeResult->getMatchedParams(),
 				$this->payload($request),
-				[
+				$route->getOptions() + [
 					'input' => WireRepresentation::class,
 					'output' => WireRepresentation::class,
-					'dispatchEvents' => true,
 				],
 			);
 			$response = $this->toResponse($result);
 		} catch (RestApiError $e) {
 			$response = $this->errorResponse($e);
+		} catch (AccessDeniedException $e) {
+			$error = $e->getCode() === 401
+				? RestApiError::unauthenticated()
+				: RestApiError::forbidden();
+			$response = $this->errorResponse($error);
+		} catch (ValidationFailedException $e) {
+			$response = $this->errorResponse(RestApiError::validationFailed($e->getErrors()));
 		} catch (Throwable $e) {
 			$debug = $this->options['debug'] ?? false;
 			$internal = RestApiError::internal($e, (bool) $debug);

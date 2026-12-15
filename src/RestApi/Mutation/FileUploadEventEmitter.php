@@ -7,8 +7,8 @@ namespace ON\RestApi\Mutation;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Event\FileUpload;
-use ON\RestApi\Hook\RestHookDispatcher;
 use ON\RestApi\Support\MutationInput;
+use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Http\Message\UploadedFileInterface;
 
 /**
@@ -17,7 +17,7 @@ use Psr\Http\Message\UploadedFileInterface;
 final class FileUploadEventEmitter
 {
 	public function __construct(
-		private readonly RestHookDispatcher $hooks,
+		private readonly EventDispatcherInterface $eventDispatcher,
 	) {
 	}
 
@@ -114,7 +114,7 @@ final class FileUploadEventEmitter
 		UploadedFileInterface $file
 	): mixed {
 		$event = new FileUpload($collection, $fieldName, $file);
-		$this->hooks->dispatch($collection, 'file.upload', $event, false);
+		$this->eventDispatcher->dispatch($event);
 
 		if ($event->getStoredValue() !== null) {
 			return $event->getStoredValue();

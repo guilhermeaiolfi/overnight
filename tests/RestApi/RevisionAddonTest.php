@@ -9,11 +9,12 @@ use Cycle\Database\Config\SQLite\MemoryConnectionConfig;
 use Cycle\Database\Config\SQLiteDriverConfig;
 use Cycle\Database\DatabaseManager as CycleDatabaseManager;
 use InvalidArgumentException;
+use ON\Auth\AbstractPolicy;
+use ON\Auth\Exception\AccessDeniedException;
 use ON\Data\Definition\Registry;
+use ON\DataIntegration\OperationContext;
 use ON\DB\DatabaseManager;
 use ON\RestApi\Addon\RevisionAddon;
-use ON\RestApi\Event\ItemCreating;
-use ON\RestApi\Hook\RestHooks;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\PrimaryKey;
 use PHPUnit\Framework\TestCase;
@@ -63,19 +64,16 @@ final class RevisionAddonTest extends TestCase
 			->field('title', 'string')->end()
 			->end();
 
-		$items = $this->createItems($registry, $db);
-		$addon = new RevisionAddon($registry, $manager, $items, config: new RestApiConfig([
+		$registry->getCollection('notes')->metadata('overnight.policy', RevisionNotePolicy::class);
+
+		$runtime = $this->createItems($registry, $db);
+		$addon = new RevisionAddon($registry, $manager, $runtime, config: new RestApiConfig([
 			'database' => 'custom',
 			'cycleDatabase' => 'audit',
 		]));
 		$addon->register(['table' => 'activity', 'collections' => ['notes']]);
 
-		$operations = $this->createDirectusOperations($registry, $items);
-		RestHooks::for($registry->getCollection('notes'))->on('create.before', static function (ItemCreating $event): void {
-			if ($event->getState()->getValue('title') === 'Canceled') {
-				$event->preventDefault(['title' => 'Canceled']);
-			}
-		});
+		$operations = $this->createDirectusOperations($registry, $runtime, services: [RevisionAddon::class => $addon]);
 
 		$created = $operations->create('notes', ['title' => 'Draft', 'internal' => 'private']);
 		$id = (string) $created['id'];
@@ -90,7 +88,12 @@ final class RevisionAddonTest extends TestCase
 		$this->assertMatchesRegularExpression('/UNIQUE|already exists/i', $failure->getMessage());
 		$operations->update('notes', $id, ['title' => 'Published']);
 		$operations->delete('notes', $id);
-		$operations->create('notes', ['title' => 'Canceled']);
+
+		try {
+			$operations->create('notes', ['title' => 'Canceled']);
+			$this->fail('Expected AccessDeniedException for denied note.');
+		} catch (AccessDeniedException) {
+		}
 		$operations->create('labels', ['title' => 'Untracked']);
 
 		$rows = $audit->query('SELECT id, collection, item_id, action, data, delta, parent FROM activity ORDER BY id')->fetchAll();
@@ -108,7 +111,7 @@ final class RevisionAddonTest extends TestCase
 
 	public function testSkipsNoOpScalarUpdatesAndTracksBelongsToChanges(): void
 	{
-		[$operations, $audit, $registry] = $this->setupRevisionHarness();
+		[$operations, $audit] = $this->setupRevisionHarness();
 
 		// No-op update produces zero revisions.
 		$operations->update('post', '1', ['title' => 'PHP Tips']);
@@ -162,22 +165,26 @@ final class RevisionAddonTest extends TestCase
 		$this->assertSame([], json_decode($postRev['delta'], true));
 		$this->assertNull($postRev['parent']);
 
-		$junctionRows = array_slice($rows, 0, 2);
-		$this->assertSame(['post_tag', 'post_tag'], array_column($junctionRows, 'collection'));
-		$this->assertSame(['create', 'delete'], array_column($junctionRows, 'action'));
-		$this->assertSame([(int) $postRev['id'], (int) $postRev['id']], array_map('intval', array_column($junctionRows, 'parent')));
+		$junctionByAction = [];
+		foreach (array_slice($rows, 0, 2) as $jRow) {
+			$this->assertSame('post_tag', $jRow['collection']);
+			$this->assertSame((int) $postRev['id'], (int) $jRow['parent']);
+			$junctionByAction[$jRow['action']] = $jRow;
+		}
+		$this->assertArrayHasKey('create', $junctionByAction);
+		$this->assertArrayHasKey('delete', $junctionByAction);
 		$this->assertSame(
 			$pk->toUrlId($postTag->getKey(['post_id' => 1, 'tag_id' => 3])),
-			$junctionRows[0]['item_id'],
+			$junctionByAction['create']['item_id'],
 		);
-		$this->assertSame(['post_id' => 1, 'tag_id' => 3], json_decode($junctionRows[0]['data'], true));
-		$this->assertSame(['post_id' => 1, 'tag_id' => 3], json_decode($junctionRows[0]['delta'], true));
+		$this->assertSame(['post_id' => 1, 'tag_id' => 3], json_decode($junctionByAction['create']['data'], true));
+		$this->assertSame(['post_id' => 1, 'tag_id' => 3], json_decode($junctionByAction['create']['delta'], true));
 		$this->assertSame(
 			$pk->toUrlId($postTag->getKey(['post_id' => 1, 'tag_id' => 2])),
-			$junctionRows[1]['item_id'],
+			$junctionByAction['delete']['item_id'],
 		);
-		$this->assertSame(['post_id' => 1, 'tag_id' => 2], json_decode($junctionRows[1]['data'], true));
-		$this->assertNull($junctionRows[1]['delta']);
+		$this->assertSame(['post_id' => 1, 'tag_id' => 2], json_decode($junctionByAction['delete']['data'], true));
+		$this->assertNull($junctionByAction['delete']['delta']);
 
 		// Creating a new post with M2M tags resolves generated post_id into post_tag revisions.
 		$created = $operations->create('post', [
@@ -296,20 +303,21 @@ final class RevisionAddonTest extends TestCase
 		$registry = new Registry();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
-		$items = $this->createItems($registry, $db);
+		$runtime = $this->createItems($registry, $db);
 
-		$addon = new RevisionAddon($registry, $manager, $items);
+		$addon = new RevisionAddon($registry, $manager, $runtime);
 		$addon->register(['parentColumn' => null]);
 
-		$operations = $this->createDirectusOperations($registry, $items);
+		$operations = $this->createDirectusOperations($registry, $runtime, services: [RevisionAddon::class => $addon]);
 		$operations->update('post', '1', ['title' => 'No Parent Column', 'tags' => [1, 3]]);
 
 		$rows = $audit->query('SELECT collection, action FROM revisions ORDER BY rowid')->fetchAll();
-		$this->assertSame([
+		$this->assertCount(3, $rows);
+		$this->assertSame(['collection' => 'post', 'action' => 'update'], $rows[2]);
+		$this->assertEqualsCanonicalizing([
 			['collection' => 'post_tag', 'action' => 'create'],
 			['collection' => 'post_tag', 'action' => 'delete'],
-			['collection' => 'post', 'action' => 'update'],
-		], $rows);
+		], array_slice($rows, 0, 2));
 
 		$this->expectException(InvalidArgumentException::class);
 		$addon->register(['parentColumn' => 'parent id']);
@@ -379,11 +387,16 @@ final class RevisionAddonTest extends TestCase
 			$db = $this->createFullDatabase();
 		}
 
-		$items = $this->createItems($registry, $db);
-		$addon = new RevisionAddon($registry, $manager, $items);
+		$runtime = $this->createItems($registry, $db);
+		$addon = new RevisionAddon($registry, $manager, $runtime);
 		$addon->register();
 
-		return [$this->createDirectusOperations($registry, $items), $audit, $registry, $db];
+		return [
+			$this->createDirectusOperations($registry, $runtime, services: [RevisionAddon::class => $addon]),
+			$audit,
+			$registry,
+			$db,
+		];
 	}
 
 	/**
@@ -392,5 +405,33 @@ final class RevisionAddonTest extends TestCase
 	private function fetchRevisions(PdoSqliteTestDatabase $audit): array
 	{
 		return $audit->query('SELECT id, collection, item_id, action, data, delta, parent FROM revisions ORDER BY id')->fetchAll();
+	}
+}
+
+final class RevisionNotePolicy extends AbstractPolicy
+{
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function create(OperationContext $context): bool
+	{
+		return ($context->data['title'] ?? null) !== 'Canceled';
+	}
+
+	public function update(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function delete(OperationContext $context): bool
+	{
+		return true;
 	}
 }

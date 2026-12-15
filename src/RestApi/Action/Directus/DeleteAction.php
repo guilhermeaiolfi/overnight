@@ -7,13 +7,12 @@ namespace ON\RestApi\Action\Directus;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Key;
-use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\RestApi\Action\RestActionInterface;
 use ON\RestApi\Mutation\MutationCoordinator;
-use ON\RestApi\Repository\ItemRepositoryInterface;
 use ON\RestApi\Support\ETagTrait;
 use ON\RestApi\Support\PrimaryKey;
 use ON\RestApi\Support\RegistrySupportTrait;
+use ON\RestApi\Support\RestIdentityResolver;
 
 final class DeleteAction implements RestActionInterface
 {
@@ -23,35 +22,29 @@ final class DeleteAction implements RestActionInterface
 	public function __construct(
 		private Registry $registry,
 		private MutationCoordinator $mutations,
-		private ItemRepositoryInterface $items,
+		private RestIdentityResolver $identity,
 	) {
 	}
 
 	public function __invoke(array $params, mixed $payload = null, ?array $options = null): mixed
 	{
 		$payload = is_array($payload) ? $payload : [];
-		$options = ($options ?? []) + ['dispatchEvents' => true];
+		$options = $options ?? [];
 		$collection = $this->getCollectionOrThrow($this->registry, (string) ($params['collection'] ?? ''));
 		$identity = PrimaryKey::of($collection)->parseUrlId((string) ($params['id'] ?? ''));
 		$headers = is_array($payload['headers'] ?? null) ? $payload['headers'] : [];
 		$ifMatch = $this->getIfMatch($headers);
+		$user = $this->identity->resolve($options);
 
 		$this->mutations->delete(
 			$collection,
 			$identity,
-			(bool) $options['dispatchEvents'],
-			fn (Key $key) => $this->checkIfMatch($collection, $key, $ifMatch),
+			$user,
+			function (CollectionInterface $col, Key $key, array $row) use ($ifMatch): void {
+				$this->checkIfMatchRow($col, $row, $ifMatch);
+			},
 		);
 
 		return null;
-	}
-
-	protected function getItemForETag(CollectionInterface $collection, Key|string $identity): ?array
-	{
-		return $this->items->findByIdentity(
-			$collection,
-			PrimaryKey::of($collection)->getValue($identity),
-			PhpRepresentation::class,
-		);
 	}
 }

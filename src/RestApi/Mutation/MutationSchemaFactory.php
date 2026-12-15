@@ -15,30 +15,31 @@ use ON\Data\ORM\Session;
 use function ON\Data\Query\x;
 use ON\Data\Schema\RepresentationSchema;
 use ON\RestApi\Error\RestApiError;
-use ON\RestApi\Repository\ItemRepositoryInterface;
 use ON\RestApi\Support\PrimaryKey;
 use stdClass;
 
 /**
- * Compiles RepresentationSchema shapes for RestApi Session writes.
+ * Compiles RepresentationSchema shapes and scoped lookups for RestApi Session writes.
  *
  * Prefer writable SelectQuery loads for existing rows (schema comes from the query).
- * Use {@see projectFields()} only for creates and field overlays absent from a load select.
+ * Use {@see projectFields()} only for creates.
  */
 final class MutationSchemaFactory
 {
 	public function __construct(
 		private readonly DataRuntime $runtime,
-		private readonly ItemRepositoryInterface $items,
 	) {
 	}
 
 	/**
 	 * @param list<string> $fieldNames
 	 */
-	public function projectFields(CollectionInterface $collection, array $fieldNames): RepresentationSchema
-	{
-		$query = $this->runtime->query($collection);
+	public function projectFields(
+		CollectionInterface $collection,
+		array $fieldNames,
+		?DataRuntime $runtime = null,
+	): RepresentationSchema {
+		$query = ($runtime ?? $this->runtime)->query($collection);
 		$names = array_values(array_unique(array_filter(
 			$fieldNames,
 			static fn (string $name): bool => $collection->hasField($name),
@@ -57,7 +58,7 @@ final class MutationSchemaFactory
 	}
 
 	/**
-	 * Load an existing row into the mutation Session via writable SelectQuery.
+	 * Load an existing row into the mutation Session via a scoped writable SelectQuery.
 	 *
 	 * @param list<string>|null $fieldNames null = all visible fields
 	 */
@@ -66,12 +67,19 @@ final class MutationSchemaFactory
 		CollectionInterface $collection,
 		Key $identity,
 		?array $fieldNames = null,
+		?DataRuntime $runtime = null,
 	): object {
 		$pkFields = PrimaryKey::of($collection)->getFieldNames();
 		$selected = $fieldNames ?? $collection->getVisibleFields();
 		$selected = array_values(array_unique([...$pkFields, ...$selected]));
 
-		$query = $this->items->select($collection, $selected);
+		$query = ($runtime ?? $this->runtime)->query($collection);
+		if ($selected !== []) {
+			$query->select(...array_map(
+				static fn (string $fieldName) => $query->field($fieldName),
+				$selected,
+			));
+		}
 		foreach ($identity->getValues() as $fieldName => $value) {
 			$query->where(x()->eq($query->field((string) $fieldName), $value));
 		}
@@ -90,9 +98,39 @@ final class MutationSchemaFactory
 	}
 
 	/**
-	 * Convert Directus/wire scalar payloads to PHP representation for Session writes.
+	 * Load a row by primary key on the provided (scoped) runtime.
 	 *
-	 * Nested relation bodies are not converted by Create/UpdateAction root mapping.
+	 * @param list<string>|null $fieldNames null = all visible fields
+	 * @return array<string, mixed>|null
+	 */
+	public function findByIdentity(
+		CollectionInterface $collection,
+		Key $identity,
+		?DataRuntime $runtime = null,
+		?array $fieldNames = null,
+	): ?array {
+		$selected = $fieldNames ?? $collection->getVisibleFields();
+		$query = ($runtime ?? $this->runtime)->query($collection);
+		if ($selected !== []) {
+			$query->select(...array_map(
+				static fn (string $fieldName) => $query->field($fieldName),
+				$selected,
+			));
+		} else {
+			$query->getSelections()->clearDefault();
+		}
+		foreach ($identity->getValues() as $fieldName => $value) {
+			$query->where(x()->eq($query->field((string) $fieldName), $value));
+		}
+		$query->limit(1);
+
+		$row = $query->fetchOne();
+
+		return is_array($row) ? $row : null;
+	}
+
+	/**
+	 * Convert Directus/wire scalar payloads to PHP representation for Session writes.
 	 *
 	 * @param array<string, mixed> $values
 	 * @return array<string, mixed>

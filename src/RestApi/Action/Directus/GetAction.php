@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Action\Directus;
 
+use ON\Auth\Action;
+use ON\Auth\PolicyGate;
+use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
@@ -13,29 +16,35 @@ use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\DataIntegration\BehaviorResolver;
+use ON\DataIntegration\OperationContext;
+use ON\DataIntegration\QueryScopePlanner;
 use ON\RestApi\Action\RestActionInterface;
 use ON\RestApi\Error\RestApiError;
-use ON\RestApi\Event\ItemGet;
-use ON\RestApi\Hook\RestHookDispatcher;
 use ON\RestApi\Query\Parser\DirectusQueryParser;
-use ON\RestApi\Query\Parser\QueryParserInterface;
 use ON\RestApi\Query\QueryContext;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\PrimaryKey;
 use ON\RestApi\Support\RegistrySupportTrait;
+use ON\RestApi\Support\RestIdentityResolver;
+use UnitEnum;
 
 final class GetAction implements RestActionInterface
 {
 	use RegistrySupportTrait;
 
-	private QueryParserInterface $parser;
+	private DirectusQueryParser $parser;
 
 	public function __construct(
 		private Registry $registry,
 		private DataRuntime $runtime,
 		private RestApiConfig $config,
-		private RestHookDispatcher $hooks,
-		?QueryParserInterface $parser = null,
+		private PolicyGate $authorization,
+		private PolicyResolver $policies,
+		private BehaviorResolver $behaviors,
+		private QueryScopePlanner $scopes,
+		private RestIdentityResolver $identity,
+		?DirectusQueryParser $parser = null,
 	) {
 		$this->parser = $parser ?? new DirectusQueryParser($runtime);
 	}
@@ -44,50 +53,64 @@ final class GetAction implements RestActionInterface
 	{
 		$payload = is_array($payload) ? $payload : [];
 		$options = ($options ?? []) + [
-			'dispatchEvents' => true,
 			'output' => PhpRepresentation::class,
 		];
 		$collection = $this->getCollectionOrThrow($this->registry, (string) ($params['collection'] ?? ''));
 		$identity = PrimaryKey::of($collection)->parseUrlId((string) ($params['id'] ?? ''));
 		$queryParams = is_array($payload['query'] ?? null) ? $payload['query'] : [];
-		$context = $this->createContext();
-		$query = $this->parser->parse($collection, $queryParams, $context);
-		$this->applyIdentity($query, $collection, $identity);
-		$query->limit(1);
+		$user = $this->identity->resolve($options);
+		$permission = ($options['permission'] ?? null) instanceof UnitEnum ? $options['permission'] : null;
 
-		$output = $options['output'];
-		$manualResult = false;
-		if ($options['dispatchEvents']) {
-			$event = new ItemGet($collection, $identity, $query, $context, $options);
-			$this->hooks->dispatch($collection, 'get', $event);
-			$query = $event->getQuery();
-			$context = $event->getContext();
-			$responseOptions = $event->getOptions() + ['output' => PhpRepresentation::class];
-			$output = $responseOptions['output'];
-			$manualResult = $event->isDefaultPrevented();
-			if (! $manualResult) {
-				$event->setResult($query->fetchOne());
-			}
-			$item = $event->getResult();
-		} else {
+		return $this->execute($collection, $identity, $queryParams, $user, (string) $options['output'], $permission);
+	}
+
+	/**
+	 * @param array<string, mixed> $queryParams
+	 * @return array{data: array<string, mixed>}
+	 */
+	public function execute(
+		CollectionInterface $collection,
+		Key $identity,
+		array $queryParams,
+		mixed $user,
+		string $output = PhpRepresentation::class,
+		?UnitEnum $permission = null,
+	): array {
+		$operation = new OperationContext($collection, Action::Get, $user, $identity, permission: $permission);
+		$context = QueryContext::fromConfig($this->config);
+		$plan = $this->parser->authorize($operation, $queryParams, $context, $this->authorization, $this->policies);
+
+		$next = function () use ($collection, $identity, $queryParams, $context, $operation, $plan, $output): array {
+			$scopes = $this->scopes->plan($this->runtime->getScopes(), $plan->collections, $operation->user, $operation);
+			$scopedRuntime = $this->runtime->withScopes($scopes);
+			$query = $this->parser->parse($collection, $queryParams, $context, $scopedRuntime, $plan);
+			$this->applyIdentity($query, $collection, $identity);
+			$query->limit(1);
+
 			$item = $query->fetchOne();
+			if ($item === null) {
+				throw RestApiError::notFound();
+			}
+
+			$item = $plan->stripUnreadableKeys($item);
+			$nativeAliases = $context->hasNativeRelationAliases();
+			if ($nativeAliases && $output !== PhpRepresentation::class) {
+				$schema = $query->getFetchSchema() ?? (new QueryRepresentationSchemaCompiler())->compile($query, forWrite: false);
+				$item = RelationAliases::mapNative($item, $schema, $output);
+			}
+			$item = map($item)->args($collection)->from(PhpRepresentation::class)->as($output)->to([]);
+			if (! $nativeAliases) {
+				$item = RelationAliases::apply($item, $context->getRelationResponseNames());
+			}
+
+			return ['data' => $item];
+		};
+
+		foreach (array_reverse($this->behaviors->forCollection($collection)) as [$handler, $behaviorOptions]) {
+			$next = static fn (): array => $handler->handle($operation, $next, $behaviorOptions);
 		}
 
-		if ($item === null) {
-			throw RestApiError::notFound();
-		}
-
-		$nativeAliases = $context->hasNativeRelationAliases();
-		if ($nativeAliases && $output !== PhpRepresentation::class) {
-			$schema = $query->getFetchSchema() ?? (new QueryRepresentationSchemaCompiler())->compile($query, forWrite: false);
-			$item = RelationAliases::mapNative($item, $schema, $output);
-		}
-		$item = map($item)->args($collection)->from(PhpRepresentation::class)->as($output)->to([]);
-		if (! $nativeAliases || $manualResult) {
-			$item = RelationAliases::apply($item, $context->getRelationResponseNames(), preserveExisting: $nativeAliases);
-		}
-
-		return ['data' => $item];
+		return $next();
 	}
 
 	private function applyIdentity(
@@ -98,10 +121,5 @@ final class GetAction implements RestActionInterface
 		foreach (PrimaryKey::of($collection)->getFields() as $field) {
 			$query->where(x()->eq($query->field($field->getName()), $identity->getFieldValue($field->getName())));
 		}
-	}
-
-	private function createContext(): QueryContext
-	{
-		return QueryContext::fromConfig($this->config);
 	}
 }

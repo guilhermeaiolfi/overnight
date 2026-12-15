@@ -4,34 +4,25 @@ declare(strict_types=1);
 
 namespace Tests\ON\Testing;
 
+use ON\Application;
+use ON\Auth\AllowAllPolicy;
+use ON\Auth\User\StandardUser;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\PersistenceException;
+use ON\DataIntegration\BehaviorCompiler;
 use ON\Event\EventDispatcher;
 use ON\Event\EventsExtension;
 use ON\Event\NamedEvent;
 use ON\GraphQL\Event\AfterMutation;
 use ON\GraphQL\Event\BeforeMutation;
 use ON\GraphQL\Event\QueryComplete;
-use ON\RestApi\Event\AuthorizationAwareEventInterface;
-use ON\RestApi\Event\AuthState;
 use ON\RestApi\Event\RequestComplete;
-use ON\RestApi\Hook\RestHooks;
 use ON\Testing\Event\TestingEventDispatcher;
 use ON\Testing\Preset\GraphQLPreset;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestCase;
 use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
-
-final class AllowAllRestHook
-{
-	public function allow(AuthorizationAwareEventInterface $event): void
-	{
-		if ($event->getAuthState() === AuthState::Pending) {
-			$event->allow(true);
-		}
-	}
-}
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RestApiAndGraphQLTest extends TestCase
@@ -49,6 +40,8 @@ final class RestApiAndGraphQLTest extends TestCase
 				});
 		});
 
+		$this->getJson('/api/widget')->assertUnauthorized();
+		$this->actingAs(new StandardUser('u1'));
 		$this->getJson('/api/widget')->assertForbidden();
 		$this->graphql('{ widget { totalCount } }', path: '/query')
 			->assertGraphQLData('widget.totalCount', 0);
@@ -59,9 +52,13 @@ final class RestApiAndGraphQLTest extends TestCase
 		$this->bootBlogApp();
 		$this->assertFalse($this->testApp()->pdo()->inTransaction());
 
-		// Collection without auth hooks fails closed with 403
+		// Collection without a policy fails closed (401 for guest, 403 for authenticated user)
+		$this->getJson('/items/locked_note')
+			->assertUnauthorized();
+		$this->actingAs(new StandardUser('u1'));
 		$this->getJson('/items/locked_note')
 			->assertForbidden();
+		$this->actingAsGuest();
 
 		$author = $this->fixtures()->create('author', ['name' => 'Ada Lovelace']);
 		$this->fixtures()->create('post', ['title' => 'Seeded Post', 'author_id' => $author['id']]);
@@ -306,7 +303,7 @@ final class RestApiAndGraphQLTest extends TestCase
 			$builder
 				->with(RestApiPreset::class)
 				->with(GraphQLPreset::class)
-				->withCollections(static function (Registry $registry): void {
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
 					$registry->collection('author')
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
@@ -328,17 +325,8 @@ final class RestApiAndGraphQLTest extends TestCase
 						->field('body', 'string')->end()
 						->end();
 
-					foreach (['author', 'post'] as $collectionName) {
-						$collection = $registry->getCollection($collectionName);
-						if ($collection === null) {
-							continue;
-						}
-
-						$hooks = RestHooks::for($collection);
-						foreach (['list', 'get', 'create.before', 'update.before', 'delete.before'] as $slot) {
-							$hooks->on($slot, [AllowAllRestHook::class, 'allow']);
-						}
-					}
+					$hooks->collection('author')->policy(AllowAllPolicy::class);
+					$hooks->collection('post')->policy(AllowAllPolicy::class);
 				});
 		});
 	}

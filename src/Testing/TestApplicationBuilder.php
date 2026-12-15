@@ -19,6 +19,7 @@ use ON\Config\ConfigExtension;
 use ON\Console\ConsoleExtension;
 use ON\Container\ContainerExtension;
 use ON\Data\Definition\Registry;
+use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\DataExtension;
 use ON\DB\DatabaseExtension;
 use ON\Event\EventsExtension;
@@ -52,7 +53,7 @@ final class TestApplicationBuilder
 	/** @var list<callable(ConfigExtension, Application): void> */
 	private array $configCallbacks = [];
 
-	/** @var list<callable(Registry, Application): void> */
+	/** @var list<callable(Registry, Application, BehaviorCompiler): void> */
 	private array $collectionCallbacks = [];
 
 	/** @var list<callable(RouterExtension, Application): void> */
@@ -194,7 +195,7 @@ final class TestApplicationBuilder
 	}
 
 	/**
-	 * @param callable(Registry, Application): void $callback
+	 * @param callable(Registry, Application, BehaviorCompiler): void $callback
 	 */
 	public function withCollections(callable $callback): self
 	{

@@ -6,11 +6,16 @@ namespace Tests\ON\RestApi;
 
 use BadMethodCallException;
 use DateTimeImmutable;
+use ON\Application;
+use ON\Auth\AllowAllPolicy;
 use ON\Data\Definition\Registry;
+use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\DataIntegration\Behavior;
+use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\OperationContext;
+use ON\Event\EventsExtension;
 use ON\RestApi\Event\FileUpload;
-use ON\RestApi\Event\ItemCreating;
-use ON\RestApi\Event\ItemUpdating;
-use ON\RestApi\Hook\RestHooks;
 use ON\Testing\Http\TestResponse;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestApplicationBuilder;
@@ -248,8 +253,8 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 	private function bootNewsArticleApp(): void
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
-			$builder->with(RestApiPreset::class)->withCollections(static function (Registry $registry): void {
-				$article = $registry->collection('news_article')
+			$builder->with(RestApiPreset::class)->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				$registry->collection('news_article')
 					->primaryKey('id')
 					->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 					->field('title', 'string')->type('string')->nullable(false)->end()
@@ -258,7 +263,7 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 					->field('modifiedon', 'datetime')->type('datetime')->nullable(false)->end()
 					->hasMany('images', 'news_article_file')->innerKey('id')->outerKey('news_id')->exclusive(true)->end();
 
-				$image = $registry->collection('news_article_file')
+				$registry->collection('news_article_file')
 					->primaryKey('id')
 					->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 					->field('news_id', 'int')->type('int')->nullable(false)->end()
@@ -269,12 +274,19 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 					->field('caption', 'text')->type('text')->nullable(true)->end()
 					->field('createdon', 'datetime')->type('datetime')->nullable(false)->end();
 
-				RestHooks::for($article)->on('update.before', [NewsArticleFixtureHooks::class, 'updateArticle']);
-				RestHooks::for($image)
-					->on('file.upload', [NewsArticleFixtureHooks::class, 'upload'])
-					->on('create.before', [NewsArticleFixtureHooks::class, 'createImage'])
-					->on('update.before', [NewsArticleFixtureHooks::class, 'updateImage']);
+				$hooks->collection('news_article')
+					->policy(AllowAllPolicy::class)
+					->use(NewsArticleStampBehavior::class);
+				$hooks->collection('news_article_file')
+					->policy(AllowAllPolicy::class)
+					->use(NewsArticleImageBehavior::class);
 			});
+		});
+
+		/** @var EventsExtension $events */
+		$events = $this->testApp()->app()->ext(EventsExtension::class);
+		$events->registerListener('restapi.file.upload', static function (FileUpload $event): void {
+			$event->setStoredValue(501);
 		});
 
 		$timestamp = new DateTimeImmutable('2025-01-01 10:00:00');
@@ -298,39 +310,26 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 	}
 }
 
-final class NewsArticleFixtureHooks
+final class NewsArticleStampBehavior extends Behavior
 {
-	public function upload(FileUpload $event): void
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
-		$event->setStoredValue(501);
-	}
-
-	public function createImage(ItemCreating $event): void
-	{
-		$event->allow(true);
-		$state = $event->getState();
-		$data = $state->getData();
-		$data['createdon'] ??= new DateTimeImmutable('2026-05-29 12:00:00');
-		$state->setData($data);
-	}
-
-	public function updateImage(ItemUpdating $event): void
-	{
-		$event->allow(true);
-		$state = $event->getState();
-		$data = $state->getData();
-		if (array_key_exists('sequence', $data)) {
-			$data['sequence'] = max(0, (int) $data['sequence']);
+		$effect = $draft->get($id);
+		if ($effect->operation === RowEffectOperation::Update && ! array_key_exists('modifiedon', $effect->values)) {
+			$draft->replace($id, $effect->withValue('modifiedon', new DateTimeImmutable('2026-05-29 12:00:00')));
 		}
-		$state->setData($data);
 	}
+}
 
-	public function updateArticle(ItemUpdating $event): void
+final class NewsArticleImageBehavior extends Behavior
+{
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
-		$event->allow(true);
-		$state = $event->getState();
-		$data = $state->getData();
-		$data['modifiedon'] ??= new DateTimeImmutable('2026-05-29 12:00:00');
-		$state->setData($data);
+		$effect = $draft->get($id);
+		if ($effect->operation === RowEffectOperation::Insert && ! array_key_exists('createdon', $effect->values)) {
+			$draft->replace($id, $effect->withValue('createdon', new DateTimeImmutable('2026-05-29 12:00:00')));
+		} elseif ($effect->operation === RowEffectOperation::Update && array_key_exists('sequence', $effect->values)) {
+			$draft->replace($id, $effect->withValue('sequence', max(0, (int) $effect->values['sequence'])));
+		}
 	}
 }

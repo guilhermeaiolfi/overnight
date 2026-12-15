@@ -105,16 +105,16 @@ RestApiExtension::install($app, [
 
 ### SQL Resolver and mutation pipeline
 
-**Reads** use ON\Data `SelectQuery` through Directus list/get actions.
+**Reads** use ON\Data `SelectQuery` through Directus `ListAction` and `GetAction`, enforcing `PolicyGate`, `PolicyResolver::readableFields()`, `QueryScopePlanner` (`policy.*` + behavior `scope.*` predicates), and `Behavior::handle()`.
 
 **Writes** go through `MutationCoordinator`:
 
-1. **Parse** — `DirectusPayloadParser` → `ToOneMutation` / `ToManyImplicitMutation` / `ToManyExplicitMutation` (rejects duplicate related identities).
-2. **Bind** — `DirectusMutationBinder` registers Session save intents (`update` / `create` / `identify` / `remove`) and relation membership state, verifying related identities exist and scoping explicit update/delete to the current relation baseline. Existing rows are writable-loaded into the mutation Session; creates use `SelectQuery::projection()`.
-3. **Before-events** — parent then children; `preventDefault()` stops flush (no after-events).
-4. **Flush** — `Session::sync()` + `Session::flush()` (one transaction for batch endpoints).
-5. **After-events** — children then parent; skipped on rollback or prevention.
-6. **Reload** — result rows via ON\Data query.
+1. **Authorize** — `PolicyGate::authorize()` enforces collection policies and `writableFields()` before uploads, ETag checks, or DB reads (default-deny: `401 UNAUTHENTICATED` for guests, `403 FORBIDDEN` for authenticated users).
+2. **Handle** — Root collection `Behavior::handle()` middleware wraps binding, flush, and reload.
+3. **Parse & Bind** — `DirectusPayloadParser` → `DirectusMutationBinder` binds onto one `Session` using the scoped `DataRuntime` (`QueryScopePlanner`), verifying related identities and authorizing nested creates, updates, deletes, and references (supporting parent `covers()`).
+4. **Flush** — One `Session::flush()` per single or batch request runs `FlushHooks::transform()` (applying `policy.*`/`scope.*` write guards and behavior transforms), validates available non-pending fields, executes SQL inside a transaction, and runs `ExecutedWriteValidator` in `beforeCommit` over `getExecutedWrites()` (rolling back on generated-ID, resolved-FK, or behavior-appended validation failures).
+5. **After-commit** — `FlushHooks::afterCommit()` runs post-commit observers (such as best-effort `Auditable` and `RevisionAddon`).
+6. **Reload** — Authorized, scoped `Action::Get` reload filtered by `readableFields()` (or `204 No Content` when write-only).
 
 #### Implicit vs explicit to-many
 
@@ -601,184 +601,18 @@ The stored path is saved in the database column as a string.
 
 ---
 
-## Events
+## Policies, Behaviors, and Events
 
-The REST API uses a browser-style event model. **Read** operations dispatch a single event per request. **Write** operations dispatch before/after pairs for each bound item in the mutation tree.
+REST endpoints enforce collection policies and behaviors registered via `DataDefinitionConfigureEvent::$hooks`. See the [Collection policies and behaviors guide](../collection-policies.md) for policy authoring (`AbstractPolicy`, `AllowAllPolicy`, `readableFields()`, `writableFields()`, `covers()`, `scope()`), built-in behaviors (`TenantScoped`, `SoftDeletes`, `Timestamps`, `Blameable`, `Slug`, `Auditable`), custom `Behavior` hooks (`define`, `scope`, `operationFor`, `operationScope`, `handle`, `transform`, `afterCommit`), and opt-in `RestApiConfig::addPermissionAction()` endpoints.
 
-### Read events
+### Remaining PSR-14 Events
 
-| Event Class | Event Name | Preventable | Default Action |
-|-------------|-----------|-------------|----------------|
-| `ItemList` | `restapi.item.list` | Yes | SQL SELECT |
-| `ItemGet` | `restapi.item.get` | Yes | SQL SELECT by ID |
-| `FileUpload` | `restapi.file.upload` | Yes | None (requires listener) |
-| `RequestComplete` | `restapi.request.complete` | No | — |
+| Event Class | Event Name | Description |
+|-------------|-----------|-------------|
+| `FileUpload` | `restapi.file.upload` | Dispatched for multipart uploaded files until `ON\Storage` / `FileUpload` behavior replaces it |
+| `RequestComplete` | `restapi.request.complete` | Dispatched by `RestMiddleware` after every response |
 
-### Write events — item lifecycle
-
-| Before (preventable) | After | Event Name (before / after) |
-|---------------------|-------|----------------------------|
-| `ItemCreating` | `ItemCreated` | `restapi.item.creating` / `restapi.item.created` |
-| `ItemUpdating` | `ItemUpdated` | `restapi.item.updating` / `restapi.item.updated` |
-| `ItemDeleting` | `ItemDeleted` | `restapi.item.deleting` / `restapi.item.deleted` |
-
-Order:
-
-- **before:** parent then children
-- **after:** children then parent (only after successful flush)
-
-Before-events expose:
-
-- `getState()` — `MutationStateInterface` façade over the Session representation that will flush. Hooks mutate pending **scalars** with `setValue()` / `setData()` (also written onto that representation). Hooks do **not** see `RecordState`.
-- `getKey()` / `getId()` — `ON\Data\Key` identity when available (`getPrimaryKeyValue()` remains as a deprecated alias).
-- `getPath()` — nested path segments (empty for root)
-- `preventDefault(?array $result = null)` — stop the write (no flush, no after-events). Root may supply an alternate result.
-
-Hook mutability boundaries:
-
-- **Supported:** scalar field changes, including fields absent from the original payload; explicit `null` via `setValue`.
-- **Unsupported:** changing primary-key fields on existing items (`IDENTITY_MUTATION_NOT_ALLOWED`); mutating relation membership / normalized relation intent through hooks (relation names are not scalar fields — there is no relation-intent hook API).
-- `setData()` replaces the pending overlay map; keys omitted from `setData` are not written again (representation values already set remain unchanged — not an implicit null).
-- Identity is `ON\Data\Key` via `PrimaryKey` helpers (`getKey()`), not a RestApi-specific PK value type.
-
-Authorization: implement `AuthorizationAwareEventInterface` listeners (`allow()`, `forbid()`, `requireAuthentication()`).
-
-Relation connect/disconnect events are not part of the Session mutation path. See [mutation upgrade notes](./rest-api-mutation-upgrade.md).
-
-### How writes flow
-
-```
-1. Parse + bind → BoundMutation tree on one Session (writable load / create+projection / relation state)
-2. Dispatch before-events (parent → child); reapply hook scalar mutations onto representations / RecordState
-3. Session::sync() + Session::flush()
-4. Reload roots via ON\Data Query; markReady(row) on state
-5. Dispatch after-events (child → parent)
-```
-
-Reads follow the simpler model:
-
-```
-1. Dispatch event (listeners run)
-2. Check event->isDefaultPrevented()
-   → true:  skip default SQL, use event result
-   → false: run default SQL, set result on event
-3. Return result
-```
-
-### Example: External search with Meilisearch
-
-Replace the default LIKE search with Meilisearch for better performance on large datasets:
-
-```php
-use ON\RestApi\Event\ItemList;
-
-$app->events->eventDispatcher->subscribeTo('restapi.item.list', function (ItemList $event) use ($meili) {
-    $search = $event->getParams()['search'] ?? null;
-    if ($search === null) {
-        return; // No search term — let default LIKE run
-    }
-
-    $index = $event->getCollection()->getName();
-    $result = $meili->index($index)->search($search, [
-        'limit' => $event->getParams()['limit'] ?? 100,
-        'offset' => $event->getParams()['offset'] ?? 0,
-    ]);
-
-    $event->setResult($result->getHits(), $result->getEstimatedTotalHits());
-    $event->preventDefault();
-});
-```
-
-### Example: Auto-set timestamps on create
-
-```php
-use ON\RestApi\Event\ItemCreating;
-
-$app->events->eventDispatcher->subscribeTo('restapi.item.creating', function (ItemCreating $event) {
-    if (!$event->isRoot()) {
-        return;
-    }
-
-    $event->getState()->setValue('created_at', date('Y-m-d H:i:s'));
-    $event->getState()->setValue('updated_at', date('Y-m-d H:i:s'));
-});
-```
-
-### Example: Audit logging on update
-
-```php
-use ON\RestApi\Event\ItemUpdating;
-
-$app->events->eventDispatcher->subscribeTo('restapi.item.updating', function (ItemUpdating $event) use ($logger) {
-    $logger->info('Item updating', [
-        'collection' => $event->getCollection()->getName(),
-        'id' => $event->getId(),
-        'path' => $event->getPathString(),
-    ]);
-});
-```
-
-### Example: Soft delete
-
-Replace hard delete by preventing the delete node and updating `deleted_at` via the queue:
-
-```php
-use ON\RestApi\Event\ItemDeleting;
-
-$app->events->eventDispatcher->subscribeTo('restapi.item.deleting', function (ItemDeleting $event) {
-    if (!$event->isRoot()) {
-        return;
-    }
-
-    $event->getQueue()->queueUpdate(
-        $event->getCollection(),
-        /* criteria from state PK */,
-        ['deleted_at' => date('Y-m-d H:i:s')]
-    );
-    $event->preventDefault(false);
-});
-```
-
-For production soft-delete, prefer building update criteria from `$event->getId()->getValues()` (or `PrimaryKey::of($collection)->getValue(...)`).
-
-### Using EventSubscriberInterface
-
-```php
-use ON\Event\EventSubscriberInterface;
-use ON\RestApi\Event\ItemCreating;
-use ON\RestApi\Event\ItemUpdating;
-
-class TimestampSubscriber implements EventSubscriberInterface
-{
-    public static function getSubscribedEvents(): array
-    {
-        return [
-            'restapi.item.creating' => [0, 'onItemCreating'],
-            'restapi.item.updating' => [0, 'onItemUpdating'],
-        ];
-    }
-
-    public function onItemCreating(ItemCreating $event): void
-    {
-        if (!$event->isRoot()) {
-            return;
-        }
-
-        $now = date('Y-m-d H:i:s');
-        $event->getState()->setValue('created_at', $now);
-        $event->getState()->setValue('updated_at', $now);
-    }
-
-    public function onItemUpdating(ItemUpdating $event): void
-    {
-        if (!$event->isRoot()) {
-            return;
-        }
-
-        $event->getState()->setValue('updated_at', date('Y-m-d H:i:s'));
-    }
-}
-```
+Legacy `RestHooks` and `ItemList` / `ItemGet` / `ItemCreating` / `ItemCreated` / `ItemUpdating` / `ItemUpdated` / `ItemDeleting` / `ItemDeleted` events have been removed in favor of collection policies and behaviors.
 
 ---
 
@@ -986,29 +820,17 @@ Exposes collection schema as read-only REST endpoints. Useful for building dynam
 
 ### Creating Custom Addons
 
-Implement `RestApiAddonInterface`:
+Implement `RestApiAddonInterface` (and optionally extend `ON\DataIntegration\Behavior` for collection lifecycle hooks or implement `MiddlewareInterface` for custom REST endpoints):
 
 ```php
+use ON\DataIntegration\Behavior;
 use ON\RestApi\Addon\RestApiAddonInterface;
 
-class MyAddon implements RestApiAddonInterface
+class MyAddon extends Behavior implements RestApiAddonInterface
 {
-    public function register(
-        Registry $registry,
-        ?RestResolverInterface $resolver,
-        ?EventDispatcherInterface $eventDispatcher,
-        ?\PDO $connection,
-        array $options = []
-    ): void {
-        // Register event listeners, set up state, etc.
-        $eventDispatcher?->subscribeTo('restapi.item.creating', function (\ON\RestApi\Event\ItemCreating $event) {
-            // Custom logic — e.g. $event->getState()->setValue('field', $value);
-        });
-    }
-
-    public function getMiddleware(): ?MiddlewareInterface
+    public function register(array $options = []): void
     {
-        return null; // or return a PSR-15 middleware
+        // Attach behavior metadata or configure addon state
     }
 }
 ```

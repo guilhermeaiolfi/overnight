@@ -7,16 +7,19 @@ namespace Tests\ON\RestApi;
 use BadMethodCallException;
 use Laminas\Diactoros\Response\JsonResponse;
 use Laminas\Diactoros\ServerRequest;
+use ON\Application;
+use ON\Auth\AbstractPolicy;
+use ON\Auth\AllowAllPolicy;
+use ON\Auth\User\StandardUser;
 use ON\Config\ConfigExtension;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\StorageType;
+use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\Mapper\DataMapperConfig;
+use ON\DataIntegration\OperationContext;
+use ON\Event\EventsExtension;
 use ON\RestApi\Action\RestActionRouter;
-use ON\RestApi\Error\RestApiError;
-use ON\RestApi\Event\AuthorizationAwareEventInterface;
 use ON\RestApi\Event\FileUpload;
-use ON\RestApi\Event\ItemCreating;
-use ON\RestApi\Hook\RestHooks;
 use ON\RestApi\Middleware\RestMiddleware;
 use ON\Testing\Http\TestResponse;
 use ON\Testing\Preset\RestApiPreset;
@@ -37,14 +40,14 @@ final class RestMiddlewareTest extends TestCase
 {
 	public function testListFieldsCanComeFromUriQueryString(): void
 	{
-		$this->bootRestApp(static function (Registry $registry): void {
-			$user = $registry->collection('user')
+		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			$registry->collection('user')
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('name', 'string')->end()
 				->field('email', 'string')->end()
 				->field('password', 'string')->hidden(true)->end();
-			RestHooks::for($user)->on('list', [RestMiddlewareTestHooks::class, 'allow']);
+			$hooks->collection('user')->policy(AllowAllPolicy::class);
 		});
 		$this->fixtures()->create('user', ['name' => 'Ada', 'email' => 'ada@example.test', 'password' => 'fixture-password']);
 
@@ -70,7 +73,7 @@ final class RestMiddlewareTest extends TestCase
 		$this->assertSame(501, (int) $row['file_id']);
 	}
 
-	public function testRootAuthorizationCanAllowNestedCreateOperations(): void
+	public function testRootPolicyCoversNestedCreateOperations(): void
 	{
 		$this->bootAssetApp();
 
@@ -106,17 +109,26 @@ final class RestMiddlewareTest extends TestCase
 
 	public function testDirectusFilesEndpointCreatesFileRecordAndDispatchesUploadEvent(): void
 	{
-		$hooks = new RestMiddlewareTestHooks();
-		$this->bootRestApp(static function (Registry $registry): void {
-			$files = $registry->collection('directus_files')
+		$uploads = [];
+		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			$registry->collection('directus_files')
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('title', 'string')->nullable(true)->end()
 				->field('file', 'upload')->dataType(StorageType::int())->end();
-			RestHooks::for($files)
-				->on('create.before', [RestMiddlewareTestHooks::class, 'allow'])
-				->on('file.upload', [RestMiddlewareTestHooks::class, 'upload']);
-		}, $hooks);
+			$hooks->collection('directus_files')->policy(AllowAllPolicy::class);
+		});
+
+		/** @var EventsExtension $events */
+		$events = $this->testApp()->app()->ext(EventsExtension::class);
+		$events->registerListener('restapi.file.upload', static function (FileUpload $event) use (&$uploads): void {
+			$uploads[] = [
+				'collection' => $event->getCollection()->getName(),
+				'field' => $event->getFieldName(),
+				'filename' => $event->getFile()->getClientFilename(),
+			];
+			$event->setStoredValue(501);
+		});
 
 		$this->sendMultipart('POST', '/items/files', ['title' => 'Uploaded file'], [
 			'file' => $this->createUploadedFile('photo.jpg', 'image/jpeg'),
@@ -128,28 +140,31 @@ final class RestMiddlewareTest extends TestCase
 			'collection' => 'directus_files',
 			'field' => 'file',
 			'filename' => 'photo.jpg',
-		]], $hooks->uploads);
+		]], $uploads);
 		$row = $this->testApp()->pdo()->query('SELECT title, file FROM directus_files')->fetch(PDO::FETCH_ASSOC);
 		$this->assertNotFalse($row);
 		$this->assertSame('Uploaded file', $row['title']);
 		$this->assertSame(501, (int) $row['file']);
 	}
 
-	public function testAuthorizationErrorsReturnReadableMessagesAndExtensions(): void
+	public function testDeniedPolicyReturnsUnauthenticatedForGuestsAndForbiddenForUsers(): void
 	{
-		$this->bootRestApp(static function (Registry $registry): void {
-			$asset = $registry->collection('asset')
+		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			$registry->collection('asset')
 				->primaryKey('id')
 				->field('id', 'int')->end()
 				->field('title', 'string')->nullable(true)->end();
-			RestHooks::for($asset)->on('create.before', [RestMiddlewareTestHooks::class, 'denyAsset']);
+			$hooks->collection('asset')->policy(DenyAssetCreatePolicy::class);
 		});
 
 		$this->postJson('/items/asset', ['title' => 'Blocked asset'])
+			->assertUnauthorized()
+			->assertJsonPath('errors.0.extensions.code', 'UNAUTHENTICATED');
+
+		$this->actingAs(new StandardUser('user-1'));
+		$this->postJson('/items/asset', ['title' => 'Blocked asset'])
 			->assertForbidden()
-			->assertJsonPath('errors.0.message', 'Missing permission "create" on resource "module:news".')
-			->assertJsonPath('errors.0.extensions.resource', 'module:news')
-			->assertJsonPath('errors.0.extensions.action', 'create');
+			->assertJsonPath('errors.0.extensions.code', 'FORBIDDEN');
 	}
 
 	public function testUnexpectedExceptionsOnlyExposeDetailsInDebugMode(): void
@@ -218,24 +233,21 @@ final class RestMiddlewareTest extends TestCase
 		$this->assertSame(1, $activations);
 	}
 
-	private function bootRestApp(callable $collections, ?RestMiddlewareTestHooks $hooks = null): void
+	private function bootRestApp(callable $collections): void
 	{
-		$this->bootApp(static function (TestApplicationBuilder $builder) use ($collections, $hooks): void {
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($collections): void {
 			$builder->with(RestApiPreset::class)
 				->withCollections($collections)
 				->withConfig(static function (ConfigExtension $config): void {
 					$config->get(DataMapperConfig::class)->register(UploadPassthroughFieldType::class);
 				});
-			if ($hooks !== null) {
-				$builder->fake(RestMiddlewareTestHooks::class, $hooks);
-			}
 		});
 	}
 
 	private function bootAssetApp(?bool $uploadRequired = null): void
 	{
-		$this->bootRestApp(static function (Registry $registry) use ($uploadRequired): void {
-			$asset = $registry->collection('asset')
+		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks) use ($uploadRequired): void {
+			$registry->collection('asset')
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('title', 'string')->nullable(true)->end()
@@ -246,14 +258,20 @@ final class RestMiddlewareTest extends TestCase
 				->field('asset_id', 'int')->end()
 				->field('title', 'string')->nullable(true)->end();
 
-			RestHooks::for($asset)
-				->on('create.before', [RestMiddlewareTestHooks::class, 'allow'])
-				->on('update.before', [RestMiddlewareTestHooks::class, 'allow']);
+			$hooks->collection('asset')->policy(CoveredAssetPolicy::class);
+			$hooks->collection('attachment')->policy(CoveredAttachmentPolicy::class);
 			if ($uploadRequired !== null) {
 				$attachment->field('file_id', 'upload')->dataType(StorageType::int())->nullable(! $uploadRequired);
-				RestHooks::for($attachment)->on('file.upload', [RestMiddlewareTestHooks::class, 'upload']);
 			}
 		});
+
+		if ($uploadRequired !== null) {
+			/** @var EventsExtension $events */
+			$events = $this->testApp()->app()->ext(EventsExtension::class);
+			$events->registerListener('restapi.file.upload', static function (FileUpload $event): void {
+				$event->setStoredValue(501);
+			});
+		}
 	}
 
 	/**
@@ -310,31 +328,37 @@ final class RestMiddlewareTest extends TestCase
 	}
 }
 
-final class RestMiddlewareTestHooks
+final class DenyAssetCreatePolicy extends AbstractPolicy
 {
-	/** @var list<array{collection: string, field: string, filename: ?string}> */
-	public array $uploads = [];
+}
 
-	public function allow(AuthorizationAwareEventInterface $event): void
+final class CoveredAssetPolicy extends AbstractPolicy
+{
+	public function get(OperationContext $context): bool
 	{
-		$event->allow(true);
+		return true;
 	}
 
-	public function denyAsset(ItemCreating $event): void
+	public function create(OperationContext $context): bool
 	{
-		$event->forbid(RestApiError::forbidden(
-			'Missing permission "create" on resource "module:news".',
-			['resource' => 'module:news', 'action' => 'create'],
-		));
+		return true;
 	}
 
-	public function upload(FileUpload $event): void
+	public function update(OperationContext $context): bool
 	{
-		$this->uploads[] = [
-			'collection' => $event->getCollection()->getName(),
-			'field' => $event->getFieldName(),
-			'filename' => $event->getFile()->getClientFilename(),
-		];
-		$event->setStoredValue(501);
+		return true;
+	}
+
+	public function covers(OperationContext $context): array
+	{
+		return ['attachments'];
+	}
+}
+
+final class CoveredAttachmentPolicy extends AbstractPolicy
+{
+	public function update(OperationContext $context): bool
+	{
+		return $context->parent?->collection->getName() === 'asset' && $context->relation === 'attachments';
 	}
 }

@@ -9,10 +9,12 @@ use ON\RestApi\Error\RestApiError;
 
 trait WriteInputTrait
 {
-	private function prepareInput(CollectionInterface $collection, array $typedInput, array $validationInput, bool $partial = false): array
+	/**
+	 * @param array<string, mixed> $typedInput
+	 * @return array<string, mixed>
+	 */
+	private function prepareInput(CollectionInterface $collection, array $typedInput): array
 	{
-		$this->validate($collection, $validationInput, $partial);
-
 		return $this->fileUploadEventEmitter->processInput($collection, $typedInput);
 	}
 

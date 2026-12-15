@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\RestApi;
 
+use InvalidArgumentException;
+use ON\Auth\Action;
 use ON\Config\Config;
 use ON\RestApi\Action\Directus\BatchDeleteAction;
 use ON\RestApi\Action\Directus\BatchUpdateAction;
@@ -12,7 +14,9 @@ use ON\RestApi\Action\Directus\DeleteAction;
 use ON\RestApi\Action\Directus\FilesAction;
 use ON\RestApi\Action\Directus\GetAction;
 use ON\RestApi\Action\Directus\ListAction;
+use ON\RestApi\Action\Directus\PerformAction;
 use ON\RestApi\Action\Directus\UpdateAction;
+use UnitEnum;
 
 class RestApiConfig extends Config
 {
@@ -57,6 +61,37 @@ class RestApiConfig extends Config
 			'action' => $actionClass,
 			'options' => $options,
 		];
+
+		return $this;
+	}
+
+	public function addPermissionAction(
+		string $name,
+		string|array $methods,
+		string $path,
+		UnitEnum $permission,
+		array $options = [],
+	): self {
+		if ($permission instanceof Action) {
+			throw new InvalidArgumentException('Permission actions require a behavior-owned permission enum, not a CRUD Action.');
+		}
+
+		if (! $this->hasActions()) {
+			$this->registerDefaultActions();
+		}
+
+		$methods = array_map(
+			static fn (string $method): string => strtoupper($method),
+			is_array($methods) ? array_values($methods) : [$methods]
+		);
+
+		array_unshift($this->actions, [
+			'name' => $name,
+			'methods' => $methods,
+			'path' => $path,
+			'action' => PerformAction::class,
+			'options' => $options + ['permission' => $permission],
+		]);
 
 		return $this;
 	}

@@ -9,30 +9,27 @@ use ON\Data\Definition\Registry;
 use ON\Data\Key;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\RestApi\Action\RestActionInterface;
-use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Mutation\FileUploadEventEmitter;
 use ON\RestApi\Mutation\MutationCoordinator;
-use ON\RestApi\Repository\ItemRepositoryInterface;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\ETagTrait;
 use ON\RestApi\Support\PrimaryKey;
 use ON\RestApi\Support\RegistrySupportTrait;
-use ON\RestApi\Support\ValidationTrait;
+use ON\RestApi\Support\RestIdentityResolver;
 
 final class UpdateAction implements RestActionInterface
 {
 	use ETagTrait;
 	use RegistrySupportTrait;
-	use ValidationTrait;
 	use WriteInputTrait;
 
 	public function __construct(
 		private Registry $registry,
 		private MutationCoordinator $mutations,
-		private ItemRepositoryInterface $items,
 		private RestApiConfig $config,
 		// Required (no `= null`): PHP-DI skips optional deps and would leave uploads unconverted.
 		private FileUploadEventEmitter $fileUploadEventEmitter,
+		private RestIdentityResolver $identity,
 	) {
 	}
 
@@ -40,7 +37,6 @@ final class UpdateAction implements RestActionInterface
 	{
 		$payload = is_array($payload) ? $payload : [];
 		$options = ($options ?? []) + [
-			'dispatchEvents' => true,
 			'input' => PhpRepresentation::class,
 			'output' => PhpRepresentation::class,
 		];
@@ -50,10 +46,11 @@ final class UpdateAction implements RestActionInterface
 		$identity = PrimaryKey::of($collection)->parseUrlId((string) ($params['id'] ?? ''));
 		$headers = is_array($payload['headers'] ?? null) ? $payload['headers'] : [];
 		$ifMatch = $this->getIfMatch($headers);
-		$prepare = function (array $input, Key $identity, array $validation) use ($collection, $ifMatch): array {
-			$this->checkIfMatch($collection, $identity, $ifMatch);
+		$user = $this->identity->resolve($options);
 
-			return $this->prepareInput($collection, $input, $validation, partial: true);
+		$prepare = fn (array $input): array => $this->prepareInput($collection, $input);
+		$checkPrecondition = function (CollectionInterface $col, Key $key, array $row) use ($ifMatch): void {
+			$this->checkIfMatchRow($col, $row, $ifMatch);
 		};
 
 		$result = $this->mutations->update(
@@ -61,25 +58,13 @@ final class UpdateAction implements RestActionInterface
 			$identity,
 			$body,
 			$files,
-			(bool) $options['dispatchEvents'],
+			$user,
 			$options['output'],
 			$prepare,
 			$options['input'],
+			$checkPrecondition,
 		);
 
-		if ($result === []) {
-			throw RestApiError::notFound();
-		}
-
-		return ['data' => $result];
-	}
-
-	protected function getItemForETag(CollectionInterface $collection, Key|string $identity): ?array
-	{
-		return $this->items->findByIdentity(
-			$collection,
-			PrimaryKey::of($collection)->getValue($identity),
-			PhpRepresentation::class,
-		);
+		return $result === null ? null : ['data' => $result];
 	}
 }

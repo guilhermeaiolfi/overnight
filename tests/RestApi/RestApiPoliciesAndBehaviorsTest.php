@@ -1,0 +1,726 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\ON\RestApi;
+
+use Closure;
+use DateTimeImmutable;
+use InvalidArgumentException;
+use ON\Application;
+use ON\Auth\AbstractPolicy;
+use ON\Auth\Action;
+use ON\Auth\AllowAllPolicy;
+use ON\Auth\TenantResolverInterface;
+use ON\Auth\User\StandardUser;
+use ON\Config\ConfigExtension;
+use ON\Data\Definition\Registry;
+use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Query\FieldSourceInterface;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeContext;
+use function ON\Data\Query\x;
+use ON\DataIntegration\Behavior;
+use ON\DataIntegration\Behavior\Auditable;
+use ON\DataIntegration\Behavior\Blameable;
+use ON\DataIntegration\Behavior\Clock;
+use ON\DataIntegration\Behavior\Slug;
+use ON\DataIntegration\Behavior\SoftDeletePermission;
+use ON\DataIntegration\Behavior\SoftDeletes;
+use ON\DataIntegration\Behavior\TenantScoped;
+use ON\DataIntegration\Behavior\Timestamps;
+use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\OperationContext;
+use ON\RestApi\Addon\RevisionAddon;
+use ON\RestApi\RestApiConfig;
+use ON\Testing\Preset\RestApiPreset;
+use ON\Testing\TestApplicationBuilder;
+use ON\Testing\TestCase;
+use PDO;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use UnitEnum;
+
+#[RequiresPhpExtension('pdo_sqlite')]
+final class RestApiPoliciesAndBehaviorsTest extends TestCase
+{
+	public function testDefaultDenyEnforcesUnauthenticatedAndForbiddenAcrossAllRestEndpoints(): void
+	{
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)
+				->withCollections(static function (Registry $registry): void {
+					$registry->collection('secret')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('title', 'string')->nullable(true)->end()
+						->end();
+				});
+		});
+
+		$this->fixtures()->create('secret', ['title' => 'Locked']);
+
+		// Guest receives 401 UNAUTHENTICATED on every endpoint.
+		$this->getJson('/items/secret')->assertUnauthorized()->assertJsonPath('errors.0.extensions.code', 'UNAUTHENTICATED');
+		$this->getJson('/items/secret/1')->assertUnauthorized()->assertJsonPath('errors.0.extensions.code', 'UNAUTHENTICATED');
+		$this->postJson('/items/secret', ['title' => 'New'])->assertUnauthorized()->assertJsonPath('errors.0.extensions.code', 'UNAUTHENTICATED');
+		$this->patchJson('/items/secret/1', ['title' => 'Edit'])->assertUnauthorized()->assertJsonPath('errors.0.extensions.code', 'UNAUTHENTICATED');
+		$this->patchJson('/items/secret', [['id' => 1, 'title' => 'Edit']])->assertUnauthorized()->assertJsonPath('errors.0.extensions.code', 'UNAUTHENTICATED');
+		$this->deleteJson('/items/secret/1')->assertUnauthorized()->assertJsonPath('errors.0.extensions.code', 'UNAUTHENTICATED');
+		$this->deleteJson('/items/secret', [1])->assertUnauthorized()->assertJsonPath('errors.0.extensions.code', 'UNAUTHENTICATED');
+
+		// Authenticated user without a policy receives 403 FORBIDDEN on every endpoint.
+		$this->actingAs(new RestTestUser(1, 10));
+		$this->getJson('/items/secret')->assertForbidden()->assertJsonPath('errors.0.extensions.code', 'FORBIDDEN');
+		$this->getJson('/items/secret/1')->assertForbidden()->assertJsonPath('errors.0.extensions.code', 'FORBIDDEN');
+		$this->postJson('/items/secret', ['title' => 'New'])->assertForbidden()->assertJsonPath('errors.0.extensions.code', 'FORBIDDEN');
+		$this->patchJson('/items/secret/1', ['title' => 'Edit'])->assertForbidden()->assertJsonPath('errors.0.extensions.code', 'FORBIDDEN');
+		$this->patchJson('/items/secret', [['id' => 1, 'title' => 'Edit']])->assertForbidden()->assertJsonPath('errors.0.extensions.code', 'FORBIDDEN');
+		$this->deleteJson('/items/secret/1')->assertForbidden()->assertJsonPath('errors.0.extensions.code', 'FORBIDDEN');
+		$this->deleteJson('/items/secret', [1])->assertForbidden()->assertJsonPath('errors.0.extensions.code', 'FORBIDDEN');
+	}
+
+	public function testReadableWritableFieldsCoversAndPolicyScopesAcrossReadsFiltersAggregatesAndWrites(): void
+	{
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('tag')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('name', 'string')->end()
+						->field('internal_code', 'string')->nullable(true)->end()
+						->end();
+
+					$registry->collection('post_tag')
+						->primaryKey('post_id', 'tag_id')
+						->field('post_id', 'int')->end()
+						->field('tag_id', 'int')->end()
+						->field('active', 'int')->default(1)->end()
+						->end();
+
+					$registry->collection('comment')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('post_id', 'int')->end()
+						->field('body', 'string')->end()
+						->field('secret_ip', 'string')->nullable(true)->end()
+						->field('visible', 'int')->default(1)->end()
+						->end();
+
+					$registry->collection('post')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('owner_id', 'int')->end()
+						->field('title', 'string')->end()
+						->field('secret_note', 'string')->nullable(true)->end()
+						->field('views', 'int')->default(0)->end()
+						->hasMany('comments', 'comment')->innerKey('id')->outerKey('post_id')->end()
+						->relation('tags', M2MRelation::class)
+							->collection('tag')
+							->innerKey('id')
+							->outerKey('id')
+							->through('post_tag')
+								->innerKey('post_id')
+								->outerKey('tag_id')
+								->end()
+							->end()
+						->end();
+
+					$registry->collection('dropbox')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('message', 'string')->end()
+						->end();
+
+					$hooks->collection('post')->policy(RestPostPolicy::class);
+					$hooks->collection('comment')->policy(RestCommentPolicy::class);
+					$hooks->collection('tag')->policy(AllowAllPolicy::class);
+					$hooks->collection('post_tag')->use(ActiveMembershipBehavior::class)->policy(AllowAllPolicy::class);
+					$hooks->collection('dropbox')->policy(WriteOnlyDropboxPolicy::class);
+				});
+		});
+
+		$this->fixtures()->seed([
+			'post' => [
+				['id' => 1, 'owner_id' => 1, 'title' => 'Alpha', 'secret_note' => 'classified-alpha', 'views' => 10],
+				['id' => 2, 'owner_id' => 1, 'title' => 'Beta', 'secret_note' => 'classified-beta', 'views' => 20],
+				['id' => 3, 'owner_id' => 2, 'title' => 'Other User Post', 'secret_note' => 'other-secret', 'views' => 100],
+			],
+			'comment' => [
+				['id' => 1, 'post_id' => 1, 'body' => 'Public reply', 'secret_ip' => '10.0.0.1', 'visible' => 1],
+				['id' => 2, 'post_id' => 1, 'body' => 'Moderated reply', 'secret_ip' => '10.0.0.2', 'visible' => 0],
+				['id' => 3, 'post_id' => 3, 'body' => 'Other reply', 'secret_ip' => '10.0.0.3', 'visible' => 1],
+			],
+			'tag' => [
+				['id' => 1, 'name' => 'ActiveTag', 'internal_code' => 'A1'],
+				['id' => 2, 'name' => 'InactiveLinkTag', 'internal_code' => 'I2'],
+			],
+			'post_tag' => [
+				['post_id' => 1, 'tag_id' => 1, 'active' => 1],
+				['post_id' => 1, 'tag_id' => 2, 'active' => 0],
+			],
+		]);
+
+		// Write-only collection: guest create returns 204 without leaking data; direct get is 401.
+		$this->postJson('/items/dropbox', ['message' => 'Hello'])->assertNoContent();
+		$this->assertSame('Hello', $this->testApp()->pdo()->query('SELECT message FROM dropbox')->fetchColumn());
+		$this->getJson('/items/dropbox/1')->assertUnauthorized();
+
+		// Authenticate as user #1.
+		$this->actingAs(new RestTestUser(1, 10));
+
+		// Policy scope hides user #2's post; wildcard omits unreadable secret_note; meta respects policy scope.
+		$list = $this->getJson('/items/post?meta=total_count,filter_count&filter[title][_eq]=Alpha')
+			->assertOk()
+			->assertJsonPath('meta.total_count', 2)
+			->assertJsonPath('meta.filter_count', 1);
+		$this->assertSame([['id' => 1, 'title' => 'Alpha', 'views' => 10]], $list->json('data'));
+
+		// Scoped-out GET returns 404 (no cross-owner existence leak).
+		$this->getJson('/items/post/3')->assertNotFound();
+
+		// Explicit unreadable field is rejected on fields, filter, sort, groupBy, aggregate.
+		$this->getJson('/items/post?fields=id,secret_note')->assertForbidden();
+		$this->getJson('/items/post?filter[secret_note][_eq]=classified-alpha')->assertForbidden();
+		$this->getJson('/items/post?sort=secret_note')->assertForbidden();
+		$this->getJson('/items/post?groupBy=secret_note&aggregate[count]=id')->assertForbidden();
+		$this->getJson('/items/post?aggregate[min]=secret_note')->assertForbidden();
+
+		// Search never probes unreadable secret_note.
+		$this->getJson('/items/post?search=classified-alpha')->assertOk()->assertExactJson(['data' => []]);
+		$this->getJson('/items/post?search=Alpha')->assertOk()->assertJsonCount(1, 'data');
+
+		// Aggregate respects policy.* row scope (sum of user #1's views = 30, excludes user #2's 100).
+		$this->getJson('/items/post?aggregate[sum]=views')
+			->assertOk()
+			->assertJsonPath('data.0.sum.views', 30);
+
+		// Relation covers() allows nested comments read & filter EXISTS, while direct comment access is 403.
+		// Target policy readableFields (omits secret_ip) and row scope (visible=1) still apply!
+		// M2M membership scope (active=1) hides tag #2 on both selection and filter EXISTS!
+		$this->getJson('/items/comment')->assertForbidden();
+		$nested = $this->getJson('/items/post/1?fields=id,title,comments.*,tags.name')
+			->assertOk();
+		$this->assertSame([['id' => 1, 'body' => 'Public reply']], $nested->json('data.comments'));
+		$this->assertSame([['name' => 'ActiveTag']], $nested->json('data.tags'));
+
+		// Unreadable child field in nested selection or filter is forbidden.
+		$this->getJson('/items/post/1?fields=id,comments.secret_ip')->assertForbidden();
+		$this->getJson('/items/post?filter[comments][secret_ip][_eq]=10.0.0.1')->assertForbidden();
+
+		// M2M membership scope also applies inside relation EXISTS filter.
+		$this->getJson('/items/post?filter[tags][name][_eq]=InactiveLinkTag')->assertOk()->assertExactJson(['data' => []]);
+		$this->getJson('/items/post?filter[tags][name][_eq]=ActiveTag')->assertOk()->assertJsonCount(1, 'data');
+
+		// Writable fields check rejects secret_note on POST and PATCH.
+		$this->postJson('/items/post', ['owner_id' => 1, 'title' => 'Bad', 'secret_note' => 'nope'])->assertForbidden();
+		$this->patchJson('/items/post/1', ['secret_note' => 'nope'])->assertForbidden();
+
+		// Relation covers() allows nested comment create on post create/update (target before() veto still applies!).
+		$this->postJson('/items/comment', ['post_id' => 1, 'body' => 'Direct'])->assertForbidden();
+		$this->postJson('/items/post', [
+			'owner_id' => 1,
+			'title' => 'With vetoed comment',
+			'comments' => [['body' => 'VETO']],
+		])->assertForbidden();
+
+		$created = $this->postJson('/items/post', [
+			'owner_id' => 1,
+			'title' => 'With covered comment',
+			'comments' => [['body' => 'Allowed via parent']],
+		])->assertOk();
+		// Reload response omits unreadable secret_note and owner_id.
+		$this->assertSame(['id', 'title', 'views'], array_keys($created->json('data')));
+
+		// Scoped-out update/delete (single & batch) return 404 and leave user #2's row untouched.
+		$this->patchJson('/items/post/3', ['title' => 'Hijack'])->assertNotFound();
+		$this->patchJson('/items/post', [['id' => 1, 'title' => 'Ok'], ['id' => 3, 'title' => 'Hijack']])->assertNotFound();
+		$this->assertSame('Alpha', $this->testApp()->pdo()->query('SELECT title FROM post WHERE id = 1')->fetchColumn());
+		$this->assertSame('Other User Post', $this->testApp()->pdo()->query('SELECT title FROM post WHERE id = 3')->fetchColumn());
+
+		$this->deleteJson('/items/post/3')->assertNotFound();
+		$this->deleteJson('/items/post', [1, 3])->assertNotFound();
+		$this->assertSame(3, (int) $this->testApp()->pdo()->query('SELECT COUNT(*) FROM post WHERE id IN (1, 2, 3)')->fetchColumn());
+	}
+
+	public function testAllSixBuiltInBehaviorsAndGenericPerformActionEndToEndThroughRest(): void
+	{
+		$clock = new RestFrozenClock('2026-05-01 10:00:00');
+		$tenants = new RestUserTenantResolver();
+
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($clock, $tenants): void {
+			$builder->with(RestApiPreset::class)
+				->fake(Clock::class, $clock)
+				->fake(TenantResolverInterface::class, $tenants)
+				->withConfig(static function (ConfigExtension $config): void {
+					$rest = $config->get(RestApiConfig::class);
+					$rest
+						->addPermissionAction('trash.list', 'GET', '{collection}/trashed', SoftDeletePermission::ViewTrashed)
+						->addPermissionAction('trash.restore', 'POST', '{collection}/{id}/restore', SoftDeletePermission::Restore)
+						->addPermissionAction('trash.force', 'DELETE', '{collection}/{id}/force', SoftDeletePermission::ForceDelete)
+						->addPermissionAction('article.publish', 'POST', '{collection}/{id}/publish', RestPublishingPermission::Publish);
+				})
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('category')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('name', 'string')->end()
+						->end();
+
+					$registry->collection('article')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('category_id', 'int')->nullable(true)->end()
+						->field('title', 'string')->validation('required')->end()
+						->field('published', 'bool')->default(false)->end()
+						->belongsTo('category', 'category')->innerKey('category_id')->outerKey('id')->nullable(true)->end()
+						->end();
+
+					$hooks->collection('category')
+						->policy(AllowAllPolicy::class)
+						->use(TenantScoped::class);
+
+					$hooks->collection('article')
+						->policy(RestArticlePolicy::class)
+						->use(TenantScoped::class)
+						->use(SoftDeletes::class)
+						->use(Timestamps::class)
+						->use(Blameable::class)
+						->use(Slug::class, ['from' => ['title'], 'uniqueBy' => 'tenant_id'])
+						->use(Auditable::class, ['failSilently' => false])
+						->use(RestPublishingBehavior::class);
+				});
+		});
+
+		// Seed two tenants' categories directly.
+		$this->fixtures()->seed([
+			'category' => [
+				['id' => 1, 'tenant_id' => 10, 'name' => 'Tenant 10 Cat'],
+				['id' => 2, 'tenant_id' => 20, 'name' => 'Tenant 20 Cat'],
+			],
+		]);
+
+		// Missing tenant (guest with no tenant) is denied.
+		$this->getJson('/items/article')->assertUnauthorized();
+
+		// Authenticate as user #7 in tenant #10 (moderator, not admin).
+		$tenant10User = new RestTestUser(7, 10, canModerate: true, isAdmin: false);
+		$this->actingAs($tenant10User);
+
+		// TenantScoped rejects spoofed tenant_id and cross-tenant belongsTo FK.
+		$this->postJson('/items/article', ['title' => 'Spoof', 'tenant_id' => 20])->assertForbidden();
+		$this->postJson('/items/article', ['title' => 'Cross Tenant', 'category_id' => 2])->assertForbidden();
+
+		// Behavior guards reject direct writes to slug and deleted_at.
+		$this->postJson('/items/article', ['title' => 'Manual Slug', 'slug' => 'manual'])->assertForbidden();
+		$this->postJson('/items/article', ['title' => 'Pre-deleted', 'deleted_at' => '2026-05-01 00:00:00'])->assertForbidden();
+
+		// Valid batch create stamps tenant_id, created_at/updated_at, created_by/updated_by, unique slugs, and strict audit logs.
+		$batch = $this->postJson('/items/article', [
+			['title' => 'Hello World', 'category_id' => 1],
+			['title' => 'Hello World', 'category_id' => 1],
+		])->assertOk();
+		$items = $batch->json('data');
+		$this->assertCount(2, $items);
+		$this->assertSame('hello-world', $items[0]['slug']);
+		$this->assertSame('hello-world-2', $items[1]['slug']);
+		$this->assertSame(10, $items[0]['tenant_id']);
+		$this->assertSame(7, $items[0]['created_by']);
+		$this->assertSame(7, $items[0]['updated_by']);
+		$this->assertStringStartsWith('2026-05-01', $items[0]['created_at']);
+
+		// Timestamps/Blameable reject mutating creation fields; normal update refreshes updated_at, updated_by, and slug.
+		$clock->set('2026-05-02 12:00:00');
+		$this->patchJson('/items/article/1', ['created_at' => '2020-01-01 00:00:00'])->assertForbidden();
+		$this->patchJson('/items/article/1', ['created_by' => 99])->assertForbidden();
+
+		$updated = $this->patchJson('/items/article/1', ['title' => 'Renamed Post'])->assertOk();
+		$this->assertSame('renamed-post', $updated->json('data.slug'));
+		$this->assertStringStartsWith('2026-05-02', $updated->json('data.updated_at'));
+
+		// Generic PerformAction with custom behavior permission (PublishingPermission::Publish).
+		// Caller-supplied payload is ignored; behavior supplies published = true.
+		$published = $this->postJson('/items/article/1/publish', ['title' => 'IGNORED_OVERRIDE'])->assertOk();
+		$this->assertSame('Renamed Post', $published->json('data.title'));
+		$this->assertTrue($published->json('data.published'));
+
+		// Unclaimed permission on another collection (category doesn't register Publishing) is denied.
+		$this->postJson('/items/category/1/publish')->assertForbidden();
+
+		// Tenant #20 user sees zero articles from tenant #10 (list, get, aggregate, patch, delete).
+		$this->actingAs(new RestTestUser(8, 20, canModerate: true, isAdmin: true));
+		$this->getJson('/items/article')->assertOk()->assertExactJson(['data' => []]);
+		$this->getJson('/items/article/1')->assertNotFound();
+		$this->getJson('/items/article?aggregate[count]=id')->assertOk()->assertJsonPath('data.0.count.id', 0);
+		$this->patchJson('/items/article/1', ['title' => 'Cross tenant edit'])->assertNotFound();
+		$this->deleteJson('/items/article/1')->assertNotFound();
+		// Same slug in tenant #20 does not collide thanks to uniqueBy => tenant_id.
+		$t20 = $this->postJson('/items/article', ['title' => 'Renamed Post', 'category_id' => 2])->assertOk();
+		$this->assertSame('renamed-post', $t20->json('data.slug'));
+
+		// Switch back to tenant #10 moderator: DELETE soft-deletes article #1.
+		$this->actingAs($tenant10User);
+		$clock->set('2026-05-03 08:00:00');
+		$this->deleteJson('/items/article/1')->assertNoContent();
+
+		// Soft-deleted row is excluded from normal GET, list, aggregate, PATCH, DELETE.
+		$this->getJson('/items/article/1')->assertNotFound();
+		$this->getJson('/items/article')->assertOk()->assertJsonCount(1, 'data');
+		$this->patchJson('/items/article/1', ['title' => 'Ghost'])->assertNotFound();
+		$this->deleteJson('/items/article/1')->assertNotFound();
+
+		// Opt-in PerformAction: ViewTrashed lists trashed rows in tenant #10 only (with Directus filters).
+		$trashed = $this->getJson('/items/article/trashed?fields=id,title,slug')->assertOk();
+		$this->assertSame([['id' => 1, 'title' => 'Renamed Post', 'slug' => 'renamed-post']], $trashed->json('data'));
+
+		// Moderator lacks ForceDelete -> 403.
+		$this->deleteJson('/items/article/1/force')->assertForbidden();
+
+		// Moderator has Restore -> clears deleted_at and returns restored live row (while ignoring caller payload).
+		$clock->set('2026-05-04 09:00:00');
+		$restored = $this->postJson('/items/article/1/restore', ['title' => 'IGNORED'])->assertOk();
+		$this->assertSame('Renamed Post', $restored->json('data.title'));
+		$this->assertNull($restored->json('data.deleted_at'));
+		$this->getJson('/items/article/1')->assertOk()->assertJsonPath('data.title', 'Renamed Post');
+
+		// Soft-delete again, then admin force-deletes permanently.
+		$this->deleteJson('/items/article/1')->assertNoContent();
+		$this->actingAs(new RestTestUser(9, 10, canModerate: true, isAdmin: true));
+		$this->deleteJson('/items/article/1/force')->assertNoContent();
+		$this->assertFalse($this->testApp()->pdo()->query('SELECT id FROM article WHERE id = 1')->fetch());
+
+		// Strict audit_logs recorded all applied operations including Publish, delete, Restore, ForceDelete.
+		$actions = $this->testApp()->pdo()
+			->query('SELECT action FROM audit_logs WHERE collection = "article" ORDER BY id')
+			->fetchAll(PDO::FETCH_COLUMN);
+		$this->assertContains('insert', $actions);
+		$this->assertContains('update', $actions);
+		$this->assertContains('Publish', $actions);
+		$this->assertContains('delete', $actions);
+		$this->assertContains('Restore', $actions);
+		$this->assertContains('ForceDelete', $actions);
+	}
+
+	public function testExecutedWriteValidatorRollsBackStrictAuditAndRevisionOnFailure(): void
+	{
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class, [
+				'addons' => [
+					RevisionAddon::class => ['table' => 'revisions', 'collections' => ['item']],
+				],
+			])
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('item')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->validation('in:1')->end()
+						->field('title', 'string')->validation('required')->end()
+						->end();
+
+					$hooks->collection('item')
+						->policy(AllowAllPolicy::class)
+						->use(Auditable::class, ['failSilently' => false]);
+				});
+		});
+
+		$this->testApp()->pdo()->exec(
+			'CREATE TABLE revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, collection TEXT, item_id TEXT, action TEXT, data TEXT, delta TEXT, parent INTEGER NULL, created_at TEXT)'
+		);
+
+		// First insert gets id=1 (passes id validation in:1) -> commits, creates audit + revision.
+		$this->postJson('/items/item', ['title' => 'First'])->assertOk()->assertJsonPath('data.id', 1);
+		$this->assertSame(1, (int) $this->testApp()->pdo()->query('SELECT COUNT(*) FROM item')->fetchColumn());
+		$this->assertSame(1, (int) $this->testApp()->pdo()->query('SELECT COUNT(*) FROM audit_logs')->fetchColumn());
+		$this->assertSame(1, (int) $this->testApp()->pdo()->query('SELECT COUNT(*) FROM revisions')->fetchColumn());
+
+		// Second insert gets generated id=2 (fails ExecutedWriteValidator in:1 in beforeCommit) -> full rollback!
+		$this->postJson('/items/item', ['title' => 'Second'])
+			->assertBadRequest()
+			->assertJsonPath('errors.0.extensions.code', 'VALIDATION_ERROR')
+			->assertJsonPath('errors.0.extensions.field', 'id');
+
+		$this->assertSame(1, (int) $this->testApp()->pdo()->query('SELECT COUNT(*) FROM item')->fetchColumn());
+		$this->assertSame(1, (int) $this->testApp()->pdo()->query('SELECT COUNT(*) FROM audit_logs')->fetchColumn());
+		$this->assertSame(1, (int) $this->testApp()->pdo()->query('SELECT COUNT(*) FROM revisions')->fetchColumn());
+	}
+
+	public function testAddPermissionActionRejectsRawCrudAction(): void
+	{
+		$config = new RestApiConfig();
+
+		$this->expectException(InvalidArgumentException::class);
+		$config->addPermissionAction('bad', 'POST', '{collection}/{id}/update', Action::Update);
+	}
+
+	public function testBestEffortAuditableLeavesCommittedWriteIntactWhenAuditTableFails(): void
+	{
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('note')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('title', 'string')->validation('required')->end()
+						->end();
+
+					$hooks->collection('note')
+						->policy(AllowAllPolicy::class)
+						->use(Auditable::class, ['failSilently' => true]);
+				});
+		});
+
+		// Normal best-effort audit writes after commit.
+		$this->postJson('/items/note', ['title' => 'Audited'])->assertOk();
+		$this->assertSame(1, (int) $this->testApp()->pdo()->query('SELECT COUNT(*) FROM audit_logs')->fetchColumn());
+
+		// Drop audit_logs so best-effort logging fails: the REST write must still commit!
+		$this->testApp()->pdo()->exec('DROP TABLE audit_logs');
+		$this->postJson('/items/note', ['title' => 'Still committed'])->assertOk();
+		$this->assertSame(2, (int) $this->testApp()->pdo()->query('SELECT COUNT(*) FROM note')->fetchColumn());
+	}
+
+	public function testRestoreOnlyModeratorSucceedsWithNoContentWithoutGetPermission(): void
+	{
+		$clock = new RestFrozenClock('2026-05-01 10:00:00');
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($clock): void {
+			$builder->with(RestApiPreset::class)
+				->fake(Clock::class, $clock)
+				->withConfig(static function (ConfigExtension $config): void {
+					$config->get(RestApiConfig::class)
+						->addPermissionAction('trash.restore', 'POST', '{collection}/{id}/restore', SoftDeletePermission::Restore);
+				})
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('doc')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('title', 'string')->end()
+						->end();
+
+					$hooks->collection('doc')
+						->policy(RestoreOnlyDocPolicy::class)
+						->use(SoftDeletes::class);
+				});
+		});
+
+		$this->fixtures()->seed([
+			'doc' => [
+				['id' => 1, 'title' => 'Deleted doc', 'deleted_at' => new DateTimeImmutable('2026-05-01 08:00:00')],
+			],
+		]);
+
+		$this->actingAs(new RestTestUser(1, 1, canModerate: true));
+		$this->getJson('/items/doc/1')->assertForbidden();
+		$this->patchJson('/items/doc/1', ['title' => 'Nope'])->assertForbidden();
+
+		// Restore succeeds with 204 (does not leak unreadable live row) and clears deleted_at.
+		$this->postJson('/items/doc/1/restore')->assertNoContent();
+		$this->assertNull($this->testApp()->pdo()->query('SELECT deleted_at FROM doc WHERE id = 1')->fetchColumn());
+	}
+}
+
+final class RestTestUser extends StandardUser
+{
+	public function __construct(
+		public readonly int $numericId,
+		public readonly int $tenantId,
+		public readonly bool $canModerate = false,
+		public readonly bool $isAdmin = false,
+	) {
+		parent::__construct((string) $numericId);
+	}
+
+	public function getId(): int
+	{
+		return $this->numericId;
+	}
+}
+
+final class RestUserTenantResolver implements TenantResolverInterface
+{
+	public function resolve(mixed $user): int|string|null
+	{
+		return $user instanceof RestTestUser ? $user->tenantId : null;
+	}
+}
+
+final class RestFrozenClock extends Clock
+{
+	private DateTimeImmutable $now;
+
+	public function __construct(string $datetime)
+	{
+		$this->now = new DateTimeImmutable($datetime);
+	}
+
+	public function set(string $datetime): void
+	{
+		$this->now = new DateTimeImmutable($datetime);
+	}
+
+	public function now(): DateTimeImmutable
+	{
+		return $this->now;
+	}
+}
+
+final class RestPostPolicy extends AbstractPolicy
+{
+	public function list(OperationContext $context): bool
+	{
+		return $context->user instanceof RestTestUser;
+	}
+
+	public function get(OperationContext $context): bool
+	{
+		return $context->user instanceof RestTestUser;
+	}
+
+	public function create(OperationContext $context): bool
+	{
+		return $context->user instanceof RestTestUser;
+	}
+
+	public function update(OperationContext $context): bool
+	{
+		return $context->user instanceof RestTestUser;
+	}
+
+	public function delete(OperationContext $context): bool
+	{
+		return $context->user instanceof RestTestUser;
+	}
+
+	public function readableFields(OperationContext $context): array
+	{
+		return ['id', 'title', 'views', 'comments', 'tags'];
+	}
+
+	public function writableFields(OperationContext $context): array
+	{
+		return ['owner_id', 'title', 'views', 'comments', 'tags'];
+	}
+
+	public function covers(OperationContext $context): array
+	{
+		return ['comments'];
+	}
+
+	public function scope(mixed $user, ScopeContext $scope): ?Scope
+	{
+		$ownerId = $user instanceof RestTestUser ? $user->numericId : -1;
+
+		return new Scope('owner', static fn (FieldSourceInterface $row) => x()->eq($row->field('owner_id'), $ownerId));
+	}
+}
+
+final class RestCommentPolicy extends AbstractPolicy
+{
+	public function before(OperationContext $context): ?bool
+	{
+		if ($context->operation === Action::Create && ($context->data['body'] ?? null) === 'VETO') {
+			return false;
+		}
+
+		return null;
+	}
+
+	public function readableFields(OperationContext $context): array
+	{
+		return ['id', 'body'];
+	}
+
+	public function scope(mixed $user, ScopeContext $scope): ?Scope
+	{
+		return new Scope('visible', static fn (FieldSourceInterface $row) => x()->eq($row->field('visible'), 1));
+	}
+}
+
+final class ActiveMembershipBehavior extends Behavior
+{
+	public function scope(mixed $user, ScopeContext $scope, array $options): ?Scope
+	{
+		return new Scope('active_link', static fn (FieldSourceInterface $row) => x()->eq($row->field('active'), 1));
+	}
+}
+
+final class WriteOnlyDropboxPolicy extends AbstractPolicy
+{
+	public function create(OperationContext $context): bool
+	{
+		return true;
+	}
+}
+
+enum RestPublishingPermission
+{
+	case Publish;
+}
+
+final class RestPublishingBehavior extends Behavior
+{
+	public function operationFor(UnitEnum $permission, array $options): ?Action
+	{
+		return $permission === RestPublishingPermission::Publish ? Action::Update : null;
+	}
+
+	public function handle(OperationContext $context, Closure $next, array $options): mixed
+	{
+		if ($context->permission === RestPublishingPermission::Publish) {
+			$context->data = ['published' => true];
+		}
+
+		return $next();
+	}
+}
+
+final class RestArticlePolicy extends AbstractPolicy
+{
+	public function before(OperationContext $context): ?bool
+	{
+		if (! $context->user instanceof RestTestUser) {
+			return false;
+		}
+
+		return match ($context->permission) {
+			SoftDeletePermission::ViewTrashed,
+			SoftDeletePermission::Restore => $context->user->canModerate,
+			SoftDeletePermission::ForceDelete => $context->user->isAdmin,
+			RestPublishingPermission::Publish => $context->user->canModerate,
+			default => null,
+		};
+	}
+
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function create(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function update(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function delete(OperationContext $context): bool
+	{
+		return true;
+	}
+}
+
+final class RestoreOnlyDocPolicy extends AbstractPolicy
+{
+	public function before(OperationContext $context): ?bool
+	{
+		return match ($context->permission) {
+			SoftDeletePermission::Restore => $context->user instanceof RestTestUser && $context->user->canModerate,
+			default => null,
+		};
+	}
+}

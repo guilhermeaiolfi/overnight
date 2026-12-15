@@ -9,10 +9,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Mapper\Representation\WireRepresentation;
-use ON\RestApi\Action\Directus\GetAction;
 use ON\RestApi\Error\RestApiError;
-use ON\RestApi\Event\ItemGet;
-use ON\RestApi\Hook\RestHooks;
 use ON\RestApi\RestApiConfig;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -586,43 +583,12 @@ final class SqlRestResolverTest extends TestCase
 		self::assertSame([1, 2], array_column($data[0]['posts'], 'id'));
 		self::assertSame($data[0], $readActions->get($users, '1', $query, WireRepresentation::class));
 
-		$fetchCopy = false;
-		$returnCanonicalOnly = false;
-		RestHooks::for($users)->on('get', static function (ItemGet $event) use (&$fetchCopy, &$returnCanonicalOnly): void {
-			$event->allow();
-			$eventQuery = $event->getQuery();
-			$row = ($fetchCopy ? $eventQuery->copy() : $eventQuery)->fetchOne();
-			if ($returnCanonicalOnly) {
-				$row = ['id' => $row['id'], 'posts' => $row['published']];
-			}
-			$event->setResult($row);
-			$event->preventDefault();
-		});
-		$get = new GetAction(
-			$registry,
-			$this->createDataRuntime($database),
-			new RestApiConfig(['databaseType' => 'sqlite']),
-			$this->noopHookDispatcher($registry),
-		);
-		$fromHook = $get(['collection' => 'user', 'id' => '1'], ['query' => $query], ['output' => WireRepresentation::class]);
-		self::assertSame($data[0], $fromHook['data']);
-
-		$fetchCopy = true;
-		$fromCopy = $get(['collection' => 'user', 'id' => '1'], ['query' => $query], ['output' => WireRepresentation::class]);
-		self::assertSame($data[0], $fromCopy['data']);
-
-		$fetchCopy = false;
-		$returnCanonicalOnly = true;
 		$canonicalQuery = $this->q($users, [
 			'fields' => 'id,published.title,published.created_at',
 			'alias' => ['published' => 'posts'],
 			'deep' => ['published' => ['_filter' => ['status' => ['_eq' => 'published']]]],
 		]);
-		$canonicalResult = $get(
-			['collection' => 'user', 'id' => '1'],
-			['query' => $canonicalQuery],
-			['output' => WireRepresentation::class],
-		)['data'];
+		$canonicalResult = $readActions->get($users, '1', $canonicalQuery, WireRepresentation::class);
 		self::assertSame(['PHP Tips'], array_column($canonicalResult['published'], 'title'));
 		self::assertStringStartsWith('2025-01-10', $canonicalResult['published'][0]['created_at']);
 		self::assertArrayNotHasKey('posts', $canonicalResult);
@@ -701,9 +667,9 @@ final class SqlRestResolverTest extends TestCase
 		$registry = new Registry();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
-		$resolver = $this->createItems($registry, $db);
+		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 
-		$created = $resolver->create($registry->getCollection('user'), [
+		$created = $ops->create('user', [
 			'name' => 'Alice',
 			'email' => 'alice@test.com',
 		]);
@@ -723,7 +689,7 @@ final class SqlRestResolverTest extends TestCase
 		$registry = new Registry();
 		$this->createProfileCollection($registry);
 		$db = $this->createProfileDatabase();
-		$resolver = $this->createItems($registry, $db);
+		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 		$collection = $registry->getCollection('profile');
 
 		$filtered = $this->createDirectusReadActions($registry, $db)->list($collection, $this->q($collection, [
@@ -734,14 +700,14 @@ final class SqlRestResolverTest extends TestCase
 		$this->assertSame('Alice', $filtered['data'][0]['displayName']);
 		$this->assertArrayNotHasKey('display_name', $filtered['data'][0]);
 
-		$created = $resolver->create($collection, [
+		$created = $ops->create($collection, [
 			'displayName' => 'Charlie',
 		]);
 
 		$this->assertSame('Charlie', $created['displayName']);
 		$this->assertArrayNotHasKey('display_name', $created);
 
-		$updated = $resolver->update($collection, $this->filter($collection, ['id' => ['_eq' => (string) $created['id']]]), [
+		$updated = $ops->update($collection, (string) $created['id'], [
 			'displayName' => 'Charles',
 		]);
 
@@ -757,7 +723,6 @@ final class SqlRestResolverTest extends TestCase
 		$registry = new Registry();
 		$this->createProfileCollection($registry);
 		$db = $this->createProfileDatabase();
-		$resolver = $this->createItems($registry, $db);
 
 		$result = $this->createDirectusReadActions($registry, $db)->list($registry->getCollection('profile'), $this->q($registry->getCollection('profile'), [
 			'fields' => 'id,displayName',
@@ -773,7 +738,6 @@ final class SqlRestResolverTest extends TestCase
 		$registry = new Registry();
 		$this->createProfileCollection($registry);
 		$db = $this->createProfileDatabase();
-		$resolver = $this->createItems($registry, $db);
 
 		$item = $this->createDirectusReadActions($registry, $db)->get($registry->getCollection('profile'), '1');
 
@@ -787,12 +751,12 @@ final class SqlRestResolverTest extends TestCase
 		$registry = new Registry();
 		$this->createProfileCollection($registry);
 		$db = $this->createProfileDatabase();
-		$resolver = $this->createItems($registry, $db);
+		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 
 		$this->expectException(RestApiError::class);
 		$this->expectExceptionMessage("Invalid field 'display_name'.");
 
-		$resolver->create($registry->getCollection('profile'), [
+		$ops->create('profile', [
 			'display_name' => 'Column Leak',
 		]);
 	}
@@ -806,9 +770,9 @@ final class SqlRestResolverTest extends TestCase
 		$registry = new Registry();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
-		$resolver = $this->createItems($registry, $db);
+		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 
-		$updated = $resolver->update($registry->getCollection('user'), $this->filter($registry->getCollection('user'), ['id' => ['_eq' => '1']]), [
+		$updated = $ops->update('user', '1', [
 			'name' => 'Johnny',
 		]);
 
@@ -827,9 +791,9 @@ final class SqlRestResolverTest extends TestCase
 		$registry = new Registry();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
-		$resolver = $this->createItems($registry, $db);
+		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 
-		$deleted = $resolver->delete($registry->getCollection('user'), $this->filter($registry->getCollection('user'), ['id' => ['_eq' => '1']]));
+		$deleted = $ops->delete('user', '1');
 		$this->assertTrue($deleted);
 
 		// Verify it's gone
@@ -842,20 +806,20 @@ final class SqlRestResolverTest extends TestCase
 		$registry = new Registry();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
-		$resolver = $this->createItems($registry, $db);
+		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 
-		$deleted = $resolver->delete($registry->getCollection('user'), $this->filter($registry->getCollection('user'), ['id' => ['_eq' => '999']]));
-		$this->assertFalse($deleted);
+		$this->expectException(RestApiError::class);
+		$ops->delete('user', '999');
 	}
 
-	public function testDeleteWithInCriteria(): void
+	public function testBatchDeleteRemovesMultipleItems(): void
 	{
 		$registry = new Registry();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
-		$resolver = $this->createItems($registry, $db);
+		$coordinator = $this->createMutationCoordinator($registry, $this->createItems($registry, $db));
 
-		$deleted = $resolver->delete($registry->getCollection('user'), $this->filter($registry->getCollection('user'), ['id' => ['_in' => ['1', '2']]]));
+		$deleted = $coordinator->batchDelete($registry->getCollection('user'), ['1', '2']);
 
 		$this->assertTrue($deleted);
 		$this->assertNull($this->createDirectusReadActions($registry, $db)->get($registry->getCollection('user'), '1', $this->q($registry->getCollection('user'))));
