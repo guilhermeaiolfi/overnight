@@ -22,11 +22,11 @@ final readonly class PolicyResolver
 	}
 
 	/** @return list<string> */
-	public function readableFields(OperationContext $operation): array
+	public function readableFields(OperationContext $context): array
 	{
-		$allowed = $this->forCollection($operation->collection)?->readableFields($operation) ?? [];
-		$visible = $operation->collection->getVisibleFields();
-		foreach ($operation->collection->getRelations() as $relation) {
+		$allowed = $this->forCollection($context->collection)?->readableFields($context) ?? [];
+		$visible = $context->collection->getVisibleFields();
+		foreach ($context->collection->getRelations() as $relation) {
 			$visible[] = $relation->getName();
 		}
 

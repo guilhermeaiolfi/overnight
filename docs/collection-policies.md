@@ -29,6 +29,75 @@ The compiler runs after all definition listeners and before registry export. Glo
 
 A collection's `use(Handler::class, ['option' => 'value'])` replaces that handler's global options. `without()` removes it. The last local choice wins regardless of when the global rule was registered. Only class names and plain configuration data enter the cache. Use `definitions:warmup` after changing definitions in production. A cache hit skips listeners and definition hooks.
 
+## Enable built-in behaviors
+
+Each behavior is optional. For a collection with a `title` field, register these handlers in the definition listener. Apply the resulting schema changes before writing data.
+
+```php
+use ON\DataIntegration\Behavior\Auditable;
+use ON\DataIntegration\Behavior\Blameable;
+use ON\DataIntegration\Behavior\Slug;
+use ON\DataIntegration\Behavior\SoftDeletes;
+use ON\DataIntegration\Behavior\TenantScoped;
+use ON\DataIntegration\Behavior\Timestamps;
+
+$event->hooks->collection('posts')
+    ->policy(PostPolicy::class)
+    ->use(TenantScoped::class)
+    ->use(SoftDeletes::class)
+    ->use(Timestamps::class)
+    ->use(Blameable::class)
+    ->use(Slug::class, ['from' => ['title'], 'uniqueBy' => 'tenant_id'])
+    ->use(Auditable::class, ['failSilently' => false]);
+```
+
+Transforms run in registration order. Put `SoftDeletes` before the stamp handlers so they see the converted update. Register any handler that supplies a slug source or grouping field before `Slug`.
+
+- `Timestamps` sets `created_at` and `updated_at` on insert and refreshes `updated_at` on update. Bind a subclass of `ON\DataIntegration\Behavior\Clock` to supply another clock.
+- `Blameable` sets `created_by` and `updated_by` on insert and refreshes `updated_by` on update. Guests receive null actor values. The default `ActorId` accepts an integer, a string or an object with `getId()`. Bind a subclass for other identity shapes. Use `['type' => 'string']` for string IDs. Both stamp handlers reject changes to creation fields.
+- `TenantScoped` requires a binding for `ON\Auth\TenantResolverInterface`. Missing or empty tenant IDs deny access. It stamps `tenant_id`, rejects conflicting input and guards reads, updates and deletes. Its ID type defaults to `int` and accepts `['type' => 'string']`. Register it on each tenant-owned collection, including children and membership tables. For a direct foreign key, declare the child's `belongsTo` relation to check that the referenced row belongs to the same tenant. Supply all components of a composite reference together.
+- `Slug` joins the fields in `from` (default `title`) and writes to `field` (default `slug`). It regenerates on source changes, using stored values for omitted fields. Empty results become `item`. Collisions use `-2`, `-3` and so on, including pending inserts and soft-deleted rows. Uniqueness covers the collection unless grouped by `uniqueBy`. A database unique index protects concurrent writes. A simultaneous collision can still cause one write to fail.
+
+### Trash permissions
+
+Ordinary deletion sets `deleted_at` and evicts the record. Ordinary reads and writes exclude deleted rows. Each trash permission authorizes one operation on deleted rows. Tenant and policy scopes still apply.
+
+| Permission | What it allows |
+| --- | --- |
+| `ViewTrashed` | List deleted rows using the policy's readable fields for this permission. |
+| `Restore` | Clear `deleted_at` on one deleted row. The behavior supplies the change and the usual write hooks still run. |
+| `ForceDelete` | Permanently remove one already deleted row. |
+
+```php
+$repositories->delete('posts', 42, $user);
+$rows = SoftDeletes::trashed($repositories, 'posts', ['id', 'title'], $user);
+SoftDeletes::restore($repositories, 'posts', 42, $user);
+
+// Permanently remove another already deleted post.
+SoftDeletes::forceDelete($repositories, 'posts', 43, $user);
+```
+
+Grant the corresponding cases of `ON\DataIntegration\Behavior\SoftDeletePermission` in the policy's `before()`. Each permission covers the underlying operation. Ordinary `list`, `update` and `delete` calls still require their own grants. For example, a moderator can restore a post even when the policy denies all direct edits.
+
+```php
+public function before(OperationContext $context): ?bool
+{
+    return match ($context->permission) {
+        SoftDeletePermission::ViewTrashed,
+        SoftDeletePermission::Restore => $context->user?->canModerate() ?? false,
+        SoftDeletePermission::ForceDelete => $context->user?->isAdmin() ?? false,
+        default => null,
+    };
+}
+```
+
+### Audit delivery
+
+`Auditable` defines a hidden `audit_logs` collection independently of `RevisionAddon`. Each entry stores the collection, record ID, action, actor ID and creation time. It omits row contents. Register the behavior on each collection whose writes should be logged, including nested targets.
+
+- The default `failSilently: true` writes the log from each applied receipt after a successful commit. A logging failure leaves the application write committed.
+- With `failSilently: false`, the behavior appends an insert to the same flush after the source write. A logging or validation failure rolls back the entire graph. Single generated IDs resolve during execution. Composite IDs are JSON objects and must be known when planning a strict audit.
+
 ## Decide who can act and what they can see
 
 ```php
@@ -42,17 +111,17 @@ use ON\DataIntegration\OperationContext;
 
 final class PostPolicy extends AbstractPolicy
 {
-    public function list(OperationContext $operation): bool
+    public function list(OperationContext $context): bool
     {
-        return $operation->user instanceof StandardUser;
+        return $context->user instanceof StandardUser;
     }
 
-    public function get(OperationContext $operation): bool
+    public function get(OperationContext $context): bool
     {
-        return $operation->user instanceof StandardUser;
+        return $context->user instanceof StandardUser;
     }
 
-    public function readableFields(OperationContext $operation): array
+    public function readableFields(OperationContext $context): array
     {
         return ['id', 'title', 'comments'];
     }
@@ -70,31 +139,57 @@ final class PostPolicy extends AbstractPolicy
 - A collection needs an explicit policy. `AbstractPolicy` denies all actions until overridden. `AllowAllPolicy` opens every action. Use it only for deliberately public data or tests.
 - `before()` returns a decision or `null` to continue. Only the five repository actions dispatch to policy methods by name. These are `list`, `get`, `create`, `update` and `delete`.
 - Field lists default to `['*']` for an allowed action. Restrict `readableFields()` and `writableFields()` independently. Include relation names when granting access to them. Wildcards expand to readable, visible scalar fields. Explicit forbidden reads and writes throw `ON\Auth\Exception\AccessDeniedException` with code 401 for guests or 403 for authenticated users.
-- A to-one read checks the target's `get` action. A to-many read checks `list`. Nested inserts check `create`. To let an authorized parent operation cover a nested action check, return the relation name from the parent policy's `covers($operation)`. The target still needs a policy. Its `before()` veto, field permissions and row scopes still apply. Direct access requires its own authorization.
+- A to-one read checks the target's `get` action. A to-many read checks `list`. Nested inserts check `create`. To let an authorized parent operation cover a nested action check, return the relation name from the parent policy's `covers($context)`. The target still needs a policy. Its `before()` veto, field permissions and row scopes still apply. Direct access requires its own authorization.
 - The planner adds required `policy.*` and behavior `scope.*` predicates to the runtime scopes for selected collections, including membership tables. Use field-source predicates that work on both query and write targets. A scoped-out `get` returns `null`. Updates and deletes check the owner and guard the actual SQL write. For creates, use the policy's `create()` and `writableFields()` to control input, and a transform to supply trusted values.
 - The example uses `StandardUser` for ownership checks. Your policies can use the same identity shape as your authentication service and delegate decisions to an application ACL or role service. A separate `ON\Auth\TenantResolverInterface` resolves the current tenant when needed.
 
-## Compose behaviors
+## Translate a behavior permission
 
-A behavior can define its own permission enum and inject `ON\Auth\PolicyGate`. For example, a publishing behavior can check a second permission in its operation middleware after the repository has authorized creation.
+The repository executes `$context->operation`. The policy checks `$context->permission`, which defaults to the operation. A registered behavior can translate a specific permission into an ordinary CRUD operation.
+
+| Call | Operation | Permission |
+| --- | --- | --- |
+| `$repositories->update(...)` | `Action::Update` | `Action::Update` |
+| `SoftDeletes::restore(...)` | `Action::Update` | `SoftDeletePermission::Restore` |
+| `SoftDeletes::forceDelete(...)` | `Action::Delete` | `SoftDeletePermission::ForceDelete` |
+
+For example, a publishing behavior can let a reviewer publish a post without granting general update access.
 
 ```php
+use ON\Auth\Action;
+use ON\DataIntegration\Behavior;
+use ON\DataIntegration\OperationContext;
+
 enum PublishingPermission { case Publish; }
 
-// Inside the behavior's handle() method
-$this->authorization->authorize(new OperationContext(
-    $operation->collection, PublishingPermission::Publish, $operation->user,
-));
-return $next();
+final class Publishing extends Behavior
+{
+    public function operationFor(UnitEnum $permission, array $options): ?Action
+    {
+        return $permission === PublishingPermission::Publish ? Action::Update : null;
+    }
+
+    public function handle(OperationContext $context, Closure $next, array $options): mixed
+    {
+        if ($context->permission === PublishingPermission::Publish) {
+            $context->data = ['published' => true];
+        }
+
+        return $next();
+    }
+}
+
+// After registering Publishing on posts and granting Publish in the policy
+$repositories->perform('posts', PublishingPermission::Publish, $user, key: 42);
 ```
 
-Handle the enum case in the collection policy's `before()`. Returning `null` denies a custom permission, even when its backing value matches a repository action. The query planner obtains row predicates directly from the same collection policy through `scope()`.
+Grant `PublishingPermission::Publish` in the collection policy's `before()`. Returning `null` denies a custom permission even when its backing value matches a CRUD operation. `perform()` accepts a key for single-row operations and a field selection for reads. Only the registered behavior chooses the operation and supplies the write data. The usual scopes, relation checks, validation and commit hooks apply.
+
+## Compose behaviors
 
 For a behavior that filters rows, implement the scope hook.
 
 ```php
-use ON\DataIntegration\Behavior;
-
 final class Published extends Behavior
 {
     public function scope(mixed $user, ScopeContext $scope, array $options): ?Scope
@@ -111,8 +206,11 @@ Keep handlers stateless. The container resolves them on both cold and warm boots
 | --- | --- |
 | `define($collection, $options)` | During compilation. Add fields or plain metadata to the original registry. |
 | `scope($user, $scope, $options)` | While planning predicates. Return a named `Scope` or `null`. |
-| `handle($operation, $next, $options)` | Around an authorized repository call. The first registered handler is outermost. Return `$next()` and handle errors or cleanup here. |
-| `transform($draft, $id, $operation, $options)` | For each original effect of this collection, including child and pivot writes. Read the current effect with `$draft->get($id)` and edit the draft before ordering. Appended effects do not recurse. |
+| `operationFor($permission, $options)` | Translate a permission before authorization. Exactly one registered handler must return an `Action`. Other handlers return `null`. |
+| `operationScope($context, $scope, $options)` | For the root collection. Defaults to `scope()`. Other collections retain their own scopes. |
+| `handle($context, $next, $options)` | Around an authorized repository call. The first registered handler is outermost. Return `$next()` and handle errors or cleanup here. |
+| `transform($draft, $id, $context, $options)` | For each original effect of this collection, including child and pivot writes. Read the current effect with `$draft->get($id)` and edit the draft before ordering. Appended effects do not recurse. |
+| `afterCommit($write, $context, $options)` | Once for each applied `ExecutedWrite` of this collection after the flush succeeds. An exception here cannot roll back the write. |
 
 ## Read and write
 

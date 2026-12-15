@@ -14,39 +14,39 @@ final readonly class PolicyGate
 	{
 	}
 
-	public function authorize(OperationContext $operation): void
+	public function authorize(OperationContext $context): void
 	{
-		if (! $this->can($operation)) {
-			throw new AccessDeniedException($operation->user);
+		if (! $this->can($context)) {
+			throw new AccessDeniedException($context->user);
 		}
 	}
 
-	public function can(OperationContext $operation): bool
+	public function can(OperationContext $context): bool
 	{
-		$policy = $this->policies->forCollection($operation->collection);
+		$policy = $this->policies->forCollection($context->collection);
 		if ($policy === null) {
 			return false;
 		}
 
-		$action = $operation->action;
-		$allowed = $policy->before($operation);
-		if ($allowed === null && $action instanceof Action) {
-			$allowed = $this->isCoveredByParent($operation) || $policy->{$action->value}($operation);
+		$permission = $context->permission;
+		$allowed = $policy->before($context);
+		if ($allowed === null && $permission instanceof Action) {
+			$allowed = $this->isCoveredByParent($context) || $policy->{$permission->value}($context);
 		}
 		if (! $allowed) {
 			return false;
 		}
 
-		if ($operation->data !== []) {
-			$writable = $policy->writableFields($operation);
-			if (! in_array('*', $writable, true) && array_diff(array_keys($operation->data), $writable)) {
+		if ($context->data !== []) {
+			$writable = $policy->writableFields($context);
+			if (! in_array('*', $writable, true) && array_diff(array_keys($context->data), $writable)) {
 				return false;
 			}
 		}
 
-		if ($operation->fields !== []) {
-			$readable = $this->policies->readableFields($operation);
-			foreach ($operation->fields as $key => $value) {
+		if ($context->fields !== []) {
+			$readable = $this->policies->readableFields($context);
+			foreach ($context->fields as $key => $value) {
 				$name = is_int($key) ? $value : $key;
 				if ($name !== '*' && ! in_array($name, $readable, true)) {
 					return false;
@@ -57,25 +57,25 @@ final readonly class PolicyGate
 		return true;
 	}
 
-	private function isCoveredByParent(OperationContext $operation): bool
+	private function isCoveredByParent(OperationContext $context): bool
 	{
-		$parent = $operation->parent;
-		if ($parent === null || $operation->relation === null || $parent->user !== $operation->user) {
+		$parent = $context->parent;
+		if ($parent === null || $context->relation === null || $parent->user !== $context->user) {
 			return false;
 		}
-		$relation = $parent->collection->getRelation($operation->relation);
-		if ($relation === null || $relation->getCollection() !== $operation->collection) {
+		$relation = $parent->collection->getRelation($context->relation);
+		if ($relation === null || $relation->getCollection() !== $context->collection) {
 			return false;
 		}
 
-		$action = match ($parent->action) {
+		$action = match ($parent->operation) {
 			Action::Get, Action::List => $relation->getCardinality()->isMany() ? Action::List : Action::Get,
 			Action::Create, Action::Update => Action::Create,
 			default => null,
 		};
 		$relations = $this->policies->forCollection($parent->collection)?->covers($parent) ?? [];
 
-		return $operation->action === $action && in_array($operation->relation, $relations, true)
+		return $context->permission === $action && in_array($context->relation, $relations, true)
 			&& $this->can($parent);
 	}
 }

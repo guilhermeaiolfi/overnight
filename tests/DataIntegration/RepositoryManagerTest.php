@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\DataIntegration;
 
 use Closure;
+use InvalidArgumentException;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
@@ -87,7 +88,13 @@ final class RepositoryManagerTest extends TestCase
 		$other = new StandardUser(['id' => 8]);
 		$this->assertTrue($authorization->can(new OperationContext($posts, Action::Create, $other)));
 		$this->assertDenied(fn () => $this->repository->create('posts', ['title' => 'Blocked'], $other));
-		$this->assertFalse($authorization->can(new OperationContext($posts, PublishingPermission::Delete, $this->user)));
+		$this->assertFalse($authorization->can(OperationContext::permission($posts, PublishingPermission::Delete, $this->user)));
+
+		try {
+			new OperationContext($posts);
+			$this->fail('Expected an operation or permission to be required.');
+		} catch (InvalidArgumentException) {
+		}
 
 		$this->repository->create('posts', ['title' => 'Allowed'], $this->user);
 		$this->assertSame(['Allowed'], $this->testApp()->pdo()->query('SELECT title FROM posts')->fetchAll(PDO::FETCH_COLUMN));
@@ -186,6 +193,25 @@ final class RepositoryManagerTest extends TestCase
 		$this->assertSame('other', $this->testApp()->pdo()->query('SELECT title FROM posts')->fetchColumn());
 	}
 
+	public function testBehaviorMutatedDataDoesNotBreakCoveredNestedAuthorization(): void
+	{
+		$this->assertDenied(fn () => $this->repository->create('posts', [
+			'title' => 'Forged',
+			'active' => 1,
+			'comments' => [['title' => 'Reply']],
+		], $this->user));
+
+		$this->service(PublishingBehavior::class)->injectActive = true;
+		$this->repository->create('posts', [
+			'title' => 'Hello',
+			'comments' => [['title' => 'Reply']],
+		], $this->user);
+		$this->assertSame(
+			['id' => 1, 'title' => 'Hello', 'comments' => [['title' => 'Reply']]],
+			$this->repository->get('posts', 1, ['*', 'comments'], $this->user)
+		);
+	}
+
 	private function assertDenied(Closure $call, int $status = 403): void
 	{
 		try {
@@ -265,7 +291,7 @@ final class PostPolicy extends CommentPolicy
 {
 	public function before(OperationContext $operation): ?bool
 	{
-		if ($operation->action === PublishingPermission::Publish) {
+		if ($operation->permission === PublishingPermission::Publish) {
 			return $operation->user?->getId() === 7;
 		}
 
@@ -357,16 +383,25 @@ enum PublishingPermission: string
 
 final class PublishingBehavior extends Behavior
 {
+	public bool $injectActive = false;
+
 	public function __construct(
 		private HookLog $log,
 		private PolicyGate $authorization,
 	) {
 	}
 
-	public function handle(OperationContext $operation, Closure $next, array $options): mixed
+	public function handle(OperationContext $context, Closure $next, array $options): mixed
 	{
-		if ($operation->action === Action::Create) {
-			$this->authorization->authorize(new OperationContext($operation->collection, PublishingPermission::Publish, $operation->user));
+		if ($context->operation === Action::Create) {
+			$this->authorization->authorize(OperationContext::permission(
+				$context->collection,
+				PublishingPermission::Publish,
+				$context->user,
+			));
+			if ($this->injectActive) {
+				$context->data['active'] = 1;
+			}
 		}
 		$this->log->calls[] = 'inner in';
 		$result = $next();

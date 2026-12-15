@@ -6,6 +6,7 @@ namespace ON\DataIntegration;
 
 use Closure;
 use InvalidArgumentException;
+use LogicException;
 use ON\Auth\Action;
 use ON\Auth\Exception\AccessDeniedException;
 use ON\Auth\PolicyGate;
@@ -15,6 +16,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Key;
 use ON\Data\ORM\Persistence\FlushResult;
+use UnitEnum;
 
 final readonly class RepositoryManager
 {
@@ -60,57 +62,95 @@ final readonly class RepositoryManager
 		return $this->write(new OperationContext($source, Action::Delete, $user, $source->getKey($key)));
 	}
 
-	private function read(OperationContext $operation): ?array
+	/** Translate a registered permission without accepting caller-supplied write values. */
+	public function perform(
+		string $collection,
+		UnitEnum $permission,
+		mixed $user = null,
+		Key|array|int|string|null $key = null,
+		?array $fields = null,
+	): array|FlushResult|null {
+		$source = $this->collection($collection);
+		$operation = $this->behaviors->operationFor($source, $permission) ?? throw new AccessDeniedException($user);
+
+		$read = $operation === Action::List || $operation === Action::Get;
+		$needsKey = $operation !== Action::List && $operation !== Action::Create;
+		if ($needsKey !== ($key !== null) || (! $read && $fields !== null)) {
+			throw new InvalidArgumentException("Invalid key or selection for permission '$permission->name'.");
+		}
+
+		$context = new OperationContext(
+			$source,
+			$operation,
+			$user,
+			$key === null ? null : $source->getKey($key),
+			fields: $fields ?? ($read ? ['*'] : []),
+			permission: $permission,
+		);
+
+		return $read ? $this->read($context) : $this->write($context);
+	}
+
+	private function read(OperationContext $context): ?array
 	{
-		return $this->run($operation, function () use ($operation) {
-			$selection = new AuthorizedSelection($operation, $this->authorization, $this->policies);
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), $selection->collections(), $operation->user);
-			$query = $this->runtime->withScopes($scopes)->query($operation->collection);
+		return $this->run($context, function () use ($context) {
+			$selection = new AuthorizedSelection($context, $this->authorization, $this->policies);
+			$scopes = $this->scopes->plan($this->runtime->getScopes(), $selection->collections(), $context->user, $context);
+			$query = $this->runtime->withScopes($scopes)->query($context->collection);
 			$selection->select($query);
-			if ($operation->key === null) {
+			if ($context->key === null) {
 				return array_map($selection->export(...), $query->fetchAll());
 			}
-			$row = $query->fetchOne($operation->key);
+			$row = $query->fetchOne($context->key);
 
 			return $row === null ? null : $selection->export($row);
 		});
 	}
 
-	private function write(OperationContext $operation): FlushResult
+	private function write(OperationContext $context): FlushResult
 	{
-		return $this->run($operation, function () use ($operation) {
-			$collection = $operation->collection;
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $operation->user);
-			if ($operation->key !== null) {
+		$authorized = clone $context;
+
+		return $this->run($context, function () use ($context, $authorized) {
+			$collection = $context->collection;
+			$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $context->user, $context);
+			if ($context->key !== null) {
 				// Also check owners with relation-only patches, which may emit no owner UPDATE.
 				$query = $this->runtime->withScopes($scopes)->query($collection);
 				$query->select(...array_map($query->field(...), $collection->getPrimaryKey()));
-				if ($query->fetchOne($operation->key) === null) {
-					throw new AccessDeniedException($operation->user);
+				if ($query->fetchOne($context->key) === null) {
+					throw new AccessDeniedException($context->user);
 				}
 			}
 
 			$session = $this->runtime->session();
-			if ($operation->action === Action::Delete) {
-				$session->remove($session->identify($collection, $operation->key));
+			if ($context->operation === Action::Delete) {
+				$session->remove($session->identify($collection, $context->key));
 			} else {
+				if ($context->permission !== $context->operation && $context->operation === Action::Update && $context->data === []) {
+					throw new LogicException("Behavior permission '{$context->permission->name}' must supply write data.");
+				}
 				$graph = new WriteGraph($session, $this->runtime, $this->authorization);
 				// Pending representation intents are weakly held until admitted.
-				$session->sync($graph->stage($operation));
+				$session->sync($graph->stage($context, $authorized));
 			}
 
-			return $session->flush(
-				transformer: new FlushHooks($this->behaviors, $operation, $scopes),
+			$hooks = new FlushHooks($this->behaviors, $context, $scopes);
+			$result = $session->flush(
+				transformer: $hooks,
 				beforeCommit: ($this->validate)(...),
 			);
+			$hooks->afterCommit($result);
+
+			return $result;
 		});
 	}
 
-	private function run(OperationContext $operation, Closure $next): mixed
+	private function run(OperationContext $context, Closure $next): mixed
 	{
-		$this->authorization->authorize($operation);
-		foreach (array_reverse($this->behaviors->forCollection($operation->collection)) as [$handler, $options]) {
-			$next = static fn () => $handler->handle($operation, $next, $options);
+		$this->authorization->authorize($context);
+		foreach (array_reverse($this->behaviors->forCollection($context->collection)) as [$handler, $options]) {
+			$next = static fn () => $handler->handle($context, $next, $options);
 		}
 
 		return $next();

@@ -8,7 +8,7 @@ use ON\DataIntegration\OperationContext;
 
 final class AllowAllPolicy extends AbstractPolicy
 {
-	public function before(OperationContext $operation): ?bool
+	public function before(OperationContext $context): ?bool
 	{
 		return true;
 	}

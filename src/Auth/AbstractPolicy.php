@@ -10,50 +10,50 @@ use ON\DataIntegration\OperationContext;
 
 abstract class AbstractPolicy implements CollectionPolicyInterface
 {
-	public function before(OperationContext $operation): ?bool
+	public function before(OperationContext $context): ?bool
 	{
 		return null;
 	}
 
-	public function list(OperationContext $operation): bool
+	public function list(OperationContext $context): bool
 	{
 		return false;
 	}
 
-	public function get(OperationContext $operation): bool
+	public function get(OperationContext $context): bool
 	{
 		return false;
 	}
 
-	public function create(OperationContext $operation): bool
+	public function create(OperationContext $context): bool
 	{
 		return false;
 	}
 
-	public function update(OperationContext $operation): bool
+	public function update(OperationContext $context): bool
 	{
 		return false;
 	}
 
-	public function delete(OperationContext $operation): bool
+	public function delete(OperationContext $context): bool
 	{
 		return false;
 	}
 
 	/** @return list<string> */
-	public function covers(OperationContext $operation): array
+	public function covers(OperationContext $context): array
 	{
 		return [];
 	}
 
 	/** @return list<string> */
-	public function readableFields(OperationContext $operation): array
+	public function readableFields(OperationContext $context): array
 	{
 		return ['*'];
 	}
 
 	/** @return list<string> */
-	public function writableFields(OperationContext $operation): array
+	public function writableFields(OperationContext $context): array
 	{
 		return ['*'];
 	}
