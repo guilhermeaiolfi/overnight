@@ -12,20 +12,27 @@ use UnitEnum;
 /** The user is the application's authentication identity. Null denotes a guest. */
 final class OperationContext
 {
-	/** Execution only. Policies authorize $action, including when a behavior supplies the CRUD operation. */
-	public readonly ?Action $crudAction;
+	/** The CRUD operation, or null for a standalone permission check. */
+	public readonly ?Action $operation;
+
+	public readonly UnitEnum $permission;
+
+	/** @deprecated Use $permission. Existing policies must still see the permission they authorize. */
+	public readonly UnitEnum $action;
 
 	public function __construct(
 		public readonly CollectionInterface $collection,
-		public readonly UnitEnum $action,
+		UnitEnum $action,
 		public readonly mixed $user = null,
 		public readonly ?Key $key = null,
 		public array $data = [],
 		public readonly array $fields = [],
 		public readonly ?self $parent = null,
 		public readonly ?string $relation = null,
-		?Action $crudAction = null,
+		?UnitEnum $permission = null,
 	) {
-		$this->crudAction = $action instanceof Action ? $action : $crudAction;
+		$this->operation = $action instanceof Action ? $action : null;
+		$this->permission = $permission ?? $action;
+		$this->action = $this->permission;
 	}
 }

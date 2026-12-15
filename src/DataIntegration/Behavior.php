@@ -25,8 +25,8 @@ abstract class Behavior
 		return null;
 	}
 
-	/** Return the repository operation this permission authorizes, or null for an unrelated action. */
-	public function operationFor(UnitEnum $action): ?Action
+	/** Translate a permission owned by this behavior into an ordinary CRUD operation. */
+	public function operationFor(UnitEnum $permission, array $options): ?Action
 	{
 		return null;
 	}

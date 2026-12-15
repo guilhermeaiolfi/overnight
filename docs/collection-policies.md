@@ -80,12 +80,12 @@ SoftDeletes::forceDelete($repositories, 'posts', 43, $user);
 Grant the corresponding cases of `ON\DataIntegration\Behavior\SoftDeletePermission` in the policy's `before()`. Each permission covers the underlying operation. Ordinary `list`, `update` and `delete` calls still require their own grants. For example, a moderator can restore a post even when the policy denies all direct edits.
 
 ```php
-public function before(OperationContext $operation): ?bool
+public function before(OperationContext $context): ?bool
 {
-    return match ($operation->action) {
+    return match ($context->permission) {
         SoftDeletePermission::ViewTrashed,
-        SoftDeletePermission::Restore => $operation->user?->canModerate() ?? false,
-        SoftDeletePermission::ForceDelete => $operation->user?->isAdmin() ?? false,
+        SoftDeletePermission::Restore => $context->user?->canModerate() ?? false,
+        SoftDeletePermission::ForceDelete => $context->user?->isAdmin() ?? false,
         default => null,
     };
 }
@@ -143,9 +143,19 @@ final class PostPolicy extends AbstractPolicy
 - The planner adds required `policy.*` and behavior `scope.*` predicates to the runtime scopes for selected collections, including membership tables. Use field-source predicates that work on both query and write targets. A scoped-out `get` returns `null`. Updates and deletes check the owner and guard the actual SQL write. For creates, use the policy's `create()` and `writableFields()` to control input, and a transform to supply trusted values.
 - The example uses `StandardUser` for ownership checks. Your policies can use the same identity shape as your authentication service and delegate decisions to an application ACL or role service. A separate `ON\Auth\TenantResolverInterface` resolves the current tenant when needed.
 
-## Compose behaviors
+## Translate a behavior permission
 
-A behavior can expose a dedicated action through `RepositoryManager::perform()`. The registered handler maps a permission enum case to the CRUD operation it needs. For example, the following behavior lets a reviewer publish a post without granting general update access.
+The repository executes `$context->operation`. The policy checks `$context->permission`, which defaults to the operation. A registered behavior can translate a specific permission into an ordinary CRUD operation.
+
+| Call | Operation | Permission |
+| --- | --- | --- |
+| `$repositories->update(...)` | `Action::Update` | `Action::Update` |
+| `SoftDeletes::restore(...)` | `Action::Update` | `SoftDeletePermission::Restore` |
+| `SoftDeletes::forceDelete(...)` | `Action::Delete` | `SoftDeletePermission::ForceDelete` |
+
+Existing policies that read `$context->action` continue to see the permission. Use `$context->permission` in new policies.
+
+For example, a publishing behavior can let a reviewer publish a post without granting general update access.
 
 ```php
 use ON\Auth\Action;
@@ -156,14 +166,14 @@ enum PublishingPermission { case Publish; }
 
 final class Publishing extends Behavior
 {
-    public function operationFor(UnitEnum $action): ?Action
+    public function operationFor(UnitEnum $permission, array $options): ?Action
     {
-        return $action === PublishingPermission::Publish ? Action::Update : null;
+        return $permission === PublishingPermission::Publish ? Action::Update : null;
     }
 
     public function handle(OperationContext $operation, Closure $next, array $options): mixed
     {
-        if ($operation->action === PublishingPermission::Publish) {
+        if ($operation->permission === PublishingPermission::Publish) {
             $operation->data = ['published' => true];
         }
 
@@ -175,7 +185,9 @@ final class Publishing extends Behavior
 $repositories->perform('posts', PublishingPermission::Publish, $user, key: 42);
 ```
 
-Handle `$operation->action` in the collection policy's `before()`. Returning `null` denies a custom permission, even when its backing value matches a repository action. The repository uses `$operation->crudAction` for execution. It accepts a key for single-row operations and a field selection for reads. Callers cannot pass write data or choose the underlying operation. Only trusted behavior code supplies changes after authorization. The usual scopes, relation checks, validation and commit hooks apply.
+Grant `PublishingPermission::Publish` in the collection policy's `before()`. Returning `null` denies a custom permission even when its backing value matches a CRUD operation. `perform()` accepts a key for single-row operations and a field selection for reads. Only the registered behavior chooses the operation and supplies the write data. The usual scopes, relation checks, validation and commit hooks apply.
+
+## Compose behaviors
 
 For a behavior that filters rows, implement the scope hook.
 
@@ -196,7 +208,7 @@ Keep handlers stateless. The container resolves them on both cold and warm boots
 | --- | --- |
 | `define($collection, $options)` | During compilation. Add fields or plain metadata to the original registry. |
 | `scope($user, $scope, $options)` | While planning predicates. Return a named `Scope` or `null`. |
-| `operationFor($action)` | Before authorization of a behavior action. Exactly one registered handler must return an `Action`. Other handlers return `null`. |
+| `operationFor($permission, $options)` | Translate a permission before authorization. Exactly one registered handler must return an `Action`. Other handlers return `null`. |
 | `operationScope($operation, $scope, $options)` | For the root collection. Defaults to `scope()`. Other collections retain their own scopes. |
 | `handle($operation, $next, $options)` | Around an authorized repository call. The first registered handler is outermost. Return `$next()` and handle errors or cleanup here. |
 | `transform($draft, $id, $operation, $options)` | For each original effect of this collection, including child and pivot writes. Read the current effect with `$draft->get($id)` and edit the draft before ordering. Appended effects do not recurse. |

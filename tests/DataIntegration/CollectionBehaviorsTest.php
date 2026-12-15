@@ -93,6 +93,7 @@ final class CollectionBehaviorsTest extends TestCase
 				$this->assertSame(['insert', 'delete'], $this->pdo->query('SELECT action FROM audit_logs ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
 				$this->repository->create('plain', ['title' => 'Plain']);
 				$this->assertSame([['id' => 1, 'title' => 'Plain']], $this->repository->list('plain'));
+				$this->assertSame([], $this->repository->perform('plain', PreviewAction::Preview));
 			}
 		} finally {
 			$cache->clear();
@@ -115,7 +116,12 @@ final class CollectionBehaviorsTest extends TestCase
 		$this->repository->create('plain', ['title' => 'Plain']);
 		$this->assertSame(['Draft', 'Plain'], $preview->committed);
 		$this->assertSame([['title' => 'Plain']], $this->repository->list('plain', ['title']));
+		$this->assertSame(Action::List, $preview->context->operation);
+		$this->assertSame(Action::List, $preview->context->permission);
 		$this->assertSame([['title' => 'Draft']], $this->repository->perform('plain', PreviewAction::Preview, fields: ['title']));
+		$this->assertSame(Action::List, $preview->context->operation);
+		$this->assertSame(PreviewAction::Preview, $preview->context->permission);
+		$this->assertSame(PreviewAction::Preview, $preview->context->action);
 		$this->denied(fn () => $this->repository->perform('notes', PreviewAction::Preview));
 		$this->denied(fn () => $this->repository->perform('plain', Action::Delete, key: 1));
 		$this->denied(fn () => $this->repository->perform('plain', PreviewAction::Unknown));
@@ -244,6 +250,35 @@ final class CollectionBehaviorsTest extends TestCase
 		$this->assertSame([['title' => 'Protected']], SoftDeletes::trashed($r, 'posts', ['title'], $this->admin));
 	}
 
+	public function testUnansweredPermissionCannotFallBackToAnAllowedCrudMethod(): void
+	{
+		$r = $this->repository;
+		$r->create('posts', ['title' => 'Original'], $this->admin);
+		$this->testApp()->fake(TrashPolicy::class, new class () extends AbstractPolicy {
+			public function list(OperationContext $operation): bool
+			{
+				return true;
+			}
+
+			public function update(OperationContext $operation): bool
+			{
+				return true;
+			}
+
+			public function delete(OperationContext $operation): bool
+			{
+				return true;
+			}
+		});
+
+		$r->update('posts', 1, ['title' => 'Edited'], $this->admin);
+		$this->assertSame([['title' => 'Edited']], $r->list('posts', ['title'], $this->admin));
+		$r->delete('posts', 1, $this->admin);
+		$this->denied(fn () => SoftDeletes::trashed($r, 'posts', user: $this->admin));
+		$this->denied(fn () => SoftDeletes::restore($r, 'posts', 1, $this->admin));
+		$this->denied(fn () => SoftDeletes::forceDelete($r, 'posts', 1, $this->admin));
+	}
+
 	public function testBehaviorActionsRejectUnrelatedKeysAndWritePayloads(): void
 	{
 		foreach ([
@@ -366,7 +401,7 @@ final class BehaviorDefinitions extends AbstractExtension
 	#[On]
 	public function configure(DataDefinitionConfigureEvent $event): void
 	{
-		$event->hooks->collection('plain')->use(PreviewBehavior::class);
+		$event->hooks->collection('plain')->use(PreviewBehavior::class, ['enabled' => true]);
 		foreach (['plain', 'posts', 'comments', 'notes'] as $name) {
 			$event->registry->collection($name)->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
@@ -399,20 +434,22 @@ final class PreviewBehavior extends Behavior
 {
 	public int $calls = 0;
 	public array $committed = [];
+	public OperationContext $context;
 
 	public function define(CollectionInterface $collection, array $options): void
 	{
 		$this->calls++;
 	}
 
-	public function operationFor(UnitEnum $action): ?Action
+	public function operationFor(UnitEnum $permission, array $options): ?Action
 	{
-		return $action === PreviewAction::Preview ? Action::List : null;
+		return $options['enabled'] && $permission === PreviewAction::Preview ? Action::List : null;
 	}
 
 	public function operationScope(OperationContext $operation, ScopeContext $scope, array $options): Scope
 	{
-		$title = $operation->action === PreviewAction::Preview ? 'Draft' : 'Plain';
+		$this->context = $operation;
+		$title = $operation->permission === PreviewAction::Preview ? 'Draft' : 'Plain';
 
 		return new Scope('preview', static fn (FieldSourceInterface $row) => x()->eq($row->field('title'), $title));
 	}
@@ -428,10 +465,10 @@ final class TrashPolicy extends AbstractPolicy
 	public function before(OperationContext $operation): ?bool
 	{
 		if ($operation->user?->permission !== null) {
-			return $operation->action === $operation->user->permission ? true : null;
+			return $operation->permission === $operation->user->permission ? true : null;
 		}
 
-		return $operation->action instanceof Action || $operation->user?->getId() === 7;
+		return $operation->permission instanceof Action || $operation->user?->getId() === 7;
 	}
 
 	public function scope(mixed $user, ScopeContext $scope): ?Scope
@@ -446,12 +483,12 @@ final class TrashPolicy extends AbstractPolicy
 			return ['*'];
 		}
 
-		return $operation->action === SoftDeletePermission::ViewTrashed ? ['title', 'comments'] : ['title'];
+		return $operation->permission === SoftDeletePermission::ViewTrashed ? ['title', 'comments'] : ['title'];
 	}
 
 	public function covers(OperationContext $operation): array
 	{
-		return $operation->action === SoftDeletePermission::ViewTrashed && $operation->user?->includeComments
+		return $operation->permission === SoftDeletePermission::ViewTrashed && $operation->user?->includeComments
 			? ['comments'] : [];
 	}
 

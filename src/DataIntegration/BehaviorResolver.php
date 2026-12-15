@@ -22,20 +22,20 @@ final readonly class BehaviorResolver
 		return isset($collection->metadata('overnight.behaviors')[$behavior]);
 	}
 
-	public function operationFor(CollectionInterface $collection, UnitEnum $action): ?Action
+	public function operationFor(CollectionInterface $collection, UnitEnum $permission): ?Action
 	{
-		if ($action instanceof Action) {
+		if ($permission instanceof Action) {
 			return null;
 		}
 
 		$operation = null;
-		foreach ($this->forCollection($collection) as [$handler]) {
-			$candidate = $handler->operationFor($action);
+		foreach ($this->forCollection($collection) as [$handler, $options]) {
+			$candidate = $handler->operationFor($permission, $options);
 			if ($candidate === null) {
 				continue;
 			}
 			if ($operation !== null) {
-				throw new LogicException("Multiple behaviors claim '$action->name' on '{$collection->getName()}'.");
+				throw new LogicException("Multiple behaviors claim '$permission->name' on '{$collection->getName()}'.");
 			}
 			$operation = $candidate;
 		}

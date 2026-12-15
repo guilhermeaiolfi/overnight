@@ -28,10 +28,10 @@ final readonly class PolicyGate
 			return false;
 		}
 
-		$action = $operation->action;
+		$permission = $operation->permission;
 		$allowed = $policy->before($operation);
-		if ($allowed === null && $action instanceof Action) {
-			$allowed = $this->isCoveredByParent($operation) || $policy->{$action->value}($operation);
+		if ($allowed === null && $permission instanceof Action) {
+			$allowed = $this->isCoveredByParent($operation) || $policy->{$permission->value}($operation);
 		}
 		if (! $allowed) {
 			return false;
@@ -68,14 +68,14 @@ final readonly class PolicyGate
 			return false;
 		}
 
-		$action = match ($parent->crudAction) {
+		$action = match ($parent->operation) {
 			Action::Get, Action::List => $relation->getCardinality()->isMany() ? Action::List : Action::Get,
 			Action::Create, Action::Update => Action::Create,
 			default => null,
 		};
 		$relations = $this->policies->forCollection($parent->collection)?->covers($parent) ?? [];
 
-		return $operation->action === $action && in_array($operation->relation, $relations, true)
+		return $operation->permission === $action && in_array($operation->relation, $relations, true)
 			&& $this->can($parent);
 	}
 }

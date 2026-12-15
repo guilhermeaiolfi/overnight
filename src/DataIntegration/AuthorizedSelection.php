@@ -27,17 +27,17 @@ final readonly class AuthorizedSelection
 	private array $children;
 
 	public function __construct(
-		private OperationContext $operation,
+		private OperationContext $context,
 		PolicyGate $authorization,
 		PolicyResolver $policies,
 	) {
-		$collection = $operation->collection;
+		$collection = $context->collection;
 		$children = [];
 		$fields = [];
-		foreach ($operation->fields as $key => $value) {
+		foreach ($context->fields as $key => $value) {
 			$name = is_int($key) ? $value : $key;
 			if ($name === '*' && is_int($key)) {
-				$fields = array_merge($fields, array_intersect($collection->getVisibleFields(), $policies->readableFields($operation)));
+				$fields = array_merge($fields, array_intersect($collection->getVisibleFields(), $policies->readableFields($context)));
 
 				continue;
 			}
@@ -53,9 +53,9 @@ final readonly class AuthorizedSelection
 			$child = new OperationContext(
 				$relation->getCollection(),
 				$relation->getCardinality()->isMany() ? Action::List : Action::Get,
-				$operation->user,
+				$context->user,
 				fields: is_int($key) ? ['*'] : $value,
-				parent: $operation,
+				parent: $context,
 				relation: $name,
 			);
 			$authorization->authorize($child);
@@ -68,9 +68,9 @@ final readonly class AuthorizedSelection
 	/** @return iterable<CollectionInterface> */
 	public function collections(): iterable
 	{
-		yield $this->operation->collection;
+		yield $this->context->collection;
 		foreach ($this->children as $name => $child) {
-			$relation = $this->operation->collection->getRelation($name);
+			$relation = $this->context->collection->getRelation($name);
 			if ($relation instanceof MembershipCollectionsInterface) {
 				yield from $relation->getMembershipCollections();
 			}
@@ -81,7 +81,7 @@ final readonly class AuthorizedSelection
 	public function select(SelectQuery|RelationRef $source): void
 	{
 		// A relation-only selection would otherwise retain the ORM's default star.
-		$fields = $this->fields ?: $this->operation->collection->getPrimaryKey();
+		$fields = $this->fields ?: $this->context->collection->getPrimaryKey();
 		$source->select(...array_map($source->field(...), $fields));
 		foreach ($this->children as $name => $child) {
 			$child->select($source->relation($name));
@@ -95,7 +95,7 @@ final readonly class AuthorizedSelection
 			$related = $row[$name] ?? null;
 			$result[$name] = match (true) {
 				$related === null => null,
-				$child->operation->action === Action::List => array_map($child->export(...), $related),
+				$child->context->operation === Action::List => array_map($child->export(...), $related),
 				default => $child->export($related),
 			};
 		}

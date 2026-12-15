@@ -42,9 +42,9 @@ final class SoftDeletes extends Behavior
 		return $repositories->perform($collection, SoftDeletePermission::ForceDelete, $user, key: $key);
 	}
 
-	public function operationFor(UnitEnum $action): ?Action
+	public function operationFor(UnitEnum $permission, array $options): ?Action
 	{
-		return match ($action) {
+		return match ($permission) {
 			SoftDeletePermission::ViewTrashed => Action::List,
 			SoftDeletePermission::Restore => Action::Update,
 			SoftDeletePermission::ForceDelete => Action::Delete,
@@ -64,7 +64,7 @@ final class SoftDeletes extends Behavior
 
 	public function operationScope(OperationContext $operation, ScopeContext $scope, array $options): Scope
 	{
-		if ($operation->action instanceof SoftDeletePermission) {
+		if ($operation->permission instanceof SoftDeletePermission) {
 			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field('deleted_at')));
 		}
 
@@ -73,7 +73,7 @@ final class SoftDeletes extends Behavior
 
 	public function handle(OperationContext $operation, Closure $next, array $options): mixed
 	{
-		if ($operation->action === SoftDeletePermission::Restore) {
+		if ($operation->permission === SoftDeletePermission::Restore) {
 			$operation->data = ['deleted_at' => null];
 		}
 
@@ -83,12 +83,12 @@ final class SoftDeletes extends Behavior
 	public function transform(FlushDraft $draft, int $id, OperationContext $operation, array $options): void
 	{
 		$effect = $draft->get($id);
-		$action = $effect->collection === $operation->collection ? $operation->action : null;
+		$permission = $effect->collection === $operation->collection ? $operation->permission : null;
 		if ($effect->operation === RowEffectOperation::Delete) {
-			if ($action !== SoftDeletePermission::ForceDelete) {
+			if ($permission !== SoftDeletePermission::ForceDelete) {
 				$draft->replace($id, $effect->toUpdate(['deleted_at' => $this->clock->now()], removesRecord: true));
 			}
-		} elseif (array_key_exists('deleted_at', $effect->values) && $action !== SoftDeletePermission::Restore) {
+		} elseif (array_key_exists('deleted_at', $effect->values) && $permission !== SoftDeletePermission::Restore) {
 			throw new AccessDeniedException($operation->user);
 		}
 	}

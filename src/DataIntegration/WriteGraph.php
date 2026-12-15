@@ -20,12 +20,12 @@ final readonly class WriteGraph
 	) {
 	}
 
-	public function stage(OperationContext $operation): object
+	public function stage(OperationContext $context): object
 	{
-		$collection = $operation->collection;
+		$collection = $context->collection;
 		$values = [];
 		$relations = [];
-		foreach ($operation->data as $name => $value) {
+		foreach ($context->data as $name => $value) {
 			if ($collection->hasField($name)) {
 				$values[$name] = $value;
 			} elseif ($collection->hasRelation($name) && is_array($value)) {
@@ -39,10 +39,10 @@ final readonly class WriteGraph
 		$query = $this->runtime->query($collection);
 		$fields = array_unique([...$collection->getPrimaryKey(), ...array_keys($values)]);
 		$schema = $query->select(...array_map($query->field(...), $fields))->projection();
-		if ($operation->crudAction === Action::Create) {
+		if ($context->operation === Action::Create) {
 			$this->session->create($row, $schema);
 		} else {
-			$this->session->update($row, $schema)->identity($operation->key);
+			$this->session->update($row, $schema)->identity($context->key);
 		}
 
 		foreach ($relations as $name => $value) {
@@ -59,9 +59,9 @@ final readonly class WriteGraph
 				$child = new OperationContext(
 					$relation->getCollection(),
 					Action::Create,
-					$operation->user,
+					$context->user,
 					data: $input,
-					parent: $operation,
+					parent: $context,
 					relation: $name,
 				);
 				$this->authorization->authorize($child);
