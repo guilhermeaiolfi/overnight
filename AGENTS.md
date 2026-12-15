@@ -114,6 +114,7 @@ Key rules:
 ## Code Style & Patterns
 
 - **Validation**: `somnambulist/validation` with pipe syntax on field definitions, not in resolvers
+- **Behavior boundaries**: Keep every action, permission, flag, and branch needed by only one behavior inside that behavior. Core code must remain independent of individual behaviors. Use the shared definition, scope, operation, and flush hooks. If a hook is insufficient, extend it in a behavior-independent way and demonstrate it with a test behavior.
 
 ## Database Layer
 

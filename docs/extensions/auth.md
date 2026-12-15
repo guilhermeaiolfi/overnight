@@ -111,6 +111,8 @@ Result::SUCCESS                       // Login successful
 
 ## User Interface
 
+`AuthenticationServiceInterface::getIdentity()` returns the application's identity. This may be an object, an array of claims, or another value. `null` denotes a guest. `UserInterface` is an optional marker. The ID and roles below belong to this example.
+
 ```php
 use ON\Auth\User\UserInterface;
 
@@ -122,7 +124,7 @@ class User implements UserInterface
         public array $roles = []
     ) {}
 
-    public function getId(): mixed
+    public function getId(): int|string
     {
         return $this->id;
     }
@@ -140,12 +142,13 @@ class User implements UserInterface
 // StandardUser - Simple data container
 use ON\Auth\User\StandardUser;
 
-$user = new StandardUser(123, ['admin', 'editor']);
+$user = new StandardUser(['id' => 123, 'roles' => ['admin', 'editor']]);
 
 // AclUser - Role-based access control
 use ON\Auth\User\AclUser;
 
-$user = new AclUser(123, [
+$user = new AclUser([
+    'id' => 123,
     'roles' => ['admin'],
     'permissions' => ['users.read', 'users.write'],
 ]);
@@ -228,49 +231,45 @@ class AdminPage
 
 ## Authorization
 
-### Authorization Middleware
+Keep authentication in `isSecure()` and permission checks in `checkPermissions()` or the action-specific hook.
+
+`ON\Auth\AuthorizationServiceInterface` is a marker. An application can keep its own API, including role checks or an existing `isAllowed($userId, $resource, $action)` method with a cached ACL. The optional `AuthorizationService` base class has no policy or database dependencies.
+
+Register the application's own authorization service in a `ContainerConfigureEvent` listener. Pages can inject the concrete service or an application-defined interface for its methods.
 
 ```php
-use ON\Auth\Middleware\AuthorizationMiddleware;
-
-$pipeline->pipe(new AuthorizationMiddleware(), 40);
+$event->containerConfig->addAlias(
+    \ON\Auth\AuthorizationServiceInterface::class,
+    \App\Auth\AuthorizationService::class,
+);
 ```
 
-### Permission Check
+### Reuse application permissions in a collection policy
+
+The [collection repository](../collection-policies.md) uses `ON\Auth\PolicyGate` for collection operations. It resolves the policy through the container, so the policy can use the same database-backed ACL as a Page. Only the policy class and static metadata belong in the definition cache. Resolve the actor and grants at operation time.
 
 ```php
-class UserPage
+use App\Auth\AuthorizationService;
+use ON\Auth\AbstractPolicy;
+use ON\DataIntegration\OperationContext;
+
+final class NewsPolicy extends AbstractPolicy
 {
-    public function delete(int $id): Response
+    public function __construct(private AuthorizationService $acl) {}
+
+    public function list(OperationContext $operation): bool
     {
-        // Check if user has permission
-        $auth = $this->container->get(AuthorizationService::class);
+        $user = $operation->user;
 
-        if (!$auth->isAllowed('users.delete')) {
-            return new JsonResponse(['error' => 'Forbidden'], 403);
-        }
-
-        // Delete user
-        $this->users->delete($id);
-
-        return new JsonResponse(['success' => true]);
+        return $user !== null
+            && $this->acl->isAllowed($user->getId(), 'module:news', 'read');
     }
 }
+
+$event->hooks->collection('news_article')->policy(NewsPolicy::class);
 ```
 
-### Role-Based Access
-
-```php
-// Check role
-if ($user->hasRole('admin')) {
-    // Admin action
-}
-
-// Check permission
-if ($auth->isAllowed('posts.edit', $post)) {
-    // Can edit
-}
-```
+The example grants only the list action. Other actions default to denial. Define field restrictions and row scopes on the policy as needed. For a collection check outside the repository, pass an operation to `PolicyGate::can()` for a boolean or `PolicyGate::authorize()` to throw on denial. Use the repository to enforce scopes and nested permissions when fetching or changing data.
 
 ## Complete Example
 

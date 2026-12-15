@@ -20,21 +20,23 @@ final class DefinitionRegistryProvider
 			return new Registry($cache->load());
 		}
 
-		return $this->build($app, $app->isDebug() ? null : $cache);
+		return $this->build($container, $app->isDebug() ? null : $cache);
 	}
 
 	public function warm(ContainerInterface $container): Registry
 	{
 		return $this->build(
-			$container->get(Application::class),
+			$container,
 			$container->get(DefinitionCache::class),
 		);
 	}
 
-	private function build(Application $app, ?DefinitionCache $cache): Registry
+	private function build(ContainerInterface $container, ?DefinitionCache $cache): Registry
 	{
 		$registry = new Registry();
-		$app->init()->emit(new DataDefinitionConfigureEvent($registry));
+		$event = new DataDefinitionConfigureEvent($registry);
+		$container->get(Application::class)->init()->emit($event);
+		$event->hooks->compile($registry, $container);
 
 		$definitions = $registry->all();
 		$cache?->write($definitions);

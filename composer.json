@@ -2,6 +2,7 @@
     "name": "guilhermeaiolfi/overnight",
     "description": "New ideas for a PHP framework",
     "type": "library",
+    "license": "MIT",
     "require": {
         "php": ">=8.3",
         "psr/container": "^1.0||^2.0",
@@ -28,7 +29,7 @@
         "laminas/laminas-stdlib": "^3.20",
         "mezzio/mezzio-helpers": "^5.18",
         "somnambulist/validation": "^1.13",
-        "guilhermeaiolfi/overnight-data": "1.2.x-dev"
+        "guilhermeaiolfi/overnight-data": "~1.2.4@dev"
       },
       "require-dev": {
         "cycle/orm": "^2.10.1",

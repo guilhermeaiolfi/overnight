@@ -155,6 +155,7 @@ class HelloPage
 - [Discovery](extensions/discovery.md) - Class discovery via attributes
 
 ### Data & Entity Reference
+- [Collection policies and behaviors](collection-policies.md) - Repository access, row scopes, field permissions and graph writes
 - [ORM Entity Definition](orm-entity-definition.md) - Field types, relations, metadata, native & optional Cycle schema mapping
 - [ON\Data Definition Architecture](ondata-cycle-schema-migration.md) - `ON\Data\Definition\Registry`, definition cache, Cycle schema & `ON\Data\Mapper` wiring
 - [Action Middleware Decorator](action-middleware-decorator.md) - Dependency resolution in controllers
