@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration;
 
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
@@ -67,15 +68,34 @@ final readonly class FlushHooks implements FlushPlanTransformerInterface
 			return;
 		}
 
-		$rootName = $this->context->collection->getName();
-		foreach ($this->behaviors->forCollection($this->context->collection) as [$handler, $options]) {
-			$id = spl_object_id($handler);
-			$participants[$id] ??= ['handler' => $handler, 'registrations' => []];
-			$participants[$id]['registrations'][$rootName] ??= $options;
+		$this->registerCollection($participants, $this->context->collection);
+
+		$changeSet = $result->getChangeSet();
+		foreach ($changeSet->getRelationChanges() as $change) {
+			$this->registerCollection($participants, $change->getOwner()->getCollection());
+		}
+		foreach ($this->context->recordParents as $parentHash) {
+			$parent = $changeSet->getRecord($parentHash);
+			if ($parent !== null) {
+				$this->registerCollection($participants, $parent->getCollection());
+			}
 		}
 
 		foreach ($participants as $participant) {
 			$participant['handler']->afterFlushCommit($result, $this->context, $participant['registrations']);
+		}
+	}
+
+	/**
+	 * @param array<int, array{handler: Behavior, registrations: array<string, array>}> $participants
+	 */
+	private function registerCollection(array &$participants, CollectionInterface $collection): void
+	{
+		$name = $collection->getName();
+		foreach ($this->behaviors->forCollection($collection) as [$handler, $options]) {
+			$id = spl_object_id($handler);
+			$participants[$id] ??= ['handler' => $handler, 'registrations' => []];
+			$participants[$id]['registrations'][$name] ??= $options;
 		}
 	}
 }

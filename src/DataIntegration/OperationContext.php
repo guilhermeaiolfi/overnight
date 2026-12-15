@@ -15,6 +15,9 @@ final class OperationContext
 {
 	public readonly UnitEnum $permission;
 
+	/** @var array<string, string> Child record state hash => parent record state hash for nested mutations. */
+	public array $recordParents = [];
+
 	/** Omit the operation for a standalone permission check. */
 	public function __construct(
 		public readonly CollectionInterface $collection,

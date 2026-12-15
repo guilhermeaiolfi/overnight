@@ -336,6 +336,121 @@ final class RevisionAddonTest extends TestCase
 		$addon->register(['table' => 'audit history']);
 	}
 
+	public function testLinksRelationOnlyBatchUpdatesToEachSyntheticOwner(): void
+	{
+		[$operations, $audit, $registry] = $this->setupRevisionHarness();
+		$postTag = $registry->getCollection('post_tag');
+		$pk = PrimaryKey::of($postTag);
+
+		// Batch update modifying only M2M tags on two posts (no scalar changes on either post).
+		$operations->batchUpdate('post', [
+			['id' => 1, 'tags' => [1, 2, 3]],
+			['id' => 2, 'tags' => [1, 2]],
+		]);
+
+		$rows = $this->fetchRevisions($audit);
+		$byCollectionAndItem = [];
+		foreach ($rows as $row) {
+			$byCollectionAndItem[$row['collection'] . ':' . $row['item_id']] = $row;
+		}
+
+		$id13 = 'post_tag:' . $pk->toUrlId($postTag->getKey(['post_id' => 1, 'tag_id' => 3]));
+		$id21 = 'post_tag:' . $pk->toUrlId($postTag->getKey(['post_id' => 2, 'tag_id' => 1]));
+
+		$this->assertArrayHasKey('post:1', $byCollectionAndItem);
+		$this->assertArrayHasKey('post:2', $byCollectionAndItem);
+		$this->assertArrayHasKey($id13, $byCollectionAndItem);
+		$this->assertArrayHasKey($id21, $byCollectionAndItem);
+		$this->assertNull($byCollectionAndItem['post:1']['parent']);
+		$this->assertNull($byCollectionAndItem['post:2']['parent']);
+		$this->assertSame((int) $byCollectionAndItem['post:1']['id'], (int) $byCollectionAndItem[$id13]['parent']);
+		$this->assertSame((int) $byCollectionAndItem['post:2']['id'], (int) $byCollectionAndItem[$id21]['parent']);
+	}
+
+	public function testLinksSelfReferentialCreateToParentRevision(): void
+	{
+		$audit = new PdoSqliteTestDatabase([
+			'revisions' => [
+				'columns' => [
+					'id' => 'INTEGER PRIMARY KEY AUTOINCREMENT',
+					'collection' => 'TEXT',
+					'item_id' => 'TEXT',
+					'action' => 'TEXT',
+					'data' => 'TEXT',
+					'delta' => 'TEXT',
+					'parent' => 'INTEGER NULL',
+					'created_at' => 'TEXT',
+				],
+				'rows' => [],
+			],
+		]);
+		$manager = $this->createMock(DatabaseManager::class);
+		$manager->method('getDatabaseConnection')->willReturn($audit->pdo());
+
+		$registry = new Registry();
+		$registry->collection('category')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('parent_id', 'int')->nullable(true)->end()
+			->field('name', 'string')->end()
+			->hasMany('children', 'category')->innerKey('id')->outerKey('parent_id')->nullable(true)->end()
+			->end();
+
+		$db = new PdoSqliteTestDatabase([
+			'category' => [
+				'columns' => ['id' => 'INTEGER PRIMARY KEY AUTOINCREMENT', 'parent_id' => 'INTEGER NULL', 'name' => 'TEXT'],
+				'rows' => [],
+			],
+		]);
+
+		$runtime = $this->createItems($registry, $db);
+		$addon = new RevisionAddon($registry, $manager, $runtime);
+		$addon->register();
+
+		$operations = $this->createDirectusOperations($registry, $runtime, services: [RevisionAddon::class => $addon]);
+		$created = $operations->create('category', [
+			'name' => 'Root Cat',
+			'children' => [
+				['name' => 'Child Cat'],
+			],
+		]);
+
+		$rows = $this->fetchRevisions($audit);
+		$this->assertCount(2, $rows);
+		$byName = [];
+		foreach ($rows as $row) {
+			$data = json_decode((string) $row['data'], true, 512, JSON_THROW_ON_ERROR);
+			$byName[$data['name']] = $row;
+		}
+
+		$this->assertSame((string) $created['id'], (string) $byName['Root Cat']['item_id']);
+		$this->assertNull($byName['Root Cat']['parent']);
+		$this->assertSame((int) $byName['Root Cat']['id'], (int) $byName['Child Cat']['parent']);
+	}
+
+	public function testLinksManyToManyTargetEditWithoutMembershipChangeToSyntheticOwner(): void
+	{
+		[$operations, $audit] = $this->setupRevisionHarness();
+
+		// Post 1 already has tag 1 attached; editing tag 1 without adding/removing membership.
+		$operations->update('post', '1', [
+			'tags' => [
+				'update' => [['id' => 1, 'name' => 'PHP 8.3']],
+			],
+		]);
+
+		$rows = $this->fetchRevisions($audit);
+		$this->assertCount(2, $rows);
+		$tagRev = $rows[0];
+		$postRev = $rows[1];
+		$this->assertSame('tag', $tagRev['collection']);
+		$this->assertSame('1', (string) $tagRev['item_id']);
+		$this->assertSame('post', $postRev['collection']);
+		$this->assertSame('1', (string) $postRev['item_id']);
+		$this->assertNull($postRev['parent']);
+		$this->assertSame((int) $postRev['id'], (int) $tagRev['parent']);
+	}
+
 	/**
 	 * @return array{0: object, 1: PdoSqliteTestDatabase, 2: Registry, 3: PdoSqliteTestDatabase}
 	 */

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi\Support;
 
+use InvalidArgumentException;
 use ON\Auth\AllowAllPolicy;
 use ON\Auth\PolicyGate;
 use ON\Auth\PolicyResolver;
@@ -661,6 +662,35 @@ trait RestApiTestFixtures
 					$identity,
 					$input,
 					[],
+					$options['user'],
+					$options['output'],
+				);
+			}
+
+			/**
+			 * @param list<array<string, mixed>> $items
+			 * @return list<array<string, mixed>|null>
+			 */
+			public function batchUpdate(
+				string|CollectionInterface $collection,
+				array $items,
+				array $options = [],
+			): array {
+				$collection = $this->getCollection($collection);
+				$primaryKey = PrimaryKey::of($collection);
+				$options = $options + ['output' => PhpRepresentation::class, 'user' => null];
+				$batch = [];
+				foreach ($items as $item) {
+					$identity = $primaryKey->extractFromInput($item);
+					$batch[] = [
+						'identity' => $identity ?? throw new InvalidArgumentException('Batch update item requires primary key.'),
+						'input' => $primaryKey->withoutFields($item),
+					];
+				}
+
+				return $this->mutations()->batchUpdate(
+					$collection,
+					$batch,
 					$options['user'],
 					$options['output'],
 				);
