@@ -28,7 +28,27 @@ final readonly class RepositoryManager
 		private BehaviorResolver $behaviors,
 		private QueryScopePlanner $scopes,
 		private ExecutedWriteValidator $validate,
+		private bool $authorize = true,
 	) {
+	}
+
+	/** Return an immutable manager that bypasses collection policies while keeping behaviors and validation active. */
+	public function withoutAuthorization(): self
+	{
+		if (! $this->authorize) {
+			return $this;
+		}
+
+		return new self(
+			$this->registry,
+			$this->runtime,
+			$this->authorization,
+			$this->policies,
+			$this->behaviors,
+			$this->scopes,
+			$this->validate,
+			false,
+		);
 	}
 
 	public function list(string $collection, array $fields = ['*'], mixed $user = null): array
@@ -94,8 +114,8 @@ final readonly class RepositoryManager
 	private function read(OperationContext $context): ?array
 	{
 		return $this->run($context, function () use ($context) {
-			$selection = new AuthorizedSelection($context, $this->authorization, $this->policies);
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), $selection->collections(), $context->user, $context);
+			$selection = new AuthorizedSelection($context, $this->authorization, $this->policies, $this->authorize);
+			$scopes = $this->scopes->plan($this->runtime->getScopes(), $selection->collections(), $context->user, $context, $this->authorize);
 			$query = $this->runtime->withScopes($scopes)->query($context->collection);
 			$selection->select($query);
 			if ($context->key === null) {
@@ -113,7 +133,7 @@ final readonly class RepositoryManager
 
 		return $this->run($context, function () use ($context, $authorized) {
 			$collection = $context->collection;
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $context->user, $context);
+			$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $context->user, $context, $this->authorize);
 			if ($context->key !== null) {
 				// Also check owners with relation-only patches, which may emit no owner UPDATE.
 				$query = $this->runtime->withScopes($scopes)->query($collection);
@@ -130,7 +150,7 @@ final readonly class RepositoryManager
 				if ($context->permission !== $context->operation && $context->operation === Action::Update && $context->data === []) {
 					throw new LogicException("Behavior permission '{$context->permission->name}' must supply write data.");
 				}
-				$graph = new WriteGraph($session, $this->runtime, $this->authorization);
+				$graph = new WriteGraph($session, $this->runtime, $this->authorization, $this->authorize);
 				// Pending representation intents are weakly held until admitted.
 				$session->sync($graph->stage($context, $authorized));
 			}
@@ -148,7 +168,9 @@ final readonly class RepositoryManager
 
 	private function run(OperationContext $context, Closure $next): mixed
 	{
-		$this->authorization->authorize($context);
+		if ($this->authorize) {
+			$this->authorization->authorize($context);
+		}
 		foreach (array_reverse($this->behaviors->forCollection($context->collection)) as [$handler, $options]) {
 			$next = static fn () => $handler->handle($context, $next, $options);
 		}

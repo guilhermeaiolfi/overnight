@@ -19,8 +19,13 @@ final readonly class QueryScopePlanner
 	}
 
 	/** @param iterable<CollectionInterface> $collections */
-	public function plan(ScopeSet $base, iterable $collections, mixed $user, ?OperationContext $context = null): ScopeSet
-	{
+	public function plan(
+		ScopeSet $base,
+		iterable $collections,
+		mixed $user,
+		?OperationContext $context = null,
+		bool $includePolicies = true,
+	): ScopeSet {
 		$scopes = $base;
 		$seen = [];
 		foreach ($collections as $collection) {
@@ -37,6 +42,9 @@ final readonly class QueryScopePlanner
 				if ($scope !== null) {
 					$scopes = $scopes->with($collection, $this->tag('scope', $scope));
 				}
+			}
+			if (! $includePolicies) {
+				continue;
 			}
 			$scope = $this->policies->forCollection($collection)?->scope($user, new ScopeContext($scopes));
 			if ($scope !== null) {

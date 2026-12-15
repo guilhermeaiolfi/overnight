@@ -235,3 +235,35 @@ Each write stages one session and flushes once. The ORM owns the outermost trans
 `ExecutedWriteValidator` applies the collection's `validation()` rules to the values reported by each applied write. Inserts use the full ruleset. Updates check only fields present in the receipt. Deletes and skipped writes have no values to validate. For example, if a generated foreign key fails a child field rule, the parent insert rolls back too.
 
 The returned `FlushResult` contains internal execution receipts. They can include restricted values. Use a new authorized read for a client response. For commit-dependent work use the successful return from `$next()` or the ORM observer's `afterCommit()`.
+
+## Trusted mode
+
+For background jobs, imports, migrations and admin scripts that should bypass collection policies while keeping behaviors and validation active, derive a trusted manager with `withoutAuthorization()`.
+
+```php
+$trusted = $repositories->withoutAuthorization();
+
+$trusted->create('posts', [
+    'title' => 'Imported post',
+    'comments' => [['title' => 'Imported comment']],
+], $tenantContext);
+
+$rows = $trusted->list('posts', ['*', 'comments' => ['*']], $tenantContext);
+$deleted = SoftDeletes::trashed($trusted, 'posts', ['id', 'title'], $tenantContext);
+$logs = $trusted->list('audit_logs');
+```
+
+`withoutAuthorization()` returns a new immutable `RepositoryManager` instance. It never mutates the original manager or sets global state, so a shared injected `$repositories` stays policy-enforcing across worker requests.
+
+| Concern | Default manager | `$repositories->withoutAuthorization()` |
+| --- | --- | --- |
+| Policy action and permission checks (`PolicyGate`) | Enforced (default-deny) | Bypassed (including collections with no policy) |
+| Policy field lists (`readableFields`, `writableFields`) | Enforced | Bypassed (`*` still omits `hidden(true)` schema fields) |
+| Policy relation coverage (`covers()`) | Enforced | Bypassed |
+| Policy row scopes (`policy.*`) | Enforced | Bypassed |
+| Behavior scopes (`scope.*`, `operationScope()`) | Enforced | Preserved (`TenantScoped`, `SoftDeletes`, custom behaviors) |
+| Behavior hooks (`handle()`, `transform()`, `afterCommit()`) | Enforced | Preserved (including `Timestamps`, `Blameable`, `Slug`, `Auditable` and behavior guards) |
+| `perform()` claim and argument validation | Enforced | Preserved (requires a claiming behavior, rejects raw `Action`, invalid key/fields and empty translated updates) |
+| Schema checks and `ExecutedWriteValidator` | Enforced | Preserved |
+
+Pass a user or tenant context whenever a collection uses `TenantScoped` or when `Blameable` / `Auditable` should record an actor. Omitting `$user` records a `null` actor and still denies access on tenant-scoped collections when `TenantResolverInterface` returns no tenant. Wildcard `*` selections continue to expand to `getVisibleFields()`; explicit selection of a schema-hidden field is allowed in trusted mode while unknown fields and malformed relation selections still fail.
