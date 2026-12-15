@@ -11,14 +11,15 @@ use ON\Auth\Action;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
-use ON\Data\Definition\Relation\BelongsToRelation;
-use ON\Data\Definition\Relation\HasManyRelation;
-use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Key;
+use ON\Data\ORM\Persistence\ChangeSet;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Record\RecordSnapshot;
+use ON\Data\ORM\Relation\ToManyRelationChange;
+use ON\Data\ORM\Relation\ToOneRelationChange;
 use function ON\Data\Query\x;
 use ON\DataIntegration\Behavior;
 use ON\DataIntegration\OperationContext;
@@ -117,10 +118,7 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 			return;
 		}
 
-		$rootName = $context->collection->getName();
-		$rootOptions = $registrations[$rootName] ?? null;
-
-		$this->flushFrame($entries, $context, $rootOptions);
+		$this->flushFrame($entries, $result->getChangeSet(), $context, $registrations);
 	}
 
 	/**
@@ -158,15 +156,27 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 
 	/**
 	 * @param list<array{write: ExecutedWrite, options: array<string, mixed>}> $entries
-	 * @param array<string, mixed>|null $rootOptions
+	 * @param array<string, array<string, mixed>> $registrations
 	 */
-	private function flushFrame(array $entries, OperationContext $context, ?array $rootOptions): void
-	{
+	private function flushFrame(
+		array $entries,
+		ChangeSet $changeSet,
+		OperationContext $context,
+		array $registrations,
+	): void {
 		$nodes = [];
+		/** @var array<string, int> $indexByHash */
+		$indexByHash = [];
+
 		foreach ($entries as $entry) {
 			$node = $this->buildWriteNode($entry['write'], $entry['options']);
-			if ($node !== null) {
-				$nodes[] = $node;
+			if ($node === null) {
+				continue;
+			}
+			$idx = count($nodes);
+			$nodes[$idx] = $node;
+			if ($node['stateHash'] !== null) {
+				$indexByHash[$node['stateHash']] = $idx;
 			}
 		}
 
@@ -174,82 +184,179 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 			return;
 		}
 
-		$rootIndices = [];
-		if ($context->key !== null) {
-			$rootId = PrimaryKey::of($context->collection)->toUrlId($context->key);
-			foreach ($nodes as $idx => $node) {
-				if ($node['collection'] === $context->collection && PrimaryKey::of($context->collection)->toUrlId($node['key']) === $rootId) {
-					$nodes[$idx]['isRoot'] = true;
-					$rootIndices[] = $idx;
-				}
-			}
+		$parentHashByChild = $this->collectParentHashes($changeSet, $context);
 
-			if ($rootIndices === [] && $rootOptions !== null) {
-				$row = $this->loadCurrentRow($context->collection, $context->key);
-				$syntheticIdx = count($nodes);
-				$nodes[$syntheticIdx] = [
-					'collection' => $context->collection,
-					'key' => $context->key,
-					'action' => $context->operation === Action::Delete ? 'delete' : 'update',
-					'data' => $this->publicFields($context->collection, $row),
-					'delta' => $context->operation === Action::Delete ? null : [],
-					'currentRow' => $row ?? $context->key->getValues(),
-					'previousRow' => $row ?? $context->key->getValues(),
-					'options' => $rootOptions,
-					'isRoot' => true,
-					'synthetic' => true,
-					'children' => [],
-				];
-				$rootIndices[] = $syntheticIdx;
-			}
-		} else {
-			foreach ($nodes as $idx => $node) {
-				if ($node['collection'] === $context->collection) {
-					$nodes[$idx]['isRoot'] = true;
-					$rootIndices[] = $idx;
-				}
-			}
-		}
-
-		$orphans = [];
+		/** @var array<int, int> $parents */
 		$parents = [];
+		$attach = function (int $childIdx, string $parentHash) use ($changeSet, $registrations, &$nodes, &$indexByHash, &$parents): ?int {
+			$wasExisting = isset($indexByHash[$parentHash]);
+			$parentIdx = $indexByHash[$parentHash] ?? $this->ensureSyntheticNode($parentHash, $changeSet, $registrations, $nodes, $indexByHash);
+			if ($parentIdx === null || $parentIdx === $childIdx || $this->wouldCreateCycle($childIdx, $parentIdx, $parents)) {
+				return null;
+			}
+			$parents[$childIdx] = $parentIdx;
+			$nodes[$parentIdx]['children'][] = $childIdx;
+
+			return $wasExisting ? null : $parentIdx;
+		};
+
+		foreach ($indexByHash as $childHash => $childIdx) {
+			$cursor = $childHash;
+			$visited = [$childHash => true];
+			while (! isset($parents[$childIdx]) && isset($parentHashByChild[$cursor])) {
+				$parentHash = $parentHashByChild[$cursor];
+				if (isset($visited[$parentHash])) {
+					break;
+				}
+				$visited[$parentHash] = true;
+				$synthesizedIdx = $attach($childIdx, $parentHash);
+				if (isset($parents[$childIdx])) {
+					if ($synthesizedIdx === null) {
+						break;
+					}
+					$childIdx = $synthesizedIdx;
+				}
+				$cursor = $parentHash;
+			}
+		}
+
 		foreach ($nodes as $idx => $node) {
-			if ($node['isRoot']) {
-				continue;
-			}
-
-			$parentIdx = $this->findParentIndex($idx, $nodes, $parents);
-			if ($parentIdx !== null) {
-				$parents[$idx] = $parentIdx;
-				$nodes[$parentIdx]['children'][] = $idx;
-			} else {
-				$orphans[] = $idx;
+			if ($node['stateHash'] === null && ($ownerHash = $this->findJunctionOwnerHash($node, $changeSet, $nodes, $indexByHash)) !== null) {
+				$attach($idx, $ownerHash);
 			}
 		}
 
-		foreach ($orphans as $idx) {
-			$this->emitNode($idx, $nodes);
-		}
-		foreach ($rootIndices as $idx) {
-			$this->emitNode($idx, $nodes);
+		foreach (array_keys($nodes) as $idx) {
+			if (! isset($parents[$idx])) {
+				$this->emitNode($idx, $nodes);
+			}
 		}
 	}
 
 	/**
+	 * @return array<string, string>
+	 */
+	private function collectParentHashes(ChangeSet $changeSet, OperationContext $context): array
+	{
+		$parentHashByChild = $context->recordParents;
+		foreach ($changeSet->getRelationChanges() as $change) {
+			$ownerHash = $change->getOwner()->getStateHash();
+			$targets = match (true) {
+				$change instanceof ToOneRelationChange => array_filter([$change->getTarget(), $change->getBaselineTarget()]),
+				$change instanceof ToManyRelationChange => [...$change->getAdded(), ...$change->getRemoved()],
+				default => [],
+			};
+			foreach ($targets as $target) {
+				if ($target->getStateHash() !== $ownerHash) {
+					$parentHashByChild[$target->getStateHash()] ??= $ownerHash;
+				}
+			}
+		}
+
+		return $parentHashByChild;
+	}
+
+	/**
+	 * @param array<string, array<string, mixed>> $registrations
+	 * @param array<int, array<string, mixed>> $nodes
+	 * @param array<string, int> $indexByHash
+	 */
+	private function ensureSyntheticNode(
+		string $stateHash,
+		ChangeSet $changeSet,
+		array $registrations,
+		array &$nodes,
+		array &$indexByHash,
+	): ?int {
+		$snapshot = $changeSet->getRecord($stateHash);
+		if ($snapshot === null || ! $snapshot->hasKey()) {
+			return null;
+		}
+		$collection = $snapshot->getCollection();
+		$name = $collection->getName();
+		if (! isset($registrations[$name]) || $name === $this->tableFrom($registrations[$name])) {
+			return null;
+		}
+
+		$key = $snapshot->getKey();
+		assert($key instanceof Key);
+		$values = $snapshot->getValues();
+		$row = count($values) > count($collection->getPrimaryKey())
+			? $values
+			: ($this->loadCurrentRow($collection, $key) ?? ($values !== [] ? $values : null));
+
+		$idx = count($nodes);
+		$nodes[$idx] = [
+			'collection' => $collection,
+			'key' => $key,
+			'stateHash' => $stateHash,
+			'action' => 'update',
+			'data' => $this->publicFields($collection, $row),
+			'delta' => [],
+			'row' => $row ?? $key->getValues(),
+			'options' => $registrations[$name],
+			'children' => [],
+		];
+
+		return $indexByHash[$stateHash] = $idx;
+	}
+
+	/**
+	 * @param array<string, mixed> $junctionNode
+	 * @param array<int, array<string, mixed>> $nodes
+	 * @param array<string, int> $indexByHash
+	 */
+	private function findJunctionOwnerHash(
+		array $junctionNode,
+		ChangeSet $changeSet,
+		array $nodes,
+		array $indexByHash,
+	): ?string {
+		$through = $junctionNode['collection'];
+		$jRow = $junctionNode['row'];
+		$matches = static function (array $left, array $leftCols, array $right, array $rightCols): bool {
+			if ($leftCols === [] || count($leftCols) !== count($rightCols)) {
+				return false;
+			}
+			foreach ($leftCols as $i => $col) {
+				$rCol = $rightCols[$i];
+				if (! isset($left[$col], $right[$rCol]) || (string) $left[$col] !== (string) $right[$rCol]) {
+					return false;
+				}
+			}
+
+			return true;
+		};
+		$rowOf = static fn (RecordSnapshot $s): array => isset($indexByHash[$s->getStateHash()])
+			? $nodes[$indexByHash[$s->getStateHash()]]['row']
+			: $s->getValues();
+
+		foreach ($changeSet->getRelationChanges() as $change) {
+			if (! $change instanceof ToManyRelationChange) {
+				continue;
+			}
+			$owner = $change->getOwner();
+			$relation = $owner->getCollection()->getRelation($change->getRelationName());
+			if (! $relation instanceof M2MRelation || $relation->getThrough()->getCollection() !== $through) {
+				continue;
+			}
+			if (! $matches($rowOf($owner), $relation->getInnerKeys(), $jRow, $relation->getThrough()->getInnerKeys())) {
+				continue;
+			}
+			$targets = $junctionNode['action'] === 'delete' ? $change->getRemoved() : $change->getAdded();
+			foreach ($targets as $target) {
+				if ($matches($rowOf($target), $relation->getOuterKeys(), $jRow, $relation->getThrough()->getOuterKeys())) {
+					return $owner->getStateHash();
+				}
+			}
+		}
+
+		return null;
+	}
+
+	/**
 	 * @param array<string, mixed> $options
-	 * @return array{
-	 *     collection: CollectionInterface,
-	 *     key: Key,
-	 *     action: string,
-	 *     data: ?array<string, mixed>,
-	 *     delta: ?array<string, mixed>,
-	 *     currentRow: array<string, mixed>,
-	 *     previousRow: array<string, mixed>,
-	 *     options: array<string, mixed>,
-	 *     isRoot: bool,
-	 *     synthetic: bool,
-	 *     children: list<int>
-	 * }|null
+	 * @return array<string, mixed>|null
 	 */
 	private function buildWriteNode(ExecutedWrite $write, array $options): ?array
 	{
@@ -263,93 +370,39 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 		}
 
 		if ($write->operation === RowEffectOperation::Insert) {
-			$currentRow = array_replace($write->uniqueIdentity, $write->identity, $write->values);
-			$public = $this->publicFields($collection, $currentRow);
-
-			return [
-				'collection' => $collection,
-				'key' => $key,
-				'action' => 'create',
-				'data' => $public,
-				'delta' => $public,
-				'currentRow' => $currentRow,
-				'previousRow' => [],
-				'options' => $options,
-				'isRoot' => false,
-				'synthetic' => false,
-				'children' => [],
-			];
+			$action = 'create';
+			$row = array_replace($write->uniqueIdentity, $write->identity, $write->values);
+			$data = $delta = $this->publicFields($collection, $row);
+		} elseif ($write->removesRecord) {
+			$action = 'delete';
+			$row = $write->record?->getOriginalValues() ?? ($write->identity ?: $write->uniqueIdentity);
+			$data = $this->publicFields($collection, $row);
+			$delta = null;
+		} else {
+			$action = 'update';
+			$prev = $write->record?->getOriginalValues() ?? [];
+			$row = array_replace($prev, $write->identity, $write->values);
+			$publicPrev = $this->publicFields($collection, $prev) ?? [];
+			$data = $this->publicFields($collection, $row) ?? [];
+			$delta = array_filter(
+				$data,
+				fn (mixed $value, string $field): bool => ! array_key_exists($field, $publicPrev)
+					|| ! $this->sameRevisionValue($value, $publicPrev[$field]),
+				ARRAY_FILTER_USE_BOTH,
+			);
 		}
-
-		if ($write->removesRecord) {
-			$previousRow = $write->record?->getOriginalValues() ?? ($write->identity ?: $write->uniqueIdentity);
-			$snapshot = $this->publicFields($collection, $previousRow);
-
-			return [
-				'collection' => $collection,
-				'key' => $key,
-				'action' => 'delete',
-				'data' => $snapshot,
-				'delta' => null,
-				'currentRow' => $previousRow,
-				'previousRow' => $previousRow,
-				'options' => $options,
-				'isRoot' => false,
-				'synthetic' => false,
-				'children' => [],
-			];
-		}
-
-		$previousRow = $write->record?->getOriginalValues() ?? [];
-		$currentRow = array_replace($previousRow, $write->identity, $write->values);
-		$publicPrev = $this->publicFields($collection, $previousRow) ?? [];
-		$publicCurr = $this->publicFields($collection, $currentRow) ?? [];
-		$delta = array_filter(
-			$publicCurr,
-			fn (mixed $value, string $field): bool => ! array_key_exists($field, $publicPrev)
-				|| ! $this->sameRevisionValue($value, $publicPrev[$field]),
-			ARRAY_FILTER_USE_BOTH,
-		);
 
 		return [
 			'collection' => $collection,
 			'key' => $key,
-			'action' => 'update',
-			'data' => $publicCurr,
+			'stateHash' => $write->record?->getStateHash(),
+			'action' => $action,
+			'data' => $data,
 			'delta' => $delta,
-			'currentRow' => $currentRow,
-			'previousRow' => $previousRow,
+			'row' => $row,
 			'options' => $options,
-			'isRoot' => false,
-			'synthetic' => false,
 			'children' => [],
 		];
-	}
-
-	/**
-	 * @param array<int, array<string, mixed>> $nodes
-	 * @param array<int, int> $parents
-	 */
-	private function findParentIndex(int $childIdx, array $nodes, array $parents): ?int
-	{
-		$child = $nodes[$childIdx];
-		$rootCandidate = null;
-
-		foreach ($nodes as $parentIdx => $parent) {
-			if ($parentIdx === $childIdx || $this->wouldCreateCycle($childIdx, $parentIdx, $parents)) {
-				continue;
-			}
-			if (! $this->isParentOf($parent, $child)) {
-				continue;
-			}
-			// Prefer immediate non-root parent (e.g. comment -> post -> user).
-			if (! $parent['isRoot']) {
-				return $parentIdx;
-			}
-			$rootCandidate ??= $parentIdx;
-		}
-
-		return $rootCandidate;
 	}
 
 	/**
@@ -362,81 +415,6 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 			$cursor = $parents[$cursor];
 			if ($cursor === $childIdx) {
 				return true;
-			}
-		}
-
-		return false;
-	}
-
-	/**
-	 * @param array<string, mixed> $parent
-	 * @param array<string, mixed> $child
-	 */
-	private function isParentOf(array $parent, array $child): bool
-	{
-		/** @var CollectionInterface $parentCollection */
-		$parentCollection = $parent['collection'];
-		/** @var CollectionInterface $childCollection */
-		$childCollection = $child['collection'];
-
-		foreach ($parentCollection->getRelations() as $relation) {
-			if ($relation instanceof M2MRelation && $relation->getThrough()->getCollection() === $childCollection) {
-				if ($this->keysMatch($parent, $relation->getInnerKeys(), $child, $relation->getThrough()->getInnerKeys())) {
-					return true;
-				}
-			}
-
-			if (($relation instanceof HasManyRelation || $relation instanceof HasOneRelation) && $relation->getCollection() === $childCollection) {
-				if ($this->keysMatch($parent, $relation->getInnerKeys(), $child, $relation->getOuterKeys())) {
-					return true;
-				}
-			}
-
-			if ($relation instanceof BelongsToRelation && $relation->getCollection() === $childCollection) {
-				if ($this->keysMatch($parent, $relation->getInnerKeys(), $child, $relation->getOuterKeys())) {
-					return true;
-				}
-			}
-		}
-
-		return false;
-	}
-
-	/**
-	 * @param array<string, mixed> $leftNode
-	 * @param list<string> $leftFields
-	 * @param array<string, mixed> $rightNode
-	 * @param list<string> $rightFields
-	 */
-	private function keysMatch(array $leftNode, array $leftFields, array $rightNode, array $rightFields): bool
-	{
-		if ($leftFields === [] || count($leftFields) !== count($rightFields)) {
-			return false;
-		}
-
-		$leftSources = array_filter([$leftNode['currentRow'], $leftNode['previousRow']], static fn (array $r): bool => $r !== []);
-		$rightSources = array_filter([$rightNode['currentRow'], $rightNode['previousRow']], static fn (array $r): bool => $r !== []);
-
-		foreach ($leftSources as $leftRow) {
-			foreach ($rightSources as $rightRow) {
-				$matched = true;
-				foreach ($leftFields as $index => $leftField) {
-					$rightField = $rightFields[$index];
-					if (
-						! array_key_exists($leftField, $leftRow)
-						|| ! array_key_exists($rightField, $rightRow)
-						|| $leftRow[$leftField] === null
-						|| $rightRow[$rightField] === null
-						|| (string) $leftRow[$leftField] !== (string) $rightRow[$rightField]
-					) {
-						$matched = false;
-
-						break;
-					}
-				}
-				if ($matched) {
-					return true;
-				}
 			}
 		}
 
@@ -457,9 +435,6 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 			}
 		}
 
-		if ($node['synthetic'] && $childIds === []) {
-			return null;
-		}
 		if ($node['action'] === 'update' && $node['delta'] === [] && $childIds === []) {
 			return null;
 		}

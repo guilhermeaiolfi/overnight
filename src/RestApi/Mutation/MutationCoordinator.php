@@ -19,6 +19,7 @@ use ON\Data\Key;
 use ON\Data\Mapper\Exception\ConversionException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\ORM\Persistence\FieldGeneratorApplier;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
@@ -57,6 +58,7 @@ use UnitEnum;
 final class MutationCoordinator
 {
 	private readonly MutationSchemaFactory $schemas;
+	private readonly FieldGeneratorApplier $fieldGenerators;
 
 	public function __construct(
 		private readonly SessionFactory $sessions,
@@ -71,6 +73,7 @@ final class MutationCoordinator
 		private readonly CollectionValidator $validator,
 	) {
 		$this->schemas = new MutationSchemaFactory($runtime);
+		$this->fieldGenerators = new FieldGeneratorApplier();
 	}
 
 	/**
@@ -483,9 +486,11 @@ final class MutationCoordinator
 		ScopeSet $scopes,
 	): FlushResult {
 		$boundByHash = [];
+		$recordParents = [];
 		foreach ($roots as $root) {
-			$this->indexBoundNodes($root, $boundByHash);
+			$this->indexBoundNodes($root, $boundByHash, $recordParents);
 		}
+		$rootContext->recordParents = $recordParents;
 
 		$flushHooks = new FlushHooks($this->behaviors, $rootContext, $scopes);
 		$transformer = $this->createValidatingTransformer($flushHooks, $boundByHash);
@@ -534,11 +539,12 @@ final class MutationCoordinator
 		array $boundByHash,
 	): FlushPlanTransformerInterface {
 		$validator = $this->validator;
+		$fieldGenerators = $this->fieldGenerators;
 		$restoreSubmitted = $this->restoreSubmittedValues(...);
 		$toWire = $this->validate->normalizeValues(...);
 		$toError = $this->toValidationError(...);
 
-		return new readonly class ($flushHooks, $boundByHash, $validator, $restoreSubmitted, $toWire, $toError) implements FlushPlanTransformerInterface {
+		return new readonly class ($flushHooks, $boundByHash, $validator, $fieldGenerators, $restoreSubmitted, $toWire, $toError) implements FlushPlanTransformerInterface {
 			/**
 			 * @param array<string, BoundMutation> $boundByHash
 			 * @param callable(array<string, mixed>, ?BoundMutation): array<string, mixed> $restoreSubmitted
@@ -549,6 +555,7 @@ final class MutationCoordinator
 				private FlushHooks $flushHooks,
 				private array $boundByHash,
 				private CollectionValidator $validator,
+				private FieldGeneratorApplier $fieldGenerators,
 				private mixed $restoreSubmitted,
 				private mixed $toWire,
 				private mixed $toError,
@@ -576,29 +583,10 @@ final class MutationCoordinator
 					}
 
 					$when = $effect->operation === RowEffectOperation::Insert ? When::INSERT : When::UPDATE;
-					foreach ($effect->collection->getFields() as $field) {
-						$fieldName = $field->getName();
-						if (in_array($fieldName, $pendingFields, true)) {
-							continue;
-						}
-						if ($effect->operation === RowEffectOperation::Insert && $field->isAutoIncrement() && ! array_key_exists($fieldName, $values)) {
-							$pendingFields[] = $fieldName;
-
-							continue;
-						}
-						if (! $field->isGeneratedWhen($when)) {
-							continue;
-						}
-						if ($field->isDatabaseGenerated()) {
-							$pendingFields[] = $fieldName;
-
-							continue;
-						}
-						$hasExplicit = array_key_exists($fieldName, $values) && $values[$fieldName] !== null;
-						if ($field->getGenerator() !== null && ($when !== When::INSERT || ! $hasExplicit)) {
-							$pendingFields[] = $fieldName;
-						}
-					}
+					$pendingFields = array_values(array_unique([
+						...$pendingFields,
+						...$this->fieldGenerators->pendingFieldNames($effect->collection, $values, $when),
+					]));
 
 					$values = ($this->restoreSubmitted)($values, $bound);
 					$values = ($this->toWire)($effect->collection, $values);
@@ -666,14 +654,23 @@ final class MutationCoordinator
 
 	/**
 	 * @param array<string, BoundMutation> $boundByHash
+	 * @param array<string, string> $recordParents
 	 */
-	private function indexBoundNodes(BoundMutation $bound, array &$boundByHash): void
-	{
-		if ($bound->rootRecord instanceof RecordState) {
-			$boundByHash[$bound->rootRecord->getStateHash()] = $bound;
+	private function indexBoundNodes(
+		BoundMutation $bound,
+		array &$boundByHash,
+		array &$recordParents,
+		?string $parentHash = null,
+	): void {
+		$currentHash = $bound->rootRecord instanceof RecordState ? $bound->rootRecord->getStateHash() : null;
+		if ($currentHash !== null) {
+			$boundByHash[$currentHash] = $bound;
+			if ($parentHash !== null && $parentHash !== $currentHash) {
+				$recordParents[$currentHash] ??= $parentHash;
+			}
 		}
 		foreach ($bound->related as $child) {
-			$this->indexBoundNodes($child, $boundByHash);
+			$this->indexBoundNodes($child, $boundByHash, $recordParents, $currentHash ?? $parentHash);
 		}
 	}
 
