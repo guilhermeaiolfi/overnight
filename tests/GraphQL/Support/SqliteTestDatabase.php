@@ -6,22 +6,69 @@ namespace Tests\ON\GraphQL\Support;
 
 use ON\DB\DatabaseInterface;
 use PDO;
+use PDOStatement;
 
 class SqliteTestDatabase implements DatabaseInterface
 {
 	private PDO $pdo;
+
+	/** @var list<string> */
+	private array $queries = [];
 
 	/**
 	 * @param array<string, array{columns: array<string, string>, rows: list<array<string, mixed>>}> $tables
 	 */
 	public function __construct(array $tables = [])
 	{
-		$this->pdo = new PDO('sqlite::memory:');
+		$queries = &$this->queries;
+		$this->pdo = new class ('sqlite::memory:', $queries) extends PDO {
+			/** @var list<string> */
+			private array $log;
+
+			/**
+			 * @param list<string> $log
+			 */
+			public function __construct(string $dsn, array &$log)
+			{
+				parent::__construct($dsn);
+				$this->log = &$log;
+			}
+
+			public function prepare(string $query, array $options = []): PDOStatement|false
+			{
+				$this->log[] = $query;
+
+				return parent::prepare($query, $options);
+			}
+
+			public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
+			{
+				$this->log[] = $query;
+
+				return $fetchMode === null
+					? parent::query($query)
+					: parent::query($query, $fetchMode, ...$fetchModeArgs);
+			}
+		};
 		$this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
 		foreach ($tables as $name => $definition) {
 			$this->createTable($name, $definition['columns'], $definition['rows']);
 		}
+		$this->queries = [];
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	public function getExecutedQueries(): array
+	{
+		return $this->queries;
+	}
+
+	public function resetExecutedQueries(): void
+	{
+		$this->queries = [];
 	}
 
 	private function createTable(string $name, array $columns, array $rows): void

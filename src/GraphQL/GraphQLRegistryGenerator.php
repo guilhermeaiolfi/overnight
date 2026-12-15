@@ -735,7 +735,7 @@ class GraphQLRegistryGenerator
 			$user = $this->extractUser($context);
 			$input = is_array($args['input'] ?? null) ? $args['input'] : [];
 			$requestedFields = match ($action) {
-				Action::List => SelectionExtractor::extractConnectionSelection($info)['items'] ?? [],
+				Action::List => SelectionExtractor::extractConnectionSelection($info, $collection)['items'] ?? [],
 				Action::Get => SelectionExtractor::extractFields($info) ?? [],
 				default => [],
 			};

@@ -13,19 +13,20 @@ use GraphQL\Language\AST\NodeList;
 use GraphQL\Language\AST\SelectionSetNode;
 use GraphQL\Language\AST\VariableNode;
 use GraphQL\Type\Definition\ResolveInfo;
+use ON\Data\Definition\Collection\CollectionInterface;
 
 /**
  * Directive-aware GraphQL AST selection extractor.
  *
  * Evaluates @skip and @include directives against operation variables,
  * expands inline and named fragments, resolves aliases back to canonical
- * schema field names, and strips introspection meta-fields (__*).
+ * schema field names, strips introspection meta-fields (__*), and builds
+ * recursive selection trees compatible with AuthorizedSelection.
  */
 final class SelectionExtractor
 {
 	/**
-	 * Extract direct schema field names selected on the current ResolveInfo.
-	 * Returns null when ResolveInfo is absent (e.g., direct programmatic resolver calls).
+	 * Extract direct schema field names (depth 0) selected on the current ResolveInfo.
 	 *
 	 * @return list<string>|null
 	 */
@@ -35,60 +36,131 @@ final class SelectionExtractor
 			return null;
 		}
 
-		$fields = [];
+		$nodes = [];
 		foreach ($info->fieldNodes as $fieldNode) {
-			if ($fieldNode->selectionSet === null) {
-				continue;
+			if ($fieldNode->selectionSet !== null) {
+				self::collectFieldNodes($fieldNode->selectionSet, $info, $nodes, []);
 			}
-			self::collectFields($fieldNode->selectionSet, $info, $fields, []);
 		}
 
-		return array_keys($fields);
+		return array_keys($nodes);
 	}
 
 	/**
-	 * Extract connection-level selection metadata (`items` child fields and `totalCount`).
+	 * Extract a recursive AuthorizedSelection field tree for a collection.
+	 * Custom gql::resolver relations are excluded from SQL selection and reported
+	 * separately so PolicyGate can still validate readability on the parent.
 	 *
-	 * @return array{items: list<string>|null, totalCount: bool}
+	 * @return array{fields: array<int|string, mixed>|null, customRelations: list<string>}
 	 */
-	public static function extractConnectionSelection(?ResolveInfo $info): array
+	public static function extractTree(?ResolveInfo $info, CollectionInterface $collection): array
 	{
 		if ($info === null) {
-			return ['items' => null, 'totalCount' => true];
+			return ['fields' => null, 'customRelations' => []];
 		}
 
-		$itemFields = [];
-		$hasItems = false;
-		$hasTotalCount = false;
-
+		$nodes = [];
 		foreach ($info->fieldNodes as $fieldNode) {
-			if ($fieldNode->selectionSet === null) {
-				continue;
+			if ($fieldNode->selectionSet !== null) {
+				self::collectFieldNodes($fieldNode->selectionSet, $info, $nodes, []);
 			}
-			self::collectConnectionSelection(
-				$fieldNode->selectionSet,
-				$info,
-				$itemFields,
-				$hasItems,
-				$hasTotalCount,
-				[],
-			);
 		}
+
+		return self::buildCollectionTree($nodes, $collection, $info);
+	}
+
+	/**
+	 * Extract connection-level selection metadata (`items` recursive selection tree and `totalCount`).
+	 *
+	 * @return array{items: array<int|string, mixed>|null, customRelations: list<string>, totalCount: bool}
+	 */
+	public static function extractConnectionSelection(?ResolveInfo $info, CollectionInterface $collection): array
+	{
+		if ($info === null) {
+			return ['items' => null, 'customRelations' => [], 'totalCount' => true];
+		}
+
+		$topNodes = [];
+		foreach ($info->fieldNodes as $fieldNode) {
+			if ($fieldNode->selectionSet !== null) {
+				self::collectFieldNodes($fieldNode->selectionSet, $info, $topNodes, []);
+			}
+		}
+
+		$hasTotalCount = isset($topNodes['totalCount']);
+		if (! isset($topNodes['items'])) {
+			return ['items' => null, 'customRelations' => [], 'totalCount' => $hasTotalCount];
+		}
+
+		$itemNodes = [];
+		foreach ($topNodes['items'] as $itemFieldNode) {
+			if ($itemFieldNode->selectionSet !== null) {
+				self::collectFieldNodes($itemFieldNode->selectionSet, $info, $itemNodes, []);
+			}
+		}
+
+		$built = self::buildCollectionTree($itemNodes, $collection, $info);
 
 		return [
-			'items' => $hasItems ? array_keys($itemFields) : null,
+			'items' => $built['fields'],
+			'customRelations' => $built['customRelations'],
 			'totalCount' => $hasTotalCount,
 		];
 	}
 
 	/**
-	 * @param array<string, true> $fields
+	 * @param array<string, list<FieldNode>> $fieldNodesByName
+	 * @return array{fields: array<int|string, mixed>, customRelations: list<string>}
+	 */
+	private static function buildCollectionTree(
+		array $fieldNodesByName,
+		CollectionInterface $collection,
+		ResolveInfo $info,
+	): array {
+		$fields = [];
+		$customRelations = [];
+
+		foreach ($fieldNodesByName as $name => $fieldNodes) {
+			if ($collection->hasField($name)) {
+				$fields[] = $name;
+
+				continue;
+			}
+
+			$relation = $collection->getRelation($name);
+			if ($relation === null) {
+				continue;
+			}
+
+			if ($relation->metadata('gql::resolver') !== null) {
+				$customRelations[] = $name;
+
+				continue;
+			}
+
+			$target = $relation->getCollection();
+			$childNodes = [];
+			foreach ($fieldNodes as $fieldNode) {
+				if ($fieldNode->selectionSet !== null) {
+					self::collectFieldNodes($fieldNode->selectionSet, $info, $childNodes, []);
+				}
+			}
+
+			$childBuilt = self::buildCollectionTree($childNodes, $target, $info);
+			$fields[$name] = $childBuilt['fields'];
+		}
+
+		return ['fields' => $fields, 'customRelations' => $customRelations];
+	}
+
+	/**
+	 * @param array<string, list<FieldNode>> $nodes
 	 * @param array<string, true> $visitedFragments
 	 */
-	private static function collectFields(
+	private static function collectFieldNodes(
 		SelectionSetNode $selectionSet,
 		ResolveInfo $info,
-		array &$fields,
+		array &$nodes,
 		array $visitedFragments,
 	): void {
 		foreach ($selectionSet->selections as $selection) {
@@ -102,74 +174,17 @@ final class SelectionExtractor
 			if ($selection instanceof FieldNode) {
 				$name = $selection->name->value;
 				if (! str_starts_with($name, '__')) {
-					$fields[$name] = true;
+					$nodes[$name][] = $selection;
 				}
 			} elseif ($selection instanceof InlineFragmentNode) {
-				self::collectFields($selection->selectionSet, $info, $fields, $visitedFragments);
+				self::collectFieldNodes($selection->selectionSet, $info, $nodes, $visitedFragments);
 			} elseif ($selection instanceof FragmentSpreadNode) {
 				$fragName = $selection->name->value;
 				if (isset($visitedFragments[$fragName]) || ! isset($info->fragments[$fragName])) {
 					continue;
 				}
 				$visitedFragments[$fragName] = true;
-				self::collectFields($info->fragments[$fragName]->selectionSet, $info, $fields, $visitedFragments);
-			}
-		}
-	}
-
-	/**
-	 * @param array<string, true> $itemFields
-	 * @param array<string, true> $visitedFragments
-	 */
-	private static function collectConnectionSelection(
-		SelectionSetNode $selectionSet,
-		ResolveInfo $info,
-		array &$itemFields,
-		bool &$hasItems,
-		bool &$hasTotalCount,
-		array $visitedFragments,
-	): void {
-		foreach ($selectionSet->selections as $selection) {
-			if (
-				($selection instanceof FieldNode || $selection instanceof InlineFragmentNode || $selection instanceof FragmentSpreadNode)
-				&& ! self::shouldInclude($selection->directives, $info->variableValues)
-			) {
-				continue;
-			}
-
-			if ($selection instanceof FieldNode) {
-				$name = $selection->name->value;
-				if ($name === 'totalCount') {
-					$hasTotalCount = true;
-				} elseif ($name === 'items') {
-					$hasItems = true;
-					if ($selection->selectionSet !== null) {
-						self::collectFields($selection->selectionSet, $info, $itemFields, []);
-					}
-				}
-			} elseif ($selection instanceof InlineFragmentNode) {
-				self::collectConnectionSelection(
-					$selection->selectionSet,
-					$info,
-					$itemFields,
-					$hasItems,
-					$hasTotalCount,
-					$visitedFragments,
-				);
-			} elseif ($selection instanceof FragmentSpreadNode) {
-				$fragName = $selection->name->value;
-				if (isset($visitedFragments[$fragName]) || ! isset($info->fragments[$fragName])) {
-					continue;
-				}
-				$visitedFragments[$fragName] = true;
-				self::collectConnectionSelection(
-					$info->fragments[$fragName]->selectionSet,
-					$info,
-					$itemFields,
-					$hasItems,
-					$hasTotalCount,
-					$visitedFragments,
-				);
+				self::collectFieldNodes($info->fragments[$fragName]->selectionSet, $info, $nodes, $visitedFragments);
 			}
 		}
 	}

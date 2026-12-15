@@ -114,7 +114,6 @@ class GraphQLExtension extends AbstractExtension
 			return null;
 		}
 
-		$registry = $container->get(Registry::class);
 		$runtime = $container->get(DataRuntime::class);
 		$authorization = $container->get(PolicyGate::class);
 		$policies = $container->get(PolicyResolver::class);
@@ -129,7 +128,6 @@ class GraphQLExtension extends AbstractExtension
 		$maxLimit = (int) ($this->options['maxLimit'] ?? 1000);
 
 		return new SqlResolver(
-			$registry,
 			$runtime,
 			$authorization,
 			$policies,

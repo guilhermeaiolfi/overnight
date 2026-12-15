@@ -150,7 +150,7 @@ new GraphQLRegistryGenerator(
 
 ### SqlResolver
 
-Executes queries and single-session graph writes through `ON\Data\DataRuntime`, enforcing `PolicyGate`, `PolicyResolver` (`readableFields`/`writableFields`), `QueryScopePlanner` (`policy.*` and behavior `scope.*` predicates), `BehaviorResolver` / `FlushHooks`, `ExecutedWriteValidator` (`beforeCommit`), and operation-local `GenericDataLoader` relation batching.
+Executes queries and single-session graph writes through `ON\DataIntegration`'s shared `CollectionReader`, `CollectionWriter`, `AuthorizedSelection`, and `WriteGraph` over `ON\Data\DataRuntime`, enforcing `PolicyGate`, `PolicyResolver` (`readableFields`/`writableFields`), `QueryScopePlanner` (`policy.*` and behavior `scope.*` predicates), `BehaviorResolver` / `FlushHooks`, `ExecutedWriteValidator` (`beforeCommit`), and native batched `SelectQuery` relation loading (`GenericDataLoader` remains available on `GraphQLContext` for custom resolvers).
 
 ### Custom Resolver
 

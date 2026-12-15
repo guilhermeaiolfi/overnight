@@ -1055,4 +1055,88 @@ final class GraphQLPoliciesAndBehaviorsTest extends TestCase
 		// Node 4's parent (id=2) is soft-deleted -> excluded by normal `live` scope on target!
 		$this->assertNull($items[2]['parent']);
 	}
+
+	public function testNestedGraphQLQueriesUseNativeBatchedLoadingWithoutNPlusOneAndCountOnlySkipsRows(): void
+	{
+		$registry = new Registry();
+		$registry->collection('user')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('name', 'string')->end()
+			->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->end()
+			->end();
+		$registry->collection('post')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('user_id', 'int')->end()
+			->field('title', 'string')->end()
+			->hasMany('comments', 'comment')->innerKey('id')->outerKey('post_id')->end()
+			->end();
+		$registry->collection('comment')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('post_id', 'int')->end()
+			->field('body', 'string')->end()
+			->end();
+
+		$users = [];
+		$posts = [];
+		$comments = [];
+		$postId = 1;
+		$commentId = 1;
+		for ($u = 1; $u <= 20; $u++) {
+			$users[] = ['id' => $u, 'name' => "User {$u}"];
+			for ($p = 1; $p <= 2; $p++) {
+				$posts[] = ['id' => $postId, 'user_id' => $u, 'title' => "Post {$u}-{$p}"];
+				for ($c = 1; $c <= 2; $c++) {
+					$comments[] = ['id' => $commentId, 'post_id' => $postId, 'body' => "Comment {$postId}-{$c}"];
+					$commentId++;
+				}
+				$postId++;
+			}
+		}
+
+		$db = new SqliteTestDatabase([
+			'user' => ['columns' => ['id' => 'INTEGER PRIMARY KEY', 'name' => 'TEXT'], 'rows' => $users],
+			'post' => ['columns' => ['id' => 'INTEGER PRIMARY KEY', 'user_id' => 'INTEGER', 'title' => 'TEXT'], 'rows' => $posts],
+			'comment' => ['columns' => ['id' => 'INTEGER PRIMARY KEY', 'post_id' => 'INTEGER', 'body' => 'TEXT'], 'rows' => $comments],
+		]);
+
+		$schema = $this->createGenerator($registry, $db)->generate();
+
+		// 1) Deep 3-level query across 20 users -> 40 posts -> 80 comments must execute in <= 4 queries
+		//    (1 count + 1 users + 1 posts + 1 comments), proving no per-parent N+1!
+		$db->resetExecutedQueries();
+		$res = GraphQL::executeQuery($schema, '{
+			user(sort: "id", limit: 20) {
+				totalCount
+				items {
+					id
+					name
+					posts {
+						id
+						title
+						comments {
+							id
+							body
+						}
+					}
+				}
+			}
+		}')->toArray();
+
+		$this->assertArrayNotHasKey('errors', $res, json_encode($res));
+		$this->assertSame(20, $res['data']['user']['totalCount']);
+		$this->assertCount(20, $res['data']['user']['items']);
+		$this->assertCount(2, $res['data']['user']['items'][0]['posts']);
+		$this->assertCount(2, $res['data']['user']['items'][0]['posts'][0]['comments']);
+		$this->assertLessThanOrEqual(4, count($db->getExecutedQueries()), 'Expected native batched queries without N+1: ' . implode(' | ', $db->getExecutedQueries()));
+
+		// 2) Count-only query must skip row fetching entirely (1 SQL query).
+		$db->resetExecutedQueries();
+		$countOnly = GraphQL::executeQuery($schema, '{ user { totalCount } }')->toArray();
+		$this->assertArrayNotHasKey('errors', $countOnly, json_encode($countOnly));
+		$this->assertSame(20, $countOnly['data']['user']['totalCount']);
+		$this->assertCount(1, $db->getExecutedQueries(), 'Count-only query should issue a single COUNT query.');
+	}
 }

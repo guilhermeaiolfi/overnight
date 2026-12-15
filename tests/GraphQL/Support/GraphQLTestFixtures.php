@@ -216,7 +216,6 @@ trait GraphQLTestFixtures
 		$behaviors = new BehaviorResolver($container);
 
 		return new SqlResolver(
-			$registry,
 			$runtime,
 			new PolicyGate($policies),
 			$policies,
@@ -248,7 +247,6 @@ trait GraphQLTestFixtures
 		$behaviors = new BehaviorResolver($container);
 		$resolver = $runtime !== null
 			? new SqlResolver(
-				$registry,
 				$runtime,
 				$authorization,
 				$policies,
