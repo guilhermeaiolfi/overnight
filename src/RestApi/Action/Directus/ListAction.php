@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\RestApi\Action\Directus;
 
 use ON\Auth\Action;
+use ON\Auth\Exception\AccessDeniedException;
 use ON\Auth\PolicyGate;
 use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
@@ -70,6 +71,9 @@ final class ListAction implements RestActionInterface
 		string $output = PhpRepresentation::class,
 		?UnitEnum $permission = null,
 	): array {
+		if ($permission !== null && $permission !== Action::List && $this->behaviors->operationFor($collection, $permission) !== Action::List) {
+			throw new AccessDeniedException($user);
+		}
 		$operation = new OperationContext($collection, Action::List, $user, permission: $permission);
 		$context = QueryContext::fromConfig($this->config);
 		$plan = $this->parser->authorize($operation, $queryParams, $context, $this->authorization, $this->policies);

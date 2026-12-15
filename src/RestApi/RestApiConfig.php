@@ -90,7 +90,7 @@ class RestApiConfig extends Config
 			'methods' => $methods,
 			'path' => $path,
 			'action' => PerformAction::class,
-			'options' => $options + ['permission' => $permission],
+			'options' => ['permission' => $permission] + $options,
 		]);
 
 		return $this;

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Mutation;
 
+use DateTimeInterface;
 use ON\Auth\Action;
 use ON\Auth\PolicyGate;
 use ON\Data\DataRuntime;
@@ -76,6 +77,12 @@ final class DirectusMutationBinder
 			: map($fields)->args($collection)->from($from)->as(PhpRepresentation::class)->to([]);
 
 		return array_replace($values, $typed);
+	}
+
+	/** @return array<string, mixed>|null */
+	public function findExistingRow(CollectionInterface $collection, Key $identity, DataRuntime $scopedRuntime): ?array
+	{
+		return $this->findRow($collection, $identity, $scopedRuntime);
 	}
 
 	/**
@@ -553,9 +560,17 @@ final class DirectusMutationBinder
 		}
 
 		$action = $creating ? Action::Create : Action::Update;
-		$childData = $item->values + $this->relationDataKeys($item->relations);
+		$phpValues = $this->schemas->toPhpValues($collection, $item->values);
+		$childData = $phpValues + $this->relationDataKeys($item->relations);
 		if ($creating && $identity !== null) {
 			$childData += $identity->getValues();
+		}
+		if (! $creating && $isTargetOwnedFk && ! $baseline->contains($identity)) {
+			foreach ($relation->getOuterKeys() as $fkField) {
+				if (! array_key_exists($fkField, $childData)) {
+					$childData[$fkField] = null;
+				}
+			}
 		}
 		$childContext = $this->authorizeChild(
 			$collection,
@@ -567,17 +582,24 @@ final class DirectusMutationBinder
 			$authorization,
 		);
 
+		$submittedDates = [];
+		foreach ($item->values as $field => $rawValue) {
+			if (is_string($rawValue) && ($phpValues[$field] ?? null) instanceof DateTimeInterface) {
+				$submittedDates[(string) $field] = ['raw' => $rawValue, 'php' => $phpValues[$field]];
+			}
+		}
+
 		$child = $this->stageRow(
 			$session,
 			$collection,
-			new DirectusMutation($this->schemas->toPhpValues($collection, $item->values), $item->relations, $item->path),
+			new DirectusMutation($phpValues, $item->relations, $item->path),
 			$creating ? 'create' : 'update',
 			$identity,
 			$previous,
 			$scopedRuntime,
 			authorizedContext: $childContext,
 			authorization: $authorization,
-			submittedValues: $item->values,
+			submittedValues: $submittedDates,
 		);
 		assert($child->rootRecord instanceof RecordState);
 
@@ -681,7 +703,7 @@ final class DirectusMutationBinder
 				$collection,
 				$exclusive ? Action::Delete : Action::Update,
 				$key,
-				[],
+				$exclusive ? [] : array_fill_keys($relation->getOuterKeys(), null),
 				$ownerContext,
 				$relation->getName(),
 				$authorization,

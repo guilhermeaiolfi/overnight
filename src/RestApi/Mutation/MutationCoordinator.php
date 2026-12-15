@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Mutation;
 
+use DateTimeInterface;
 use InvalidArgumentException;
 use LogicException;
 use ON\Auth\Action;
@@ -12,12 +13,12 @@ use ON\Auth\PolicyGate;
 use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\Exception\ConversionException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
-use ON\Data\Mapper\Representation\WireRepresentation;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
@@ -251,7 +252,18 @@ final class MutationCoordinator
 		$authorized = clone $context;
 
 		return $this->run($context, function () use ($collection, $operation, $permission, $key, $context, $authorized, $output): ?array {
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $context->user, $context);
+			$touched = [$collection];
+			$mutation = null;
+			if ($operation === Action::Update) {
+				if ($context->data === []) {
+					throw new LogicException("Behavior permission '{$permission->name}' must supply write data.");
+				}
+				$mutation = $this->parser->parse($collection, $context->data);
+				$this->assertVisibleRelations($mutation->relations);
+				$this->collectMutationCollections($mutation->relations, $touched);
+			}
+
+			$scopes = $this->scopes->plan($this->runtime->getScopes(), $touched, $context->user, $context);
 			$scopedRuntime = $this->runtime->withScopes($scopes);
 
 			$session = $this->sessions->create();
@@ -259,11 +271,6 @@ final class MutationCoordinator
 			if ($operation === Action::Delete) {
 				$bound = $this->binder->bindDelete($session, $collection, $key, $scopedRuntime);
 			} else {
-				if ($context->data === []) {
-					throw new LogicException("Behavior permission '{$permission->name}' must supply write data.");
-				}
-				$mutation = $this->parser->parse($collection, $context->data);
-				$this->assertVisibleRelations($mutation->relations);
 				$bound = $this->binder->bindUpdate(
 					$session,
 					$collection,
@@ -336,11 +343,18 @@ final class MutationCoordinator
 			);
 			$this->authorization->authorize($itemContext);
 
+			$submittedDates = [];
+			foreach ($scalars as $field => $rawValue) {
+				if (is_string($rawValue) && ($typedScalars[$field] ?? null) instanceof DateTimeInterface) {
+					$submittedDates[(string) $field] = ['raw' => $rawValue, 'php' => $typedScalars[$field]];
+				}
+			}
+
 			$prepared[] = [
 				'identity' => $identity,
 				'context' => $itemContext,
 				'authorized' => clone $itemContext,
-				'submittedScalars' => $scalars,
+				'submittedDates' => $submittedDates,
 			];
 		}
 
@@ -348,8 +362,9 @@ final class MutationCoordinator
 		$rootContext = $single
 			? $prepared[0]['context']
 			: new OperationContext($collection, $action, $user);
+		$contexts = array_map(static fn (array $entry): OperationContext => $entry['context'], $prepared);
 
-		return $this->run($rootContext, function () use (
+		return $this->runAll($contexts, function () use (
 			$action,
 			$collection,
 			$prepared,
@@ -358,6 +373,21 @@ final class MutationCoordinator
 			$prepare,
 			$checkPrecondition,
 		): array {
+			$this->binder->resetLookupCache();
+
+			if ($action === Action::Update) {
+				$rootScopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $rootContext->user, $rootContext);
+				$rootScopedRuntime = $this->runtime->withScopes($rootScopes);
+				foreach ($prepared as $entry) {
+					assert($entry['identity'] instanceof Key);
+					$existing = $this->binder->findExistingRow($collection, $entry['identity'], $rootScopedRuntime)
+						?? throw RestApiError::notFound();
+					if ($checkPrecondition !== null) {
+						$checkPrecondition($collection, $entry['identity'], $existing);
+					}
+				}
+			}
+
 			$parsed = [];
 			$touched = [$collection];
 			foreach ($prepared as $entry) {
@@ -375,7 +405,6 @@ final class MutationCoordinator
 			$scopedRuntime = $this->runtime->withScopes($scopes);
 
 			$session = $this->sessions->create();
-			$this->binder->resetLookupCache();
 			$roots = [];
 			foreach ($parsed as $entry) {
 				$roots[] = $action === Action::Create
@@ -387,7 +416,7 @@ final class MutationCoordinator
 						$entry['authorized'],
 						$this->authorization,
 						valuesArePhp: true,
-						submittedValues: $entry['submittedScalars'],
+						submittedValues: $entry['submittedDates'],
 					)
 					: $this->binder->bindUpdate(
 						$session,
@@ -398,8 +427,7 @@ final class MutationCoordinator
 						$entry['authorized'],
 						$this->authorization,
 						valuesArePhp: true,
-						submittedValues: $entry['submittedScalars'],
-						checkPrecondition: $checkPrecondition,
+						submittedValues: $entry['submittedDates'],
 					);
 			}
 
@@ -412,6 +440,22 @@ final class MutationCoordinator
 
 			return $results;
 		});
+	}
+
+	/**
+	 * @template T
+	 * @param list<OperationContext> $contexts
+	 * @param callable(): T $next
+	 * @return T
+	 */
+	private function runAll(array $contexts, callable $next): mixed
+	{
+		$runner = static fn (): mixed => $next();
+		foreach (array_reverse($contexts) as $context) {
+			$runner = fn (): mixed => $this->run($context, $runner);
+		}
+
+		return $runner();
 	}
 
 	/**
@@ -491,7 +535,7 @@ final class MutationCoordinator
 	): FlushPlanTransformerInterface {
 		$validator = $this->validator;
 		$restoreSubmitted = $this->restoreSubmittedValues(...);
-		$toWire = $this->normalizeObjectsToWire(...);
+		$toWire = $this->validate->normalizeValues(...);
 		$toError = $this->toValidationError(...);
 
 		return new readonly class ($flushHooks, $boundByHash, $validator, $restoreSubmitted, $toWire, $toError) implements FlushPlanTransformerInterface {
@@ -531,12 +575,28 @@ final class MutationCoordinator
 						}
 					}
 
-					if ($effect->operation === RowEffectOperation::Insert) {
-						foreach ($effect->collection->getPrimaryKeyFields() as $pkField) {
-							$pkName = $pkField->getName();
-							if ($pkField->isAutoIncrement() && ! array_key_exists($pkName, $values) && ! in_array($pkName, $pendingFields, true)) {
-								$pendingFields[] = $pkName;
-							}
+					$when = $effect->operation === RowEffectOperation::Insert ? When::INSERT : When::UPDATE;
+					foreach ($effect->collection->getFields() as $field) {
+						$fieldName = $field->getName();
+						if (in_array($fieldName, $pendingFields, true)) {
+							continue;
+						}
+						if ($effect->operation === RowEffectOperation::Insert && $field->isAutoIncrement() && ! array_key_exists($fieldName, $values)) {
+							$pendingFields[] = $fieldName;
+
+							continue;
+						}
+						if (! $field->isGeneratedWhen($when)) {
+							continue;
+						}
+						if ($field->isDatabaseGenerated()) {
+							$pendingFields[] = $fieldName;
+
+							continue;
+						}
+						$hasExplicit = array_key_exists($fieldName, $values) && $values[$fieldName] !== null;
+						if ($field->getGenerator() !== null && ($when !== When::INSERT || ! $hasExplicit)) {
+							$pendingFields[] = $fieldName;
 						}
 					}
 
@@ -559,6 +619,10 @@ final class MutationCoordinator
 	}
 
 	/**
+	 * Restore original submitted wire date strings for unchanged DateTimeInterface values
+	 * so format-sensitive rules (e.g. `date:Y-m-d`) validate the exact submitted string,
+	 * while keeping canonical coerced/behavior values authoritative for all other fields.
+	 *
 	 * @param array<string, mixed> $values
 	 * @return array<string, mixed>
 	 */
@@ -570,50 +634,20 @@ final class MutationCoordinator
 
 		foreach ($values as $field => $value) {
 			$name = (string) $field;
+			$submitted = $bound->submittedValues[$name] ?? null;
 			if (
-				array_key_exists($name, $bound->submittedValues)
-				&& array_key_exists($name, $bound->mutation->values)
-				&& $this->sameValue($value, $bound->mutation->values[$name])
+				$value instanceof DateTimeInterface
+				&& is_array($submitted)
+				&& isset($submitted['raw'], $submitted['php'])
+				&& is_string($submitted['raw'])
+				&& $submitted['php'] instanceof DateTimeInterface
+				&& $value == $submitted['php']
 			) {
-				$values[$name] = $bound->submittedValues[$name];
+				$values[$name] = $submitted['raw'];
 			}
 		}
 
 		return $values;
-	}
-
-	private function sameValue(mixed $left, mixed $right): bool
-	{
-		if (is_object($left) && is_object($right)) {
-			return $left == $right;
-		}
-
-		return $left === $right;
-	}
-
-	/**
-	 * @param array<string, mixed> $values
-	 * @return array<string, mixed>
-	 */
-	private function normalizeObjectsToWire(CollectionInterface $collection, array $values): array
-	{
-		$objects = [];
-		foreach ($values as $field => $value) {
-			if (is_object($value) && $collection->hasField((string) $field)) {
-				$objects[(string) $field] = $value;
-			}
-		}
-		if ($objects === []) {
-			return $values;
-		}
-
-		$wire = map($objects)
-			->args($collection)
-			->from(PhpRepresentation::class)
-			->as(WireRepresentation::class)
-			->to([]);
-
-		return array_replace($values, $wire);
 	}
 
 	private function toValidationError(ValidationFailedException $exception, ?BoundMutation $bound): RestApiError

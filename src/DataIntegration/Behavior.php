@@ -9,6 +9,7 @@ use ON\Auth\Action;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use UnitEnum;
@@ -46,6 +47,16 @@ abstract class Behavior
 	}
 
 	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void
+	{
+	}
+
+	/**
+	 * Runs once per participating behavior immediately after a flush commits, receiving all executed writes
+	 * and each participating collection's behavior options (keyed by collection name).
+	 *
+	 * @param array<string, array<string, mixed>> $registrations
+	 */
+	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $registrations): void
 	{
 	}
 }

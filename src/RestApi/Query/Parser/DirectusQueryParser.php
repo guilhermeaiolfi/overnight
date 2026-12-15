@@ -34,6 +34,18 @@ use Throwable;
 
 final class DirectusQueryParser implements QueryParserInterface
 {
+	/** @var array<string, true> */
+	private const DEEP_OPTIONS = [
+		'_filter' => true,
+		'_search' => true,
+		'_sort' => true,
+		'_limit' => true,
+		'_offset' => true,
+		'_page' => true,
+		'_aggregate' => true,
+		'_groupBy' => true,
+	];
+
 	public function __construct(
 		private readonly DataRuntime $runtime,
 		private readonly DirectusFunctionParser $functions = new DirectusFunctionParser(),
@@ -306,7 +318,7 @@ final class DirectusQueryParser implements QueryParserInterface
 			if (! is_string($name)) {
 				throw DirectusParameterParser::invalidParameter('deep', 'must map relation names to options');
 			}
-			if ($scope !== '' && str_starts_with($name, '_')) {
+			if ($scope !== '' && isset(self::DEEP_OPTIONS[$name])) {
 				continue;
 			}
 
@@ -1183,7 +1195,7 @@ final class DirectusQueryParser implements QueryParserInterface
 			if (! is_string($name)) {
 				throw DirectusParameterParser::invalidParameter('deep', 'must map relation names to options');
 			}
-			if ($scope !== '' && str_starts_with($name, '_')) {
+			if ($scope !== '' && isset(self::DEEP_OPTIONS[$name])) {
 				continue;
 			}
 

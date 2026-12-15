@@ -11,11 +11,14 @@ use ON\Application;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
+use ON\Auth\Exception\AccessDeniedException;
 use ON\Auth\TenantResolverInterface;
 use ON\Auth\User\StandardUser;
 use ON\Config\ConfigExtension;
+use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -31,13 +34,19 @@ use ON\DataIntegration\Behavior\TenantScoped;
 use ON\DataIntegration\Behavior\Timestamps;
 use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\OperationContext;
+use ON\Event\EventsExtension;
+use ON\RestApi\Action\Directus\ListAction;
 use ON\RestApi\Addon\RevisionAddon;
+use ON\RestApi\Error\RestApiError;
+use ON\RestApi\Event\FileUpload;
 use ON\RestApi\RestApiConfig;
+use ON\RestApi\RestApiExecutor;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use Psr\Http\Message\UploadedFileInterface;
 use UnitEnum;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -514,6 +523,292 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 		$this->postJson('/items/doc/1/restore')->assertNoContent();
 		$this->assertNull($this->testApp()->pdo()->query('SELECT deleted_at FROM doc WHERE id = 1')->fetchColumn());
 	}
+
+	public function testAfterFlushCommitTestBehaviorReceivesRegistrationsAndRunsEvenWhenReloadDenied(): void
+	{
+		$recorder = new FlushCommitRecorderBehavior();
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($recorder): void {
+			$builder->with(RestApiPreset::class)
+				->fake(FlushCommitRecorderBehavior::class, $recorder)
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('parent_item')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('name', 'string')->end()
+						->hasMany('children', 'child_item')->innerKey('id')->outerKey('parent_id')->end()
+						->end();
+
+					$registry->collection('child_item')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('parent_id', 'int')->nullable(true)->end()
+						->field('label', 'string')->validation('required|min:3')->end()
+						->end();
+
+					// Only child_item registers the behavior (untracked root + tracked child).
+					$hooks->collection('parent_item')->policy(WriteOnlyParentPolicy::class);
+					$hooks->collection('child_item')->policy(AllowAllPolicy::class)->use(FlushCommitRecorderBehavior::class, ['tag' => 'child']);
+				});
+		});
+
+		// Rolled-back write must NOT invoke afterFlushCommit.
+		$this->postJson('/items/parent_item', [
+			'name' => 'Rollback',
+			'children' => [['label' => 'x']],
+		])->assertStatus(400);
+		$this->assertSame([], $recorder->calls);
+
+		// Committed write invokes afterFlushCommit once with child registrations, even though root reload is denied (204).
+		$this->postJson('/items/parent_item', [
+			'name' => 'Saved',
+			'children' => [['label' => 'valid-1'], ['label' => 'valid-2']],
+		])->assertNoContent();
+
+		$this->assertCount(1, $recorder->calls);
+		$this->assertSame(['child_item' => ['tag' => 'child']], $recorder->calls[0]['registrations']);
+		$this->assertSame(3, $recorder->calls[0]['writes']);
+	}
+
+	public function testUnderscoreRelationAliasInDeepQueryIsAuthorized(): void
+	{
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('folder')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('name', 'string')->end()
+						->hasMany('items', 'folder_item')->innerKey('id')->outerKey('folder_id')->end()
+						->end();
+
+					$registry->collection('folder_item')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('folder_id', 'int')->end()
+						->field('title', 'string')->end()
+						->field('secret', 'string')->end()
+						->end();
+
+					$hooks->collection('folder')->policy(AllowAllPolicy::class);
+					$hooks->collection('folder_item')->policy(NoSecretItemPolicy::class);
+				});
+		});
+
+		$this->fixtures()->seed([
+			'folder' => [['id' => 1, 'name' => 'Inbox']],
+			'folder_item' => [['id' => 1, 'folder_id' => 1, 'title' => 'Public', 'secret' => 'top-secret']],
+		]);
+
+		// Filtering on unreadable field via underscore-prefixed alias must be rejected (403).
+		$this->actingAs(new RestTestUser(1, 1));
+		$this->getJson('/items/folder?fields=id,_items.id&alias[_items]=items&deep[_items][_filter][secret][_eq]=top-secret')
+			->assertForbidden();
+
+		// Filtering on readable field via underscore-prefixed alias succeeds.
+		$this->getJson('/items/folder?fields=id,_items.id,_items.title&alias[_items]=items&deep[_items][_filter][title][_eq]=Public')
+			->assertOk();
+	}
+
+	public function testPerformAppliesNestedChildScopesAndExecutorPreservesPermission(): void
+	{
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)
+				->fake(TenantResolverInterface::class, new RestUserTenantResolver())
+				->withConfig(static function (ConfigExtension $config): void {
+					$config->get(RestApiConfig::class)
+						->addPermissionAction(
+							'folder.sync_nested',
+							'POST',
+							'{collection}/{id}/sync-nested',
+							NestedSyncPermission::Sync,
+							['permission' => RestPublishingPermission::Publish], // explicit permission arg must win
+						);
+				})
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('folder')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('name', 'string')->end()
+						->hasMany('items', 'folder_item')->innerKey('id')->outerKey('folder_id')->end()
+						->end();
+
+					$registry->collection('folder_item')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('folder_id', 'int')->end()
+						->field('title', 'string')->end()
+						->end();
+
+					$hooks->collection('folder')
+						->policy(AllowAllPolicy::class)
+						->use(TenantScoped::class)
+						->use(NestedSyncBehavior::class);
+					$hooks->collection('folder_item')
+						->policy(AllowAllPolicy::class)
+						->use(TenantScoped::class);
+				});
+		});
+
+		$this->fixtures()->seed([
+			'folder' => [['id' => 1, 'tenant_id' => 1, 'name' => 'T1 Folder']],
+			'folder_item' => [
+				['id' => 10, 'tenant_id' => 2, 'folder_id' => 1, 'title' => 'Other Tenant Item'],
+			],
+		]);
+
+		// Tenant 1's perform() writes a nested update targeting item 10 (tenant 2): child scope must hide item 10 -> 404.
+		$this->actingAs(new RestTestUser(1, 1));
+		$this->postJson('/items/folder/1/sync-nested')->assertStatus(404);
+		$this->assertSame('Other Tenant Item', $this->testApp()->pdo()->query('SELECT title FROM folder_item WHERE id = 10')->fetchColumn());
+
+		// Programmatic RestApiExecutor preserves route-configured permission (and explicit permission won over $options).
+		$executor = $this->testApp()->container()->get(RestApiExecutor::class);
+		$this->testApp()->pdo()->exec('UPDATE folder_item SET tenant_id = 1 WHERE id = 10');
+		$result = $executor->execute('folder.sync_nested', ['collection' => 'folder', 'id' => '1'], [], ['user' => new RestTestUser(1, 1)]);
+		$this->assertSame('Synced', $this->testApp()->pdo()->query('SELECT title FROM folder_item WHERE id = 10')->fetchColumn());
+		$this->assertIsArray($result);
+
+		// Direct ListAction rejects unclaimed custom permission.
+		$listAction = $this->testApp()->container()->get(ListAction::class);
+		$this->expectException(AccessDeniedException::class);
+		$listAction(['collection' => 'folder'], [], ['user' => new RestTestUser(1, 1), 'permission' => RestPublishingPermission::Publish]);
+	}
+
+	public function testBatchHandleRunsPerItemAndWriteOnlyBatchReturnsNoContent(): void
+	{
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('ticket')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('title', 'string')->end()
+						->field('tag', 'string')->end()
+						->end();
+
+					$hooks->collection('ticket')
+						->policy(WriteOnlyTicketPolicy::class)
+						->use(DefaultTagBehavior::class);
+				});
+		});
+
+		// Two-item batch create must run DefaultTagBehavior::handle() on BOTH items and return 204 (write-only).
+		$this->postJson('/items/ticket', [
+			['title' => 'First'],
+			['title' => 'Second'],
+		])->assertNoContent();
+
+		$rows = $this->testApp()->pdo()->query('SELECT title, tag FROM ticket ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+		$this->assertSame([
+			['title' => 'First', 'tag' => 'auto:First'],
+			['title' => 'Second', 'tag' => 'auto:Second'],
+		], $rows);
+	}
+
+	public function testNestedPolicySeesTypedValuesAndEnforcesWritableFkOnReparentAndUnlink(): void
+	{
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('owner')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('name', 'string')->end()
+						->hasMany('tasks', 'task')->innerKey('id')->outerKey('owner_id')->nullable(true)->end()
+						->end();
+
+					$registry->collection('task')
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('owner_id', 'int')->nullable(true)->end()
+						->field('title', 'string')->end()
+						->field('priority', 'int')->end()
+						->end();
+
+					$hooks->collection('owner')->policy(AllowAllPolicy::class);
+					$hooks->collection('task')->policy(TypedAndLockedOwnerTaskPolicy::class);
+				});
+		});
+
+		$this->fixtures()->seed([
+			'owner' => [
+				['id' => 1, 'name' => 'Alice'],
+				['id' => 2, 'name' => 'Bob'],
+			],
+			'task' => [
+				['id' => 10, 'owner_id' => 1, 'title' => 'A1', 'priority' => 1],
+				['id' => 20, 'owner_id' => 2, 'title' => 'B1', 'priority' => 1],
+			],
+		]);
+
+		// Nested policy requires strict PHP int priority (wire '5' is normalized to int 5 before authorize).
+		$this->actingAs(new RestTestUser(1, 1));
+		$this->patchJson('/items/owner/1', [
+			'tasks' => [
+				'update' => [['id' => 10, 'title' => 'Updated', 'priority' => '5']],
+			],
+		])->assertOk();
+		$this->assertSame(5, (int) $this->testApp()->pdo()->query('SELECT priority FROM task WHERE id = 10')->fetchColumn());
+
+		// Reparenting task 20 from Bob to Alice (implicit list) changes owner_id, which is NOT in writableFields -> 403.
+		$this->patchJson('/items/owner/1', [
+			'tasks' => [10, ['id' => 20, 'title' => 'Stolen']],
+		])->assertForbidden();
+
+		// Nullable unlink of task 10 clears owner_id, which is NOT in writableFields -> 403.
+		$this->patchJson('/items/owner/1', [
+			'tasks' => [
+				'delete' => [10],
+			],
+		])->assertForbidden();
+	}
+
+	public function testValidationHonorsGeneratedFieldsCanonicalScalarsAndStaleIfMatchSkipsUploads(): void
+	{
+		$uploads = 0;
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('doc')
+						->primaryKey('id')
+						->field('id', 'string')->generator(UuidGenerator::class)->validation('required')->end()
+						->field('title', 'string')->validation('required')->end()
+						->field('cover', 'string')->nullable(true)->end()
+						->end();
+
+					$hooks->collection('doc')->policy(AllowAllPolicy::class);
+				});
+		});
+		/** @var EventsExtension $events */
+		$events = $this->testApp()->app()->ext(EventsExtension::class);
+		$events->registerListener('restapi.file.upload', static function (FileUpload $event) use (&$uploads): void {
+			$uploads++;
+			$event->setStoredValue('file-' . $uploads);
+		});
+
+		// Required PHP-generated UUID field passes pre-SQL validation and persists.
+		$created = $this->postJson('/items/doc', ['title' => 'Valid'])->assertOk()->json('data');
+		$this->assertNotEmpty($created['id']);
+
+		// Required string field receiving boolean false (mapper converts false -> '') must fail 400 VALIDATION_ERROR.
+		$this->postJson('/items/doc', ['title' => false])->assertStatus(400);
+
+		// Stale If-Match on multipart update must return 412 and emit 0 FileUpload events.
+		$file = $this->createMock(UploadedFileInterface::class);
+		$executor = $this->testApp()->container()->get(RestApiExecutor::class);
+
+		try {
+			$executor->execute('directus.update', ['collection' => 'doc', 'id' => (string) $created['id']], [
+				'headers' => ['If-Match' => '"stale-etag"'],
+				'body' => ['title' => 'Changed'],
+				'files' => ['cover' => $file],
+			]);
+			$this->fail('Expected 412 precondition failure.');
+		} catch (RestApiError $error) {
+			$this->assertSame(412, $error->getHttpStatus());
+		}
+		$this->assertSame(0, $uploads);
+	}
 }
 
 final class RestTestUser extends StandardUser
@@ -722,5 +1017,113 @@ final class RestoreOnlyDocPolicy extends AbstractPolicy
 			SoftDeletePermission::Restore => $context->user instanceof RestTestUser && $context->user->canModerate,
 			default => null,
 		};
+	}
+}
+
+final class FlushCommitRecorderBehavior extends Behavior
+{
+	/** @var list<array{registrations: array<string, array<string, mixed>>, writes: int}> */
+	public array $calls = [];
+
+	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $registrations): void
+	{
+		$this->calls[] = [
+			'registrations' => $registrations,
+			'writes' => count($result->getExecutedWrites()),
+		];
+	}
+}
+
+final class WriteOnlyParentPolicy extends AbstractPolicy
+{
+	public function create(OperationContext $context): bool
+	{
+		return true;
+	}
+}
+
+final class NoSecretItemPolicy extends AbstractPolicy
+{
+	public function list(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function readableFields(OperationContext $context): array
+	{
+		return ['id', 'folder_id', 'title'];
+	}
+}
+
+enum NestedSyncPermission
+{
+	case Sync;
+}
+
+final class NestedSyncBehavior extends Behavior
+{
+	public function operationFor(UnitEnum $permission, array $options): ?Action
+	{
+		return $permission === NestedSyncPermission::Sync ? Action::Update : null;
+	}
+
+	public function handle(OperationContext $context, Closure $next, array $options): mixed
+	{
+		if ($context->permission === NestedSyncPermission::Sync) {
+			$context->data = [
+				'items' => [
+					'update' => [['id' => 10, 'title' => 'Synced']],
+				],
+			];
+		}
+
+		return $next();
+	}
+}
+
+final class WriteOnlyTicketPolicy extends AbstractPolicy
+{
+	public function create(OperationContext $context): bool
+	{
+		return true;
+	}
+}
+
+final class DefaultTagBehavior extends Behavior
+{
+	public function handle(OperationContext $context, Closure $next, array $options): mixed
+	{
+		if ($context->operation === Action::Create && ! isset($context->data['tag'])) {
+			$context->data['tag'] = 'auto:' . ($context->data['title'] ?? '');
+		}
+
+		return $next();
+	}
+}
+
+final class TypedAndLockedOwnerTaskPolicy extends AbstractPolicy
+{
+	public function get(OperationContext $context): bool
+	{
+		return true;
+	}
+
+	public function update(OperationContext $context): bool
+	{
+		if (array_key_exists('priority', $context->data) && ! is_int($context->data['priority'])) {
+			return false;
+		}
+
+		return true;
+	}
+
+	public function writableFields(OperationContext $context): array
+	{
+		return ['title', 'priority'];
 	}
 }

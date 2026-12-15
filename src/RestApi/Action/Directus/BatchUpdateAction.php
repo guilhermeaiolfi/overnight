@@ -74,16 +74,20 @@ final class BatchUpdateAction implements RestActionInterface
 			$batch[] = ['identity' => $identity, 'input' => $primaryKey->withoutFields($item)];
 		}
 
-		return [
-			'data' => $this->mutations->batchUpdate(
-				$collection,
-				$batch,
-				$user,
-				$options['output'],
-				$prepare,
-				$options['input'],
-				$checkPrecondition,
-			),
-		];
+		$results = $this->mutations->batchUpdate(
+			$collection,
+			$batch,
+			$user,
+			$options['output'],
+			$prepare,
+			$options['input'],
+			$checkPrecondition,
+		);
+
+		if ($results !== [] && array_filter($results, static fn (?array $row): bool => $row !== null) === []) {
+			return null;
+		}
+
+		return ['data' => $results];
 	}
 }

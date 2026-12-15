@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Addon;
 
-use ArrayObject;
-use Closure;
 use Cycle\Database\DatabaseManager as CycleDatabaseManager;
 use Cycle\Database\Injection\Parameter;
 use InvalidArgumentException;
@@ -19,6 +17,7 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Key;
 use ON\Data\ORM\Persistence\ExecutedWrite;
+use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use function ON\Data\Query\x;
 use ON\DataIntegration\Behavior;
@@ -30,11 +29,10 @@ use PDO;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
 use Throwable;
-use WeakMap;
 
 /**
  * Tracks create/update/delete operations in a Directus-style revisions table
- * through the standard collection Behavior pipeline (handle + afterCommit).
+ * through the standard collection Behavior pipeline (afterFlushCommit).
  *
  * Options:
  *   'table'        => 'revisions'  (default)
@@ -59,9 +57,6 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 	protected ?array $collections = null;
 	protected ?string $parentColumn = 'parent';
 
-	/** @var WeakMap<OperationContext, ArrayObject<int, array{write: ExecutedWrite, options: array<string, mixed>}>> */
-	private WeakMap $frames;
-
 	public function __construct(
 		protected Registry $registry,
 		protected DatabaseManager $databaseManager,
@@ -69,7 +64,6 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 		protected ?LoggerInterface $logger = null,
 		protected ?RestApiConfig $config = null,
 	) {
-		$this->frames = new WeakMap();
 	}
 
 	public function define(CollectionInterface $collection, array $options): void
@@ -97,65 +91,36 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 		}
 	}
 
-	public function handle(OperationContext $context, Closure $next, array $options): mixed
+	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $registrations): void
 	{
 		if ($context->operation === Action::List || $context->operation === Action::Get) {
-			return $next();
-		}
-
-		if (isset($this->frames[$context])) {
-			return $next();
-		}
-
-		$frame = new ArrayObject();
-		$this->frames[$context] = $frame;
-
-		try {
-			$result = $next();
-		} finally {
-			unset($this->frames[$context]);
-		}
-
-		if ($frame->count() > 0) {
-			$this->flushFrame($frame->getArrayCopy(), $context, $options);
-		}
-
-		return $result;
-	}
-
-	public function afterCommit(ExecutedWrite $write, OperationContext $context, array $options): void
-	{
-		if (! $write->wasApplied()) {
 			return;
 		}
 
-		$table = $this->tableFrom($options);
-		if ($write->collection->getName() === $table) {
+		$entries = [];
+		foreach ($result->getExecutedWrites() as $write) {
+			if (! $write->wasApplied()) {
+				continue;
+			}
+			$name = $write->collection->getName();
+			if (! isset($registrations[$name])) {
+				continue;
+			}
+			$options = $registrations[$name];
+			if ($name === $this->tableFrom($options)) {
+				continue;
+			}
+			$entries[] = ['write' => $write, 'options' => $options];
+		}
+
+		if ($entries === []) {
 			return;
 		}
 
-		if (isset($this->frames[$context])) {
-			$this->frames[$context]->append(['write' => $write, 'options' => $options]);
+		$rootName = $context->collection->getName();
+		$rootOptions = $registrations[$rootName] ?? null;
 
-			return;
-		}
-
-		$node = $this->buildWriteNode($write, $options);
-		if ($node === null) {
-			return;
-		}
-		if ($node['action'] === 'update' && $node['delta'] === []) {
-			return;
-		}
-
-		$this->writeRevision(
-			$node['collection']->getName(),
-			PrimaryKey::of($node['collection'])->toUrlId($node['key']),
-			$node['action'],
-			$node['data'],
-			$node['delta'],
-			$node['options'],
-		);
+		$this->flushFrame($entries, $context, $rootOptions);
 	}
 
 	/**
@@ -193,9 +158,9 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 
 	/**
 	 * @param list<array{write: ExecutedWrite, options: array<string, mixed>}> $entries
-	 * @param array<string, mixed> $rootOptions
+	 * @param array<string, mixed>|null $rootOptions
 	 */
-	private function flushFrame(array $entries, OperationContext $context, array $rootOptions): void
+	private function flushFrame(array $entries, OperationContext $context, ?array $rootOptions): void
 	{
 		$nodes = [];
 		foreach ($entries as $entry) {
@@ -219,7 +184,7 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 				}
 			}
 
-			if ($rootIndices === []) {
+			if ($rootIndices === [] && $rootOptions !== null) {
 				$row = $this->loadCurrentRow($context->collection, $context->key);
 				$syntheticIdx = count($nodes);
 				$nodes[$syntheticIdx] = [

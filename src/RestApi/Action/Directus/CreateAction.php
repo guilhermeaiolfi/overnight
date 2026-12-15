@@ -46,17 +46,20 @@ final class CreateAction implements RestActionInterface
 		if ($body !== [] && array_is_list($body)) {
 			$this->assertObjectBatch($body, 'Batch create expects an array of objects.');
 			$batch = (new MutationInputMerger())->mergeFilesForBatch($collection, $body, $files);
+			$results = $this->mutations->batchCreate(
+				$collection,
+				$batch,
+				$user,
+				$options['output'],
+				$prepare,
+				$options['input'],
+			);
 
-			return [
-				'data' => $this->mutations->batchCreate(
-					$collection,
-					$batch,
-					$user,
-					$options['output'],
-					$prepare,
-					$options['input'],
-				),
-			];
+			if ($results !== [] && array_filter($results, static fn (?array $row): bool => $row !== null) === []) {
+				return null;
+			}
+
+			return ['data' => $results];
 		}
 
 		$result = $this->mutations->create(

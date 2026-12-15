@@ -48,7 +48,7 @@ final readonly class ExecutedWriteValidator
 	 * @param array<string, mixed> $values
 	 * @return array<string, mixed>
 	 */
-	private function normalizeValues(CollectionInterface $collection, array $values): array
+	public function normalizeValues(CollectionInterface $collection, array $values): array
 	{
 		$objects = [];
 		foreach ($values as $field => $value) {
