@@ -53,6 +53,8 @@ Primary keys are declared at **collection** level: `->primaryKey('id')` or `->pr
 
 Default cache path: `{project}/var/cache/data-definitions.php` (overridable via DataExtension options `cache_file` / `cache_path`).
 
+Because `DefinitionCache` exports `$registry->all()` with `var_export()`, all collection, field, and relation metadata must remain plain cacheable data (no closures or object instances). GraphQL `gql::*` overrides store stable string identifiers resolved at runtime via `ON\GraphQL\GraphQLOverrides` (see [GraphQL cacheable overrides upgrade notes](extensions/graphql-overrides-upgrade.md)).
+
 CLI helpers:
 
 - `definitions:warmup` — force a cold build and write the cache
