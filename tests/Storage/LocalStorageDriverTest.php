@@ -12,12 +12,10 @@ use ON\FS\PathRegistry;
 use ON\Storage\Driver\LocalStorageDriver;
 use ON\Storage\Exception\FileNotFoundException;
 use ON\Storage\Exception\InvalidStorageKeyException;
-use ON\Storage\Exception\StorageException;
 use ON\Storage\StorageEntry;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\StreamInterface;
-use Throwable;
 
 final class LocalStorageDriverTest extends TestCase
 {
@@ -316,17 +314,19 @@ final class LocalStorageDriverTest extends TestCase
 		}
 
 		$driver = new LocalStorageDriver(Path::from($diskRoot));
-		$this->assertFalse($driver->exists('escape/secret.txt'));
-
-		try {
-			$driver->put('escape/pwn.txt', 'nope');
-			$this->fail('Expected symlink traversal to be rejected.');
-		} catch (Throwable $exception) {
-			$this->assertInstanceOf(StorageException::class, $exception);
+		foreach ([
+			static fn () => $driver->exists('escape/secret.txt'),
+			static fn () => $driver->get('escape/secret.txt'),
+			static fn () => $driver->put('escape/pwn.txt', 'nope'),
+			static fn () => $driver->resolvePath('escape/secret.txt'),
+		] as $call) {
+			try {
+				$call();
+				$this->fail('Expected symlink traversal to be rejected.');
+			} catch (InvalidStorageKeyException) {
+				$this->addToAssertionCount(1);
+			}
 		}
-
-		$this->expectException(InvalidStorageKeyException::class);
-		$driver->resolvePath('escape/secret.txt');
 	}
 
 	private function removeDirectory(string $directory): void
