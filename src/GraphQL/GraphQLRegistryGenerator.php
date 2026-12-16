@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\GraphQL;
 
+use Closure;
 use GraphQL\Type\Definition\EnumType;
 use GraphQL\Type\Definition\InputObjectType;
 use GraphQL\Type\Definition\NonNull;
@@ -39,9 +40,12 @@ class GraphQLRegistryGenerator
 	protected array $types = [];
 	protected array $inputTypes = [];
 	protected array $enumTypes = [];
+	/** @var array<string, Type> */
+	protected array $customTypes = [];
 	/** @var array<string, array<string, string>> */
 	protected array $enumNames = [];
-	protected static ?UploadType $uploadType = null;
+	protected ?UploadType $uploadType = null;
+	protected GraphQLOverrides $overrides;
 
 	/** @var array<string, UnitEnum> prefix => behavior permission enum */
 	protected array $permissionOperations = [];
@@ -56,10 +60,34 @@ class GraphQLRegistryGenerator
 		protected ?PolicyResolver $policies = null,
 		protected ?BehaviorResolver $behaviors = null,
 		array $permissionOperations = [],
+		?GraphQLOverrides $overrides = null,
 	) {
+		$this->overrides = $overrides ?? new GraphQLOverrides();
 		foreach ($permissionOperations as $prefix => $permission) {
 			$this->addPermissionOperation($prefix, $permission);
 		}
+	}
+
+	/**
+	 * Register a runtime GraphQL type override referenced by string ID from `gql::type` / `gql::inputType`.
+	 *
+	 * @param Type|callable(): Type $type
+	 */
+	public function registerType(string $id, Type|callable $type): self
+	{
+		$this->overrides->registerType($id, $type);
+
+		return $this;
+	}
+
+	/**
+	 * Register a runtime custom resolver referenced by string ID from `gql::resolver` / `gql::resolver::*`.
+	 */
+	public function registerResolver(string $id, callable $resolver): self
+	{
+		$this->overrides->registerResolver($id, $resolver);
+
+		return $this;
 	}
 
 	/**
@@ -88,6 +116,7 @@ class GraphQLRegistryGenerator
 		$this->types = [];
 		$this->inputTypes = [];
 		$this->enumTypes = [];
+		$this->customTypes = [];
 		$this->enumNames = $this->allocateEnumNames();
 
 		$this->buildTypes();
@@ -113,10 +142,24 @@ class GraphQLRegistryGenerator
 			$this->types['Mutation'] = $mutationType;
 		}
 
+		// Bind overrides once while this generation's types are current. A later
+		// generate() must not change what an earlier schema resolves on first use.
+		foreach ($this->types as $type) {
+			$type->getFields();
+		}
+
+		$types = $this->types + $this->inputTypes + $this->enumTypes;
+		foreach ($this->customTypes as $name => $custom) {
+			if (isset($types[$name]) && $types[$name] !== $custom) {
+				throw new LogicException("GraphQL type name '{$name}' collides with a generated type.");
+			}
+			$types[$name] = $custom;
+		}
+
 		return new Schema([
 			'query' => $queryType,
 			'mutation' => $mutationType,
-			'typeLoader' => fn (string $name) => $this->types[$name] ?? $this->inputTypes[$name] ?? $this->enumTypes[$name] ?? null,
+			'typeLoader' => static fn (string $name): ?Type => $types[$name] ?? null,
 		]);
 	}
 
@@ -164,25 +207,25 @@ class GraphQLRegistryGenerator
 
 	protected function convertField(FieldInterface $field): array
 	{
-		$graphqlType = $this->mapOrmTypeToGraphQL($field, forInput: false);
-
-		$overrideType = $field->metadata('gql::type');
-		if ($overrideType !== null) {
-			$graphqlType = $overrideType;
-		}
-
-		$resolver = $field->metadata('gql::resolver');
 		$fieldName = $field->getName();
+		$target = $this->describeField($field);
+
+		$overrideTypeId = GraphQLOverrides::parseMetadataId($field->metadata('gql::type'), 'gql::type', $target);
+		$graphqlType = $overrideTypeId === null
+			? $this->mapOrmTypeToGraphQL($field, forInput: false)
+			: $this->resolveTypeOverride($overrideTypeId, forInput: false, target: $target, metadataKey: 'gql::type');
+
+		$customResolver = $this->resolveCustomResolver($field->metadata('gql::resolver'), 'gql::resolver', $target);
 		$column = $field->getColumn();
 
 		return [
 			'type' => $graphqlType,
 			'description' => $field->getDescription() ?? $column,
-			'resolve' => $resolver !== null
-				? function ($source, array $args = [], mixed $context = null, ?ResolveInfo $info = null) use ($resolver, $fieldName) {
+			'resolve' => $customResolver !== null
+				? function ($source, array $args = [], mixed $context = null, ?ResolveInfo $info = null) use ($customResolver, $fieldName) {
 					$this->assertFieldReadable($source, $fieldName);
 
-					return ($this->wrapResolver($resolver))($source, $args, $context);
+					return $customResolver($source, $args, $context);
 				}
 				: static function ($source) use ($fieldName, $column) {
 					if (is_array($source)) {
@@ -212,8 +255,8 @@ class GraphQLRegistryGenerator
 			$type = Type::string();
 		}
 
-		$resolver = $relation->metadata('gql::resolver');
-		$customResolver = $resolver !== null ? $this->wrapResolver($resolver) : null;
+		$target = $this->describeRelation($relation);
+		$customResolver = $this->resolveCustomResolver($relation->metadata('gql::resolver'), 'gql::resolver', $target);
 
 		return [
 			'type' => $type,
@@ -256,39 +299,23 @@ class GraphQLRegistryGenerator
 		]);
 	}
 
-	protected function wrapResolver(callable $resolver, bool $includeSource = true): callable
-	{
-		return function ($source, array $args = [], mixed $context = null) use ($resolver, $includeSource) {
-			$params = $includeSource ? [$source, $args] : [$args];
-			$params[] = $context;
-
-			return $resolver(...$params);
-		};
-	}
-
-	protected function mapOrmTypeToGraphQL(FieldInterface $field, bool $forInput = false): Type|string
+	protected function mapOrmTypeToGraphQL(FieldInterface $field, bool $forInput = false): Type
 	{
 		$type = $field->getType();
 		$isNonNull = ! $field->isNullable();
 
 		if ($forInput) {
-			$inputOverride = $field->metadata('gql::inputType');
-			if ($inputOverride !== null) {
-				if ($inputOverride === 'Upload') {
-					$graphqlType = self::$uploadType ??= new UploadType();
-				} else {
-					$graphqlType = $inputOverride;
-				}
-				if ($graphqlType instanceof UploadType) {
-					$this->types['Upload'] = $graphqlType;
-				}
+			$target = $this->describeField($field);
+			$inputOverrideId = GraphQLOverrides::parseMetadataId($field->metadata('gql::inputType'), 'gql::inputType', $target);
+			if ($inputOverrideId !== null) {
+				$graphqlType = $this->resolveTypeOverride($inputOverrideId, forInput: true, target: $target, metadataKey: 'gql::inputType');
 
-				return $isNonNull && ! is_string($graphqlType) ? Type::nonNull($graphqlType) : $graphqlType;
+				return $isNonNull && ! $graphqlType instanceof NonNull ? Type::nonNull($graphqlType) : $graphqlType;
 			}
 
 			if ($field->metadata('upload') === true || in_array($type, ['file', 'image', 'upload'], true)) {
-				$graphqlType = self::$uploadType ??= new UploadType();
-				$this->types['Upload'] = $graphqlType;
+				$graphqlType = $this->getUploadType();
+				$this->registerNamedCustomType($graphqlType);
 
 				return $isNonNull ? Type::nonNull($graphqlType) : $graphqlType;
 			}
@@ -468,7 +495,13 @@ class GraphQLRegistryGenerator
 			$type = $this->types[$typeName] ?? Type::string();
 			$connectionType = $this->buildConnectionType($typeName, $type);
 
-			$findAllResolver = $collection->metadata('gql::resolver::findAll');
+			$collectionTarget = "collection '{$collection->getName()}'";
+
+			$findAllResolver = $this->resolveCustomResolver(
+				$collection->metadata('gql::resolver::findAll'),
+				'gql::resolver::findAll',
+				$collectionTarget,
+			);
 			$fields[$collection->getName()] = [
 				'type' => $connectionType,
 				'args' => $this->buildQueryArgs($collection),
@@ -483,7 +516,11 @@ class GraphQLRegistryGenerator
 					},
 			];
 
-			$findByIdResolver = $collection->metadata('gql::resolver::findById');
+			$findByIdResolver = $this->resolveCustomResolver(
+				$collection->metadata('gql::resolver::findById'),
+				'gql::resolver::findById',
+				$collectionTarget,
+			);
 			$fields[$collection->getName() . '_by_id'] = [
 				'type' => $type,
 				'args' => ['id' => Type::nonNull(Type::id())],
@@ -572,9 +609,10 @@ class GraphQLRegistryGenerator
 			];
 		}
 
+		$collectionTarget = "collection '{$collection->getName()}'";
 		$usesBuiltInNestedCreate = $forUpdate
-			? $collection->metadata('gql::resolver::update') === null
-			: $collection->metadata('gql::resolver::create') === null;
+			? GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::update'), 'gql::resolver::update', $collectionTarget) === null
+			: GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::create'), 'gql::resolver::create', $collectionTarget) === null;
 
 		foreach ($collection->getRelations() as $relationName => $relation) {
 			if ($usesBuiltInNestedCreate && ! NestedCreateRelations::supports($relation)) {
@@ -622,7 +660,13 @@ class GraphQLRegistryGenerator
 			$createInputType = $this->buildInputType($collection, false);
 			$updateInputType = $this->buildInputType($collection, true);
 
-			$createResolver = $collection->metadata('gql::resolver::create');
+			$collectionTarget = "collection '{$collection->getName()}'";
+
+			$createResolver = $this->resolveCustomResolver(
+				$collection->metadata('gql::resolver::create'),
+				'gql::resolver::create',
+				$collectionTarget,
+			);
 			$fields['create_' . $collection->getName()] = [
 				'type' => $type,
 				'args' => ['input' => Type::nonNull($createInputType)],
@@ -637,7 +681,11 @@ class GraphQLRegistryGenerator
 					},
 			];
 
-			$updateResolver = $collection->metadata('gql::resolver::update');
+			$updateResolver = $this->resolveCustomResolver(
+				$collection->metadata('gql::resolver::update'),
+				'gql::resolver::update',
+				$collectionTarget,
+			);
 			$fields['update_' . $collection->getName()] = [
 				'type' => $type,
 				'args' => [
@@ -655,7 +703,11 @@ class GraphQLRegistryGenerator
 					},
 			];
 
-			$deleteResolver = $collection->metadata('gql::resolver::delete');
+			$deleteResolver = $this->resolveCustomResolver(
+				$collection->metadata('gql::resolver::delete'),
+				'gql::resolver::delete',
+				$collectionTarget,
+			);
 			$fields['delete_' . $collection->getName()] = [
 				'type' => $type,
 				'args' => ['id' => Type::nonNull(Type::id())],
@@ -714,9 +766,7 @@ class GraphQLRegistryGenerator
 				continue;
 			}
 			$baseType = $this->mapOrmTypeToGraphQL($field, forInput: false);
-			if (is_string($baseType)) {
-				$baseType = Type::string();
-			} elseif ($baseType instanceof NonNull) {
+			if ($baseType instanceof NonNull) {
 				$baseType = $baseType->getWrappedType();
 			}
 			$args[$name] = ['type' => $baseType];
@@ -922,5 +972,128 @@ class GraphQLRegistryGenerator
 		if (isset($fields[$fieldName])) {
 			throw new LogicException("GraphQL {$rootType} field '{$fieldName}' collides with an existing field.");
 		}
+	}
+
+	private function resolveCustomResolver(mixed $value, string $metadataKey, string $target): ?Closure
+	{
+		$id = GraphQLOverrides::parseMetadataId($value, $metadataKey, $target);
+		if ($id === null) {
+			return null;
+		}
+		if (! $this->overrides->hasResolver($id)) {
+			throw new InvalidArgumentException(
+				"Unknown GraphQL resolver override '{$id}' in metadata '{$metadataKey}' on {$target}. Register it in GraphQLOverrides."
+			);
+		}
+
+		return $this->overrides->getResolver($id);
+	}
+
+	private function resolveTypeOverride(
+		string $expression,
+		bool $forInput,
+		string $target,
+		string $metadataKey,
+		?string $rootExpression = null,
+	): Type {
+		$rootExpression ??= $expression;
+
+		if ($this->overrides->hasType($expression)) {
+			$resolved = $this->overrides->getType($expression);
+			if ($forInput ? ! Type::isInputType($resolved) : ! Type::isOutputType($resolved)) {
+				throw new InvalidArgumentException("Incompatible GraphQL type '{$expression}' in metadata '{$metadataKey}' on {$target}.");
+			}
+			$this->registerNamedCustomType($resolved);
+
+			return $resolved;
+		}
+
+		if (str_ends_with($expression, '!')) {
+			$innerExpression = substr($expression, 0, -1);
+			if ($innerExpression === '' || str_ends_with($innerExpression, '!')) {
+				throw new InvalidArgumentException(
+					"Invalid GraphQL type override '{$rootExpression}' in metadata '{$metadataKey}' on {$target}."
+				);
+			}
+
+			$inner = $this->resolveTypeOverride($innerExpression, $forInput, $target, $metadataKey, $rootExpression);
+			if ($inner instanceof NonNull) {
+				throw new InvalidArgumentException(
+					"GraphQL type override '{$rootExpression}' in metadata '{$metadataKey}' on {$target} wraps a NonNull type in another '!'."
+				);
+			}
+
+			return Type::nonNull($inner);
+		}
+
+		if (str_starts_with($expression, '[') && str_ends_with($expression, ']')) {
+			$innerExpression = substr($expression, 1, -1);
+			if ($innerExpression === '') {
+				throw new InvalidArgumentException(
+					"Invalid GraphQL type override '{$rootExpression}' in metadata '{$metadataKey}' on {$target}."
+				);
+			}
+
+			return Type::listOf($this->resolveTypeOverride($innerExpression, $forInput, $target, $metadataKey, $rootExpression));
+		}
+
+		$builtIn = match ($expression) {
+			'String' => Type::string(),
+			'Int' => Type::int(),
+			'Float' => Type::float(),
+			'Boolean' => Type::boolean(),
+			'ID' => Type::id(),
+			'Upload' => $this->getUploadType(),
+			default => null,
+		};
+
+		if ($builtIn !== null) {
+			if ($builtIn instanceof UploadType) {
+				$this->registerNamedCustomType($builtIn);
+			}
+
+			return $builtIn;
+		}
+
+		$detail = $expression === $rootExpression
+			? "'{$expression}'"
+			: "'{$expression}' (from '{$rootExpression}')";
+
+		throw new InvalidArgumentException(
+			"Unknown GraphQL type override {$detail} in metadata '{$metadataKey}' on {$target}. Register it in GraphQLOverrides or use a built-in GraphQL type name."
+		);
+	}
+
+	private function registerNamedCustomType(Type $type): void
+	{
+		$named = Type::getNamedType($type);
+		$name = $named->name();
+		$existing = Type::builtInScalars()[$name] ?? $this->customTypes[$name] ?? null;
+		if ($existing !== null && $existing !== $named) {
+			throw new LogicException("GraphQL type name '{$name}' collides with a different type instance already in the schema.");
+		}
+
+		$this->customTypes[$name] = $named;
+	}
+
+	private function getUploadType(): UploadType
+	{
+		return $this->uploadType ??= new UploadType();
+	}
+
+	private function describeField(FieldInterface $field): string
+	{
+		$parent = $field->getParent();
+		$collectionName = $parent instanceof CollectionInterface ? $parent->getName() : '<unknown>';
+
+		return "field '{$collectionName}.{$field->getName()}'";
+	}
+
+	private function describeRelation(RelationInterface $relation): string
+	{
+		$parent = $relation->getParent();
+		$collectionName = $parent instanceof CollectionInterface ? $parent->getName() : '<unknown>';
+
+		return "relation '{$collectionName}.{$relation->getName()}'";
 	}
 }

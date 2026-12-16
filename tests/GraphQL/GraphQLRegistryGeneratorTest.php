@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tests\ON\GraphQL;
 
 use GraphQL\GraphQL;
+use GraphQL\Type\Definition\CustomScalarType;
 use GraphQL\Type\Definition\EnumType;
+use GraphQL\Type\Definition\NonNull;
 use GraphQL\Type\Schema;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\AllowAllPolicy;
@@ -17,6 +19,7 @@ use ON\Data\Definition\Relation\M2MRelation;
 use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\OperationContext;
 use ON\GraphQL\CachedGraphQLRegistryGenerator;
+use ON\GraphQL\GraphQLOverrides;
 use ON\GraphQL\GraphQLRegistryGenerator;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -109,10 +112,13 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->registry->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
-			->metadata('gql::resolver::findAll', fn ($args, $container) => [])
+			->metadata('gql::resolver::findAll', 'user.findAll')
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$overrides = (new GraphQLOverrides())
+			->registerResolver('user.findAll', static fn (array $args, mixed $context): array => ['items' => [], 'totalCount' => 0]);
+
+		$generator = new GraphQLRegistryGenerator($this->registry, overrides: $overrides);
 		$schema = $generator->generate();
 
 		$this->assertInstanceOf(Schema::class, $schema);
@@ -121,15 +127,29 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 	public function testFieldWithTypeOverride(): void
 	{
 		$this->registry->collection('user')
+			->primaryKey('id')
+			->field('id', 'int')->type('int')->end()
 			->field('email', 'string')->type('string')
 				->metadata('gql::type', 'EmailType!')
 				->end()
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$emailType = new CustomScalarType([
+			'name' => 'EmailType',
+			'serialize' => static fn (mixed $value): string => (string) $value,
+			'parseValue' => static fn (mixed $value): string => (string) $value,
+			'parseLiteral' => static fn ($node): string => (string) ($node->value ?? ''),
+		]);
+		$overrides = (new GraphQLOverrides())->registerType('EmailType', $emailType);
+
+		$generator = new GraphQLRegistryGenerator($this->registry, overrides: $overrides);
 		$schema = $generator->generate();
+		$schema->assertValid();
 
 		$this->assertInstanceOf(Schema::class, $schema);
+		$fieldType = $schema->getType('User')->getField('email')->getType();
+		$this->assertInstanceOf(NonNull::class, $fieldType);
+		$this->assertSame($emailType, $fieldType->getWrappedType());
 	}
 
 	public function testFindAllResolverNotDefinedThrowsException(): void
@@ -190,10 +210,12 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->registry->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
-			->metadata('gql::resolver::update', fn () => null)
+			->metadata('gql::resolver::update', 'user.update')
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$overrides = (new GraphQLOverrides())->registerResolver('user.update', static fn (): mixed => null);
+
+		$generator = new GraphQLRegistryGenerator($this->registry, overrides: $overrides);
 		$schema = $generator->generate();
 
 		$this->assertNotNull($schema->getMutationType());
@@ -202,15 +224,15 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 
 	public function testMutationFieldsCreatedForAllCollections(): void
 	{
-		$customResolver = fn () => null;
+		$overrides = (new GraphQLOverrides())->registerResolver('user.create', static fn (): mixed => null);
 
 		$this->registry->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
-			->metadata('gql::resolver::create', $customResolver)
+			->metadata('gql::resolver::create', 'user.create')
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry, overrides: $overrides);
 		$schema = $generator->generate();
 
 		$mutationType = $schema->getMutationType();
@@ -224,19 +246,19 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 	public function testCustomResolverIsCalledWhenPolicyAllows(): void
 	{
 		$called = false;
-		$customResolver = function ($args, $context) use (&$called) {
+		$overrides = (new GraphQLOverrides())->registerResolver('user.findAll', function ($args, $context) use (&$called) {
 			$called = true;
 
 			return ['items' => [], 'totalCount' => 0];
-		};
+		});
 
 		$this->registry->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
-			->metadata('gql::resolver::findAll', $customResolver)
+			->metadata('gql::resolver::findAll', 'user.findAll')
 			->end();
 
-		$schema = $this->createGenerator($this->registry)->generate();
+		$schema = $this->createGenerator($this->registry, overrides: $overrides)->generate();
 
 		$queryType = $schema->getQueryType();
 		$userField = $queryType->getField('user');
@@ -250,19 +272,19 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 	public function testCreateMutationWithCustomResolver(): void
 	{
 		$called = false;
-		$customResolver = function ($args, $context) use (&$called) {
+		$overrides = (new GraphQLOverrides())->registerResolver('user.create', function ($args, $context) use (&$called) {
 			$called = true;
 
 			return new stdClass();
-		};
+		});
 
 		$this->registry->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
-			->metadata('gql::resolver::create', $customResolver)
+			->metadata('gql::resolver::create', 'user.create')
 			->end();
 
-		$schema = $this->createGenerator($this->registry)->generate();
+		$schema = $this->createGenerator($this->registry, overrides: $overrides)->generate();
 
 		$mutationType = $schema->getMutationType();
 		$createField = $mutationType->getField('create_user');
@@ -275,16 +297,22 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 
 	public function testResolveCreateUpdateDeleteWithoutDatabaseWithCustomResolvers(): void
 	{
+		$overrides = new GraphQLOverrides(resolvers: [
+			'user.create' => static fn (): mixed => null,
+			'user.update' => static fn (): mixed => null,
+			'user.delete' => static fn (): mixed => null,
+		]);
+
 		$this->registry->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
 			->field('name', 'string')->type('string')->end()
-			->metadata('gql::resolver::create', fn () => null)
-			->metadata('gql::resolver::update', fn () => null)
-			->metadata('gql::resolver::delete', fn () => null)
+			->metadata('gql::resolver::create', 'user.create')
+			->metadata('gql::resolver::update', 'user.update')
+			->metadata('gql::resolver::delete', 'user.delete')
 			->end();
 
-		$schema = $this->createGenerator($this->registry)->generate();
+		$schema = $this->createGenerator($this->registry, overrides: $overrides)->generate();
 		$mutationType = $schema->getMutationType();
 
 		$this->assertNull(($mutationType->getField('create_user')->resolveFn)(null, ['input' => ['name' => 'John']], null));
@@ -465,10 +493,11 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->assertArrayNotHasKey('latest_post', $inputFields);
 		$this->assertArrayHasKey('latest_post', $outputFields);
 
-		$user->metadata('gql::resolver::create', static fn (array $args) => (object) [
+		$generator->registerResolver('user.create', static fn (array $args) => (object) [
 			'id' => 10,
 			'department_id' => strlen($args['input']['department']['name']),
 		]);
+		$user->metadata('gql::resolver::create', 'user.create');
 		$schema = $generator->generate();
 		$result = GraphQL::executeQuery(
 			$schema,
@@ -503,15 +532,19 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->field('user_id', 'int')->end()
 			->end();
 		$resolved = false;
-		$this->registry->collection('user')
-			->primaryKey('id')->field('id', 'int')->end()
-			->metadata('gql::resolver::findById', static fn () => (object) ['id' => 1])
-			->hasOne('profile', 'profile')->innerKey('id')->outerKey('user_id')
-			->metadata('gql::resolver', static function () use (&$resolved): object {
+		$overrides = new GraphQLOverrides(resolvers: [
+			'user.findById' => static fn () => (object) ['id' => 1],
+			'user.profile' => static function () use (&$resolved): object {
 				$resolved = true;
 
 				return (object) ['id' => 2];
-			})
+			},
+		]);
+		$this->registry->collection('user')
+			->primaryKey('id')->field('id', 'int')->end()
+			->metadata('gql::resolver::findById', 'user.findById')
+			->hasOne('profile', 'profile')->innerKey('id')->outerKey('user_id')
+			->metadata('gql::resolver', 'user.profile')
 			->end()
 			->end();
 
@@ -521,7 +554,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->registry->compile($container);
 
 		$policies = new PolicyResolver($container);
-		$generator = new GraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies);
+		$generator = new GraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies, overrides: $overrides);
 
 		$guestResult = GraphQL::executeQuery($generator->generate(), '{ user_by_id(id: "1") { id profile { id } } }')->toArray();
 		$this->assertSame(['id' => 1, 'profile' => null], $guestResult['data']['user_by_id']);
@@ -572,15 +605,17 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->createUserCollection($this->registry);
 		$this->createPostCollection($this->registry);
 		$user = $this->registry->getCollection('user');
-		$user->metadata('gql::resolver::findById', static fn (): object => (object) ['id' => 1]);
-		$user->hasMany('posts', 'post')->metadata(
-			'gql::resolver',
-			static fn ($source, array $args, array $context): array => [(object) ['title' => $context['title']]],
-		)->end();
+		$user->metadata('gql::resolver::findById', 'user.findById');
+		$user->hasMany('posts', 'post')->metadata('gql::resolver', 'user.posts')->end();
+
+		$overrides = new GraphQLOverrides(resolvers: [
+			'user.findById' => static fn (): object => (object) ['id' => 1],
+			'user.posts' => static fn ($source, array $args, array $context): array => [(object) ['title' => $context['title']]],
+		]);
 
 		$this->allowAllCollections($this->registry);
 		$policies = new PolicyResolver($this->createTestContainer());
-		$schema = (new CachedGraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies))->generate();
+		$schema = (new CachedGraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies, overrides: $overrides))->generate();
 		$inputFields = $schema->getMutationType()->getField('create_user')->args[0]->getType()->getWrappedType()->getFields();
 		$this->assertArrayNotHasKey('posts', $inputFields);
 		$result = GraphQL::executeQuery(
@@ -633,11 +668,12 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->createUserWithPostsRelation($this->registry);
 		$user = $this->registry->getCollection('user');
 		$called = false;
-		$user->metadata('gql::resolver::create', static function () use (&$called): object {
+		$overrides = (new GraphQLOverrides())->registerResolver('user.create', static function () use (&$called): object {
 			$called = true;
 
 			return (object) ['id' => 5];
 		});
+		$user->metadata('gql::resolver::create', 'user.create');
 
 		$container = $this->createTestContainer();
 		$this->registry->collection('user')->policy(AllowAllPolicy::class);
@@ -645,7 +681,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->registry->compile($container);
 
 		$policies = new PolicyResolver($container);
-		$schema = (new GraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies))->generate();
+		$schema = (new GraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies, overrides: $overrides))->generate();
 
 		$result = GraphQL::executeQuery(
 			$schema,

@@ -14,6 +14,7 @@ use GraphQL\Language\AST\SelectionSetNode;
 use GraphQL\Language\AST\VariableNode;
 use GraphQL\Type\Definition\ResolveInfo;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\GraphQL\GraphQLOverrides;
 
 /**
  * Directive-aware GraphQL AST selection extractor.
@@ -132,7 +133,7 @@ final class SelectionExtractor
 				continue;
 			}
 
-			if ($relation->metadata('gql::resolver') !== null) {
+			if (GraphQLOverrides::parseMetadataId($relation->metadata('gql::resolver'), 'gql::resolver', "relation '{$collection->getName()}.{$name}'") !== null) {
 				$customRelations[] = $name;
 
 				continue;
