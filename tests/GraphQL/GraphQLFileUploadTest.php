@@ -65,7 +65,7 @@ final class GraphQLFileUploadTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('avatar', 'string')->nullable(true)->filterable(true)->metadata('gql::inputType', 'Upload')->end()
-			->field('badge', 'string')->nullable(true)->metadata('gql::inputType', Type::id())->end();
+			->field('badge', 'string')->nullable(true)->metadata('gql::inputType', 'ID')->end();
 
 		$registry->collection('legacy')
 			->primaryKey('id')

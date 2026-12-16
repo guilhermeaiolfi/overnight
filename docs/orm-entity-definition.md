@@ -465,67 +465,64 @@ $value = $object->metadata('key') ?? 'default_value';
 
 ### Usage with GraphQL
 
-```php
-// Set metadata on Collection
-$registry->collection('user')
-    ->primaryKey('id')
-    ->field('id', 'int')->end()
-    ->metadata('gql::resolver::findAll', function ($args, $container) {
-        $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-        return $orm->getRepository(\App\Models\User::class)->findAll();
-    })->end()
-    ->metadata('gql::resolver::findById', function ($args, $container) {
-        $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-        return $orm->getRepository(\App\Models\User::class)->findByPK($args['id']);
-    })->end();
+GraphQL override metadata stores **plain cacheable string identifiers** (never closures or objects). Register the runtime implementations via `GraphQLExtension` options (`'types'` / `'resolvers'`) or `ON\GraphQL\GraphQLOverrides` (see [GraphQL Extension](extensions/graphql.md#custom-resolvers--type-overrides) and [Upgrade Notes](extensions/graphql-overrides-upgrade.md)):
 
-// Set metadata on Field (e.g., type override)
+```php
+// 1. Plain cacheable metadata in DataDefinitionConfigureEvent
 $registry->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->end()
     ->field('email', 'string')
-        ->metadata('gql::type', 'EmailType!')->end()
-        ->metadata('gql::resolver', function ($source, $args, $container) {
-            $currentUser = $container->get('current_user');
-            return $currentUser->isAdmin() ? $source->email : null;
-        })->end()
-        ->end();
-
-// Set metadata on Relation
-$registry->collection('user')
-    ->primaryKey('id')
-    ->field('id', 'int')->end()
+        ->metadata('gql::type', 'Email!')
+        ->metadata('gql::inputType', 'Email')
+        ->metadata('gql::resolver', 'user.email')
+        ->end()
     ->hasMany('posts', 'post')
-        ->metadata('gql::resolver', function ($user, $args, $container) {
-            return $container->get(\Cycle\ORM\ORMInterface::class)
-                ->getRepository(\App\Models\Post::class)
-                ->findOne(['user_id' => $user->id]);
-        })->end()
-        ->end();
+        ->innerKey('id')->outerKey('user_id')
+        ->metadata('gql::resolver', 'user.posts')
+        ->end()
+    ->metadata('gql::resolver::findAll', 'user.findAll')
+    ->metadata('gql::resolver::findById', 'user.findById')
+    ->end();
+
+// 2. Runtime registrations in GraphQLExtension (or GraphQLOverrides)
+$app->install(\ON\GraphQL\GraphQLExtension::class, [
+    'types' => [
+        'Email' => App\GraphQL\Type\EmailScalarType::class,
+    ],
+    'resolvers' => [
+        'user.findAll' => App\GraphQL\Resolver\FindAllUsersResolver::class,
+        'user.findById' => App\GraphQL\Resolver\FindUserByIdResolver::class,
+        'user.email' => static fn (object $source, array $args, mixed $context): ?string =>
+            $context->getUser()?->isAdmin() ? $source->email : null,
+        'user.posts' => App\GraphQL\Resolver\UserPostsResolver::class,
+    ],
+]);
 ```
 
 ### Reserved Metadata Keys (GraphQL)
 
-| Key | Target | Description |
-|-----|--------|-------------|
-| `gql::resolver::findAll` | Collection | Collection query resolver |
-| `gql::resolver::findById` | Collection | Single item query resolver |
-| `gql::resolver::create` | Collection | Create mutation resolver |
-| `gql::resolver::update` | Collection | Update mutation resolver |
-| `gql::resolver::delete` | Collection | Delete mutation resolver |
-| `gql::resolver` | Field/Relation | Field or relation resolver |
-| `gql::type` | Field | Override inferred GraphQL type |
+| Key | Target | Value | Description |
+|-----|--------|-------|-------------|
+| `gql::resolver::findAll` | Collection | String ID | Collection query resolver |
+| `gql::resolver::findById` | Collection | String ID | Single item query resolver |
+| `gql::resolver::create` | Collection | String ID | Create mutation resolver |
+| `gql::resolver::update` | Collection | String ID | Update mutation resolver |
+| `gql::resolver::delete` | Collection | String ID | Delete mutation resolver |
+| `gql::resolver` | Field/Relation | String ID | Field or relation resolver |
+| `gql::type` | Field | String type / ID | Override inferred output GraphQL type |
+| `gql::inputType` | Field | String type / ID | Override inferred input GraphQL type (e.g. `'Upload'`, `'ID'`, `'Email'`) |
 
 ### Resolver Signature
 
-Collection/Query resolvers:
+Collection/Query/Mutation resolvers:
 ```php
-function(array $args, Psr\Container\ContainerInterface $container, ?object $context = null): mixed
+function (array $args, mixed $context): mixed
 ```
 
 Field/Relation resolvers:
 ```php
-function(mixed $source, array $args, Psr\Container\ContainerInterface $container, ?object $context = null): mixed
+function (mixed $source, array $args, mixed $context): mixed
 ```
 
 ---

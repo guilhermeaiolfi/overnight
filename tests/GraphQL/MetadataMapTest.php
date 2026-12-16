@@ -63,14 +63,16 @@ final class MetadataMapTest extends TestCase
 		$map = new MetadataMap();
 		$map->set('string', 'value');
 		$map->set('int', 42);
+		$map->set('float', 3.5);
+		$map->set('bool', true);
 		$map->set('array', [1, 2, 3]);
-		$map->set('callable', fn () => 'result');
 		$map->set('null', null);
 
 		$this->assertSame('value', $map->get('string'));
 		$this->assertSame(42, $map->get('int'));
+		$this->assertSame(3.5, $map->get('float'));
+		$this->assertTrue($map->get('bool'));
 		$this->assertSame([1, 2, 3], $map->get('array'));
-		$this->assertTrue(is_callable($map->get('callable')));
 		$this->assertNull($map->get('null'));
 	}
 

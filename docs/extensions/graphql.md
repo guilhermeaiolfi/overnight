@@ -139,6 +139,7 @@ new GraphQLRegistryGenerator(
     ?PolicyResolver $policies = null,
     ?BehaviorResolver $behaviors = null,
     array $permissionOperations = [],
+    ?GraphQLOverrides $overrides = null,
 );
 ```
 
@@ -458,7 +459,7 @@ map: { "0": ["variables.avatar"], "1": ["variables.cover"] }
 
 `UploadType` and multipart request parsing deliver PSR-7 `UploadedFileInterface` values directly through `ON\DataIntegration\Behavior\FileUpload` (inline direct key / metadata columns, Mode 3 `targetCollection` asset references, or custom `UploadStrategyInterface` plugins) as well as custom `gql::resolver::*` handlers:
 
-- **Input types (`*Input`, `*UpdateInput`, `*NestedInput`):** Fields marked with `->metadata('upload', true)` (set automatically by `FileUpload::define()`), `->metadata('gql::inputType', 'Upload')` (or a GraphQL `Type` instance), or legacy types `'file'`, `'image'`, `'upload'` expose the `Upload` input scalar (nullable on inputs so `null` can clear an upload and omitted fields stay optional on updates).
+- **Input types (`*Input`, `*UpdateInput`, `*NestedInput`):** Fields marked with `->metadata('upload', true)` (set automatically by `FileUpload::define()`), `->metadata('gql::inputType', 'Upload')`, or legacy types `'file'`, `'image'`, `'upload'` expose the `Upload` input scalar (nullable on inputs so `null` can clear an upload and omitted fields stay optional on updates).
 - **Output types and Query filters:** Never expose `Upload`. They use the field's underlying scalar type (`String`, `Int`, `ID`, etc.) or `mapStorageTypeToGraphQL($field->getDataType())` for legacy `'file'|'image'|'upload'` fields. Mode 3 collections can additionally select the `belongsTo` file relation (`cover { id filename_disk filename_download type filesize }`).
 
 ```php
@@ -676,86 +677,109 @@ $generator->invalidate();
 $generator->isCached(); // true/false
 ```
 
-The cache is invalidated automatically when the registry hash changes (e.g., collections added/removed, fields changed).
+The cache is invalidated automatically when the registry hash changes — including collections, fields, relations, behaviors, permission operations, field/relation/collection override identifiers (`gql::type`, `gql::inputType`, `gql::resolver`, `gql::resolver::*`), and runtime updates to `GraphQLOverrides`.
 
 ---
 
-## Custom Resolvers
+## Custom Resolvers & Type Overrides
 
-While the built-in resolvers handle most cases, you can override individual collection resolvers via metadata:
+While the built-in resolvers handle most cases, you can override individual collection, field, or relation resolvers and field GraphQL types using **plain cacheable string identifiers** in definition metadata paired with explicit runtime registrations in `ON\GraphQL\GraphQLOverrides`.
 
-### Collection-Level Overrides
+Migrating from inline closures or `Type` objects in metadata? See [GraphQL cacheable overrides upgrade notes](./graphql-overrides-upgrade.md).
 
-```php
-$registry->collection("user")
-    ->metadata('gql::resolver::findAll', function($args, $container) {
-        // Custom list logic
-        $repo = $container->get(UserRepository::class);
-        return [
-            'items' => $repo->search($args),
-            'totalCount' => $repo->count($args),
-        ];
-    })
-    ->metadata('gql::resolver::findById', function($args, $container) {
-        return $container->get(UserRepository::class)->find($args['id']);
-    })
-    ->end();
-```
+### 1. Reference Override IDs in Definition Metadata
 
-For a custom create resolver, GraphQL applies the configured policy to the parent and each requested child before invoking application code. If the resolver changes a relationship or writes additional records, it must authorize and validate the final values before saving them. The built-in SQL and Cycle resolvers check each child after assigning its parent key, within the write transaction.
-
-### Field-Level Overrides
+Definition metadata must remain plain cacheable data so `DefinitionCache` can export the registry without running `DataDefinitionConfigureEvent` on warm boots:
 
 ```php
-$registry->collection("user")
-    ->field("email", "string")
-        ->metadata('gql::resolver', function($source, $args, $container) {
-            // Only show email to admins
-            $currentUser = $container->get('current_user');
-            return $currentUser->isAdmin() ? $source->email : null;
-        })
+$registry->collection('user')
+    ->primaryKey('id')
+    ->field('id', 'int')->autoIncrement(true)->end()
+    ->field('email', 'string')
+        ->metadata('gql::type', 'Email!')
+        ->metadata('gql::inputType', 'Email')
+        ->metadata('gql::resolver', 'user.email')
         ->end()
+    ->hasMany('posts', 'post')
+        ->innerKey('id')->outerKey('user_id')
+        ->metadata('gql::resolver', 'user.posts')
+        ->end()
+    ->metadata('gql::resolver::findAll', 'user.findAll')
+    ->metadata('gql::resolver::findById', 'user.findById')
     ->end();
 ```
 
-### Relation-Level Overrides
+For a custom create resolver, GraphQL applies the configured policy to the parent and each requested child before invoking application code. If the resolver changes a relationship or writes additional records, it must authorize and validate the final values before saving them. The built-in SQL resolver checks each child after assigning its parent key, within the write transaction.
+
+### 2. Register Runtime Types and Resolvers
+
+#### Via `GraphQLExtension` Options
+
+Pass `types` (GraphQL `Type`, lazy factory `callable(): Type`, or DI container service ID) and `resolvers` (callable or invokable DI container service ID):
 
 ```php
-$registry->collection("user")
-    ->hasMany("posts", "post")
-        ->metadata('gql::resolver', function($user, $args, $container) {
-            // Custom relation loading
-            return $container->get(PostRepository::class)
-                ->findByUser($user->id);
-        })
-        ->end()
-    ->end();
+use ON\GraphQL\GraphQLExtension;
+
+$app->install(GraphQLExtension::class, [
+    'types' => [
+        'Email' => App\GraphQL\Type\EmailScalarType::class,
+    ],
+    'resolvers' => [
+        'user.findAll' => App\GraphQL\Resolver\FindAllUsersResolver::class,
+        'user.findById' => App\GraphQL\Resolver\FindUserByIdResolver::class,
+        'user.email' => static fn (object $source, array $args, mixed $context): ?string =>
+            $context->getUser()?->isAdmin() ? $source->email : null,
+        'user.posts' => App\GraphQL\Resolver\UserPostsResolver::class,
+    ],
+]);
 ```
 
-### Field Type Overrides
+You can also bind `ON\GraphQL\GraphQLOverrides` in the DI container, pass `'overrides' => $overrides` (or a container service ID) to `GraphQLExtension`, or register programmatically before `PipelineReadyEvent` via `$app->ext(GraphQLExtension::class)->registerType(...)` / `->registerResolver(...)`.
 
-Override the inferred GraphQL type:
+#### Direct Generator Usage
 
 ```php
-$registry->collection("user")
-    ->field("email", "string")
-        ->metadata('gql::type', 'String!')
-        ->end()
-    ->end();
+use ON\GraphQL\GraphQLOverrides;
+use ON\GraphQL\GraphQLRegistryGenerator;
+
+$overrides = (new GraphQLOverrides())
+    ->registerType('Email', new EmailScalarType())
+    ->registerResolver('user.findById', new FindUserByIdResolver())
+    ->registerResolver('user.posts', new UserPostsResolver())
+    ->registerResolver('user.findAll', static fn (array $args, mixed $context): array => [
+        'items' => [],
+        'totalCount' => 0,
+    ]);
+
+$generator = new GraphQLRegistryGenerator($registry, $resolver, $authorization, $policies, $behaviors, overrides: $overrides);
+// Or chain directly on the generator:
+$generator->registerResolver('user.email', static fn (object $source): string => (string) $source->email);
 ```
+
+The extension starts with the supplied override registry or container binding. Programmatic registrations take precedence over this base, and explicit extension options take precedence over both. Register the implementations on every boot, including when the definition cache is warm.
+
+### Resolver Signatures
+
+- **Collection resolvers (`gql::resolver::findAll`, `findById`, `create`, `update`, `delete`):** `function (array $args, mixed $context): mixed`
+- **Field and relation resolvers (`gql::resolver`):** `function (mixed $source, array $args, mixed $context): mixed`
+
+### Built-in Type Names & Wrapper Syntax
+
+`gql::type` and `gql::inputType` support built-in GraphQL types (`String`, `Int`, `Float`, `Boolean`, `ID`, and `Upload`) and any custom ID registered in `GraphQLOverrides`. Mutation input fields stay optional at the outer level so partial updates, generators and defaults can work. Standard GraphQL non-null (`!`) and list (`[...]`) wrappers are supported, such as `'String!'`, `'Email!'`, or `'[String!]!'`. Missing or non-string identifiers fail eagerly during `generate()` with `InvalidArgumentException`.
 
 ### Metadata Keys Reference
 
-| Key | Target | Description |
-|-----|--------|-------------|
-| `gql::resolver::findAll` | Collection | Override list query resolver |
-| `gql::resolver::findById` | Collection | Override find-by-ID resolver |
-| `gql::resolver::create` | Collection | Override create mutation resolver |
-| `gql::resolver::update` | Collection | Override update mutation resolver |
-| `gql::resolver::delete` | Collection | Override delete mutation resolver |
-| `gql::resolver` | Field/Relation | Override field or relation resolver |
-| `gql::type` | Field | Override inferred GraphQL type |
-| `enum` | Field | Array of allowed values — generates EnumType |
+| Key | Target | Value | Description |
+|-----|--------|-------|-------------|
+| `gql::resolver::findAll` | Collection | String ID | Registered list query resolver |
+| `gql::resolver::findById` | Collection | String ID | Registered find-by-ID resolver |
+| `gql::resolver::create` | Collection | String ID | Registered create mutation resolver |
+| `gql::resolver::update` | Collection | String ID | Registered update mutation resolver |
+| `gql::resolver::delete` | Collection | String ID | Registered delete mutation resolver |
+| `gql::resolver` | Field/Relation | String ID | Registered field or relation resolver |
+| `gql::type` | Field | String type / ID | Override inferred output GraphQL type (e.g. `'String!'`, `'Email!'`) |
+| `gql::inputType` | Field | String type / ID | Override inferred input GraphQL type (e.g. `'Upload'`, `'ID'`, `'Email'`) |
+| `enum` | Field | `list<string>` | Array of allowed values — generates EnumType |
 
 ---
 
@@ -768,6 +792,9 @@ $app->install(\ON\GraphQL\GraphQLExtension::class, [
     'path' => '/graphql',             // GraphQL endpoint path (default: '/graphql')
     'enabled' => true,                // Enable/disable extension
     'permissionOperations' => [],     // Map of prefix => behavior permission UnitEnum
+    'types' => [],                    // Map of string ID => GraphQL Type, callable(): Type, or container service ID
+    'resolvers' => [],                // Map of string ID => callable or invokable container service ID
+    'overrides' => null,              // Optional GraphQLOverrides instance or container service ID
     'validationMessages' => [],       // Custom validation messages
     'validationLang' => 'en',         // Validation language
 ]);
@@ -792,12 +819,22 @@ $middleware = new GraphQLMiddleware($schema, debug: true);
 
 ## API Reference
 
+### GraphQLOverrides
+
+```php
+use ON\GraphQL\GraphQLOverrides;
+
+$overrides = (new GraphQLOverrides())
+    ->registerType('Email', new EmailScalarType())
+    ->registerResolver('user.findAll', static fn (array $args, mixed $context): array => ['items' => [], 'totalCount' => 0]);
+```
+
 ### GraphQLRegistryGenerator
 
 ```php
 use ON\GraphQL\GraphQLRegistryGenerator;
 
-$generator = new GraphQLRegistryGenerator($registry, $resolver);
+$generator = new GraphQLRegistryGenerator($registry, $resolver, overrides: $overrides);
 $schema = $generator->generate();
 ```
 
@@ -806,7 +843,7 @@ $schema = $generator->generate();
 ```php
 use ON\GraphQL\CachedGraphQLRegistryGenerator;
 
-$generator = new CachedGraphQLRegistryGenerator($registry, $resolver);
+$generator = new CachedGraphQLRegistryGenerator($registry, $resolver, overrides: $overrides);
 $schema = $generator->generate();
 $generator->invalidate();
 $generator->isCached();

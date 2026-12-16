@@ -16,6 +16,7 @@ use ON\DataIntegration\Container\DataRuntimeFactory;
 use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\ExecutedWriteValidator;
 use ON\DataIntegration\QueryScopePlanner;
+use ON\GraphQL\GraphQLOverrides;
 use ON\GraphQL\GraphQLRegistryGenerator;
 use ON\GraphQL\Resolver\SqlResolver;
 use ON\Validation\CollectionValidator;
@@ -232,6 +233,7 @@ trait GraphQLTestFixtures
 		?CollectionValidator $validator = null,
 		array $services = [],
 		bool $allowAllByDefault = true,
+		?GraphQLOverrides $overrides = null,
 	): GraphQLRegistryGenerator {
 		if ($allowAllByDefault) {
 			$this->allowAllCollections($registry);
@@ -254,6 +256,6 @@ trait GraphQLTestFixtures
 			)
 			: null;
 
-		return new GraphQLRegistryGenerator($registry, $resolver, $authorization, $policies, $behaviors);
+		return new GraphQLRegistryGenerator($registry, $resolver, $authorization, $policies, $behaviors, overrides: $overrides);
 	}
 }

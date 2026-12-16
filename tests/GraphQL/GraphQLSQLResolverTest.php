@@ -56,7 +56,7 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->createPostCollection($this->registry);
 		$user = $this->registry->getCollection('user');
 		$user->hasMany('posts', 'post')
-			->metadata('gql::resolver', static fn (): array => [])
+			->metadata('gql::resolver', 'user.posts')
 			->end();
 
 		$resolver = $this->createSqlResolver($this->registry, $this->createTestDatabase());

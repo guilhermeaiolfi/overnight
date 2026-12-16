@@ -7,15 +7,11 @@ namespace ON\GraphQL;
 use GraphQL\Type\Schema;
 use ON\Data\Mapper\StorageType;
 use ON\GraphQL\Resolver\NestedCreateRelations;
-use WeakMap;
 
 class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 {
 	private ?Schema $cachedSchema = null;
 	private ?string $registryHash = null;
-	/** @var WeakMap<object, int>|null */
-	private ?WeakMap $overrideIds = null;
-	private int $nextOverrideId = 0;
 
 	public function generate(): Schema
 	{
@@ -49,7 +45,8 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 	}
 
 	/**
-	 * Compute a hash of the current registry state, behaviors, and permission operations to detect changes.
+	 * Compute a hash of the current registry state, behaviors, permission operations,
+	 * and override identifiers to detect changes.
 	 */
 	protected function computeRegistryHash(): string
 	{
@@ -60,15 +57,34 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 			$permissionFingerprints[$prefix] = $permission::class . '::' . $permission->name;
 		}
 		$parts[] = ['permissions', $permissionFingerprints];
+		$parts[] = ['overridesVersion', $this->overrides->getVersion()];
 		$parts[] = ['registryBehaviors', $this->ormRegistry->metadata('overnight.registryBehaviors') ?? []];
 
 		foreach ($this->ormRegistry->getCollections() as $collection) {
-			$parts[] = $collection->getName();
+			$collectionName = $collection->getName();
+			$parts[] = $collectionName;
 			$parts[] = $collection->isHidden() ? '1' : '0';
-			$usesBuiltInCreate = $collection->metadata('gql::resolver::create') === null;
-			$usesBuiltInUpdate = $collection->metadata('gql::resolver::update') === null;
-			$parts[] = $usesBuiltInCreate ? 'default-create' : 'custom-create';
-			$parts[] = $usesBuiltInUpdate ? 'default-update' : 'custom-update';
+			if ($collection->isHidden()) {
+				continue;
+			}
+
+			$collectionTarget = "collection '{$collectionName}'";
+			$findAllResolver = GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::findAll'), 'gql::resolver::findAll', $collectionTarget);
+			$findByIdResolver = GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::findById'), 'gql::resolver::findById', $collectionTarget);
+			$createResolver = GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::create'), 'gql::resolver::create', $collectionTarget);
+			$updateResolver = GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::update'), 'gql::resolver::update', $collectionTarget);
+			$deleteResolver = GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::delete'), 'gql::resolver::delete', $collectionTarget);
+			$usesBuiltInCreate = $createResolver === null;
+			$usesBuiltInUpdate = $updateResolver === null;
+
+			$parts[] = [
+				'collectionResolvers',
+				$findAllResolver,
+				$findByIdResolver,
+				$createResolver,
+				$updateResolver,
+				$deleteResolver,
+			];
 			$parts[] = ['behaviors', $collection->metadata('overnight.behaviors') ?? []];
 
 			if ($this->behaviors !== null && $this->permissionOperations !== []) {
@@ -80,10 +96,18 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 			}
 
 			foreach ($collection->getFields() as $name => $field) {
+				if ($field->isHidden()) {
+					$parts[] = [$name, 'h'];
+
+					continue;
+				}
+
+				$fieldTarget = "field '{$collectionName}.{$name}'";
 				$enumMetadata = $field->metadata('enum');
 				$enumPart = is_array($enumMetadata) ? json_encode($enumMetadata) : '';
-				$overrideType = $this->typeOverrideFingerprint($field->metadata('gql::type'));
-				$inputOverrideType = $this->typeOverrideFingerprint($field->metadata('gql::inputType'));
+				$overrideType = GraphQLOverrides::parseMetadataId($field->metadata('gql::type'), 'gql::type', $fieldTarget);
+				$inputOverrideType = GraphQLOverrides::parseMetadataId($field->metadata('gql::inputType'), 'gql::inputType', $fieldTarget);
+				$fieldResolver = GraphQLOverrides::parseMetadataId($field->metadata('gql::resolver'), 'gql::resolver', $fieldTarget);
 				$dataType = $field->getDataType();
 				$dataTypePart = $dataType instanceof StorageType ? $dataType->toArray() : $dataType;
 
@@ -95,16 +119,26 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 					$field->isPrimaryKey() ? 'pk' : 'npk',
 					$field->isRequired() ? 'r' : 'o',
 					$field->isNullable() ? 'n' : 'nn',
-					$field->isHidden() ? 'h' : 'v',
+					'v',
 					$field->isFilterable() ? 'f' : 'nf',
 					$field->metadata('upload') === true ? 'u' : 'nu',
 					$enumPart,
 					$overrideType,
 					$inputOverrideType,
+					$fieldResolver,
 				];
 			}
 
 			foreach ($collection->getRelations() as $name => $relation) {
+				$targetCollection = $this->ormRegistry->getCollection($relation->getCollectionName());
+				if ($targetCollection !== null && $targetCollection->isHidden()) {
+					$parts[] = ['rel', $name, 'hidden-target'];
+
+					continue;
+				}
+
+				$relationTarget = "relation '{$collectionName}.{$name}'";
+				$relationResolver = GraphQLOverrides::parseMetadataId($relation->metadata('gql::resolver'), 'gql::resolver', $relationTarget);
 				$supportsNested = NestedCreateRelations::supports($relation);
 				$parts[] = [
 					'rel',
@@ -115,25 +149,11 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 					! $usesBuiltInUpdate || $supportsNested ? 'update' : 'read-only',
 					$relation->getCardinality()->name,
 					$relation->isJunction() ? 'j' : 'nj',
+					$relationResolver,
 				];
 			}
 		}
 
 		return hash('sha256', serialize($parts));
-	}
-
-	private function typeOverrideFingerprint(mixed $override): mixed
-	{
-		if (is_object($override)) {
-			$this->overrideIds ??= new WeakMap();
-
-			return ['object', $this->overrideIds[$override] ??= ++$this->nextOverrideId];
-		}
-
-		if (is_array($override)) {
-			return array_map($this->typeOverrideFingerprint(...), $override);
-		}
-
-		return $override;
 	}
 }

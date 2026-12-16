@@ -90,100 +90,106 @@ $loader->clear();
 
 ## Usage Examples
 
+Register plain string resolver identifiers in definition metadata (`gql::resolver` / `gql::resolver::*`) and bind the runtime resolver callables or invokable services via `GraphQLExtension` `'resolvers'` (or `ON\GraphQL\GraphQLOverrides`).
+
+Keep registrations outside the definition listener so they also run on a cache hit. The examples assume application repositories that enforce the caller's permissions. Each batch function must return one result per key in the same order, including a null or an empty list for any missing match.
+
 ### 1. Simple Collection Query
 
 ```php
-$registry->collection("user")
-    ->metadata('gql::resolver::findAll', function($args, $container) {
-        $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-        
-        return $loader->load('user', 'all', function($keys) use ($container, $args) {
-            $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-            $repo = $orm->getRepository(\App\Models\User::class);
-            
-            return iterator_to_array($repo->findAll($args['filter'] ?? []));
-        });
-    })->end()
+// Definition metadata (cacheable)
+$registry->collection('user')
+    ->metadata('gql::resolver::findAll', 'user.findAll')
     ->end();
+
+// Runtime resolver registration (e.g. GraphQLExtension 'resolvers' or GraphQLOverrides)
+$overrides->registerResolver('user.findAll', function (array $args) use ($userRepository) {
+    $items = $userRepository->findAll($args['filter'] ?? []);
+
+    return ['items' => $items, 'totalCount' => count($items)];
+});
 ```
 
 ### 2. Find By ID
 
 ```php
-$registry->collection("user")
-    ->metadata('gql::resolver::findById', function($args, $container) {
-        $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-        
-        return $loader->load('user', ['id' => $args['id']], function($keys) use ($container) {
-            $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-            $repo = $orm->getRepository(\App\Models\User::class);
-            
-            $ids = array_column($keys, 'id');
-            return iterator_to_array($repo->findAll(['id' => $ids]));
-        });
-    })->end()
+$registry->collection('user')
+    ->metadata('gql::resolver::findById', 'user.findById')
     ->end();
+
+$overrides->registerResolver('user.findById', function (array $args, \ON\GraphQL\GraphQLContext $context) use ($registry, $userRepository) {
+    $loader = $context->getDataLoader($registry);
+
+    return $loader->load('user', ['id' => $args['id']], static function (array $keys) use ($userRepository) {
+        $ids = array_column($keys, 'id');
+
+        return $userRepository->findByIds($ids);
+    });
+});
 ```
 
 ### 3. HasMany Relation
 
 ```php
-$registry->collection("user")
-    ->hasMany("posts", "post")
-        ->metadata('gql::resolver', function($user, $args, $container) {
-            $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-            
-            return $loader->load('post', ['user_id' => $user->id], function($keys) use ($container) {
-                $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-                $repo = $orm->getRepository(\App\Models\Post::class);
-                
-                $userIds = array_column($keys, 'user_id');
-                return iterator_to_array($repo->findAll(['user_id' => $userIds]));
-            });
-        })->end()
+$registry->collection('user')
+    ->hasMany('posts', 'post')
+        ->innerKey('id')->outerKey('user_id')
+        ->metadata('gql::resolver', 'user.posts')
         ->end()
     ->end();
+
+$overrides->registerResolver('user.posts', function (object $user, array $args, \ON\GraphQL\GraphQLContext $context) use ($registry, $postRepository) {
+    $loader = $context->getDataLoader($registry);
+
+    return $loader->load('post', ['user_id' => $user->id], static function (array $keys) use ($postRepository) {
+        $userIds = array_column($keys, 'user_id');
+
+        return $postRepository->findByUserIds($userIds);
+    });
+});
 ```
 
 ### 4. BelongsTo Relation
 
 ```php
-$registry->collection("post")
-    ->belongsTo("author", "user")
-        ->metadata('gql::resolver', function($post, $args, $container) {
-            $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-            
-            return $loader->load('user', ['id' => $post->user_id], function($keys) use ($container) {
-                $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-                $repo = $orm->getRepository(\App\Models\User::class);
-                
-                $ids = array_column($keys, 'id');
-                return iterator_to_array($repo->findAll(['id' => $ids]));
-            });
-        })->end()
+$registry->collection('post')
+    ->belongsTo('author', 'user')
+        ->innerKey('user_id')->outerKey('id')
+        ->metadata('gql::resolver', 'post.author')
         ->end()
     ->end();
+
+$overrides->registerResolver('post.author', function (object $post, array $args, \ON\GraphQL\GraphQLContext $context) use ($registry, $userRepository) {
+    $loader = $context->getDataLoader($registry);
+
+    return $loader->load('user', ['id' => $post->user_id], static function (array $keys) use ($userRepository) {
+        $ids = array_column($keys, 'id');
+
+        return $userRepository->findByIds($ids);
+    });
+});
 ```
 
 ### 5. Composite Key Relation (Junction Table)
 
 ```php
-$registry->collection("user")
-    ->hasMany("user_roles", "user_role")
-        ->metadata('gql::resolver', function($user, $args, $container) {
-            $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-            
-            // Composite key: user_id + role_id
-            return $loader->load('user_role', ['user_id' => $user->id], function($keys) use ($container) {
-                $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-                $repo = $orm->getRepository(\App\Models\UserRole::class);
-                
-                $userIds = array_column($keys, 'user_id');
-                return iterator_to_array($repo->findAll(['user_id' => $userIds]));
-            });
-        })->end()
+$registry->collection('user')
+    ->hasMany('user_roles', 'user_role')
+        ->innerKey('id')->outerKey('user_id')
+        ->metadata('gql::resolver', 'user.user_roles')
         ->end()
     ->end();
+
+$overrides->registerResolver('user.user_roles', function (object $user, array $args, \ON\GraphQL\GraphQLContext $context) use ($registry, $userRoleRepository) {
+    $loader = $context->getDataLoader($registry);
+
+    // Composite key: user_id + role_id
+    return $loader->load('user_role', ['user_id' => $user->id], static function (array $keys) use ($userRoleRepository) {
+        $userIds = array_column($keys, 'user_id');
+
+        return $userRoleRepository->findByUserIds($userIds);
+    });
+});
 ```
 
 ### 6. Batch With Pre-loading
@@ -191,39 +197,34 @@ $registry->collection("user")
 For maximum efficiency, pre-load relations when fetching the collection:
 
 ```php
-$registry->collection("post")
-    ->metadata('gql::resolver::findAll', function($args, $container) {
-        $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-        $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-        
-        // Load all posts
-        $posts = iterator_to_array(
-            $orm->getRepository(\App\Models\Post::class)->findAll($args['filter'] ?? [])
-        );
-        
-        // Pre-load all authors for these posts (batch)
-        $userIds = array_filter(array_map(fn($p) => $p->user_id ?? null, $posts));
-        if (!empty($userIds)) {
-            $loader->load('user', array_values(array_unique($userIds)), function($keys) use ($container) {
-                $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-                $ids = array_column($keys, 'id');
-                
-                return iterator_to_array(
-                    $orm->getRepository(\App\Models\User::class)
-                        ->findAll(['id' => $ids])
-                );
-            });
-        }
-        
-        return $posts;
-    })->end()
-    ->belongsTo("author", "user")
-        ->metadata('gql::resolver', function($post, $args, $container) {
-            $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-            return $loader->get('user', ['id' => $post->user_id]);
-        })->end()
+$registry->collection('post')
+    ->metadata('gql::resolver::findAll', 'post.findAll')
+    ->belongsTo('author', 'user')
+        ->innerKey('user_id')->outerKey('id')
+        ->metadata('gql::resolver', 'post.author.cached')
         ->end()
     ->end();
+
+$overrides->registerResolver('post.findAll', function (array $args, \ON\GraphQL\GraphQLContext $context) use ($registry, $postRepository, $userRepository) {
+    $loader = $context->getDataLoader($registry);
+    $posts = $postRepository->findAll($args['filter'] ?? []);
+
+    $ids = array_values(array_unique(array_filter(array_column($posts, 'user_id'), static fn ($id) => $id !== null)));
+    if ($ids !== []) {
+        foreach ($userRepository->findByIds($ids) as $user) {
+            $loader->set('user', $user->id, $user);
+        }
+    }
+
+    return [
+        'items' => $posts,
+        'totalCount' => count($posts),
+    ];
+});
+
+$overrides->registerResolver('post.author.cached', function (object $post, array $args, \ON\GraphQL\GraphQLContext $context) use ($registry) {
+    return $post->user_id === null ? null : $context->getDataLoader($registry)->get('user', $post->user_id);
+});
 ```
 
 ---
@@ -322,118 +323,67 @@ $loader->clear();
 
 ---
 
-## Full Example: Blog API
+## Blog API registration example
+
+Configure your read policies for both collections and bind the application resolver services before running this query.
 
 ```php
 <?php
-// config/orm.php
+// 1. Cacheable definitions inside DataDefinitionConfigureEvent
 
-use ON\Data\Definition\Registry;
-
-$registry = new Registry();
-
-// User collection
-$registry->collection("user")
+$registry->collection('user')
     ->primaryKey('id')
-    ->field("id", "int")->end()
-    ->field("name", "string")->end()
-    ->field("email", "string")->end()
-    ->hasMany("posts", "post")
-        ->metadata('gql::resolver', function($user, $args, $container) {
-            $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-            return $loader->load('post', ['user_id' => $user->id], function($keys) use ($container) {
-                $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-                $userIds = array_column($keys, 'user_id');
-                return iterator_to_array(
-                    $orm->getRepository(\App\Models\Post::class)
-                        ->findAll(['user_id' => $userIds])
-                );
-            });
-        })->end()
+    ->field('id', 'int')->end()
+    ->field('name', 'string')->end()
+    ->field('email', 'string')->end()
+    ->hasMany('posts', 'post')
+        ->innerKey('id')->outerKey('user_id')
+        ->metadata('gql::resolver', 'user.posts')
         ->end()
-    ->metadata('gql::resolver::findAll', function($args, $container) {
-        $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-        $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-        return iterator_to_array(
-            $orm->getRepository(\App\Models\User::class)->findAll()
-        );
-    })->end()
-    ->metadata('gql::resolver::findById', function($args, $container) {
-        $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-        return $loader->load('user', ['id' => $args['id']], function($keys) use ($container) {
-            $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-            $ids = array_column($keys, 'id');
-            return iterator_to_array(
-                $orm->getRepository(\App\Models\User::class)
-                    ->findAll(['id' => $ids])
-            );
-        });
-    })->end()
+    ->metadata('gql::resolver::findAll', 'user.findAll')
+    ->metadata('gql::resolver::findById', 'user.findById')
     ->end();
 
-// Post collection
-$registry->collection("post")
+$registry->collection('post')
     ->primaryKey('id')
-    ->field("id", "int")->end()
-    ->field("title", "string")->end()
-    ->field("content", "text")->end()
-    ->field("user_id", "int")->end()
-    ->belongsTo("author", "user")
-        ->innerKey('user_id')->outerKey('id')->end()
-        ->metadata('gql::resolver', function($post, $args, $container) {
-            $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-            return $loader->load('user', ['id' => $post->user_id], function($keys) use ($container) {
-                $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-                $ids = array_column($keys, 'id');
-                return iterator_to_array(
-                    $orm->getRepository(\App\Models\User::class)
-                        ->findAll(['id' => $ids])
-                );
-            });
-        })->end()
+    ->field('id', 'int')->end()
+    ->field('title', 'string')->end()
+    ->field('content', 'text')->end()
+    ->field('user_id', 'int')->end()
+    ->belongsTo('author', 'user')
+        ->innerKey('user_id')->outerKey('id')
+        ->metadata('gql::resolver', 'post.author')
         ->end()
-    ->metadata('gql::resolver::findAll', function($args, $container) {
-        $loader = $container->get(\ON\GraphQL\DataLoader\GenericDataLoader::class);
-        $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-        
-        $posts = iterator_to_array(
-            $orm->getRepository(\App\Models\Post::class)->findAll($args['filter'] ?? [])
-        );
-        
-        // Pre-load authors
-        $userIds = array_filter(array_map(fn($p) => $p->user_id ?? null, $posts));
-        if (!empty($userIds)) {
-            $loader->load('user', array_values(array_unique($userIds)), function($keys) use ($container) {
-                $orm = $container->get(\Cycle\ORM\ORMInterface::class);
-                $ids = array_column($keys, 'id');
-                return iterator_to_array(
-                    $orm->getRepository(\App\Models\User::class)
-                        ->findAll(['id' => $ids])
-                );
-            });
-        }
-        
-        return $posts;
-    })->end()
+    ->metadata('gql::resolver::findAll', 'post.findAll')
     ->end();
+
+// 2. Runtime resolver registrations in GraphQLExtension
+$app->install(\ON\GraphQL\GraphQLExtension::class, [
+    'resolvers' => [
+        'user.findAll' => App\GraphQL\Resolver\UserFindAllResolver::class,
+        'user.findById' => App\GraphQL\Resolver\UserFindByIdResolver::class,
+        'user.posts' => App\GraphQL\Resolver\UserPostsResolver::class,
+        'post.findAll' => App\GraphQL\Resolver\PostFindAllResolver::class,
+        'post.author' => App\GraphQL\Resolver\PostAuthorResolver::class,
+    ],
+]);
 ```
 
 Then query:
 
 ```graphql
 {
-  posts {
-    id
-    title
-    author {
+  post {
+    items {
       id
-      name
+      title
+      author { id name }
     }
   }
 }
 ```
 
-Makes only 2 queries:
+When the list resolver fetches all posts in one query and the author resolver batches the user IDs, the SQL can look like this.
 1. `SELECT * FROM posts`
 2. `SELECT * FROM users WHERE id IN (1, 2, 3, ...)`
 
