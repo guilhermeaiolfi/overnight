@@ -36,7 +36,6 @@ use ON\RestApi\Action\RestActionRouter;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Middleware\RestMiddleware;
 use ON\RestApi\Mutation\DirectusMutationBinder;
-use ON\RestApi\Mutation\FileUploadEventEmitter;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Mutation\MutationSchemaFactory;
 use ON\RestApi\Mutation\Payload\DirectusPayloadParser;
@@ -358,7 +357,6 @@ trait RestApiTestFixtures
 	protected function createDataRuntime(PdoSqliteTestDatabase $db): DataRuntime
 	{
 		$gateway = DataConversionGateway::createDefault();
-		$gateway->getMapperManager()->register(UploadPassthroughFieldType::class);
 		$this->conversionGateway = $gateway;
 		Mapping::setDefaultGateway($gateway);
 
@@ -857,8 +855,6 @@ trait RestApiTestFixtures
 
 			public function get(string $id): mixed
 			{
-				$fileUploads = new FileUploadEventEmitter($this->eventDispatcher);
-
 				return match ($id) {
 					ListAction::class => new ListAction(
 						$this->registry,
@@ -891,7 +887,6 @@ trait RestApiTestFixtures
 					FilesAction::class => new FilesAction(
 						$this->registry,
 						$this->mutations(),
-						$fileUploads,
 						$this->config,
 						$this->identity,
 					),
@@ -899,21 +894,18 @@ trait RestApiTestFixtures
 						$this->registry,
 						$this->mutations(),
 						$this->config,
-						$fileUploads,
 						$this->identity,
 					),
 					UpdateAction::class => new UpdateAction(
 						$this->registry,
 						$this->mutations(),
 						$this->config,
-						$fileUploads,
 						$this->identity,
 					),
 					BatchUpdateAction::class => new BatchUpdateAction(
 						$this->registry,
 						$this->mutations(),
 						$this->config,
-						$fileUploads,
 						$this->identity,
 					),
 					DeleteAction::class => new DeleteAction(

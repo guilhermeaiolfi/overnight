@@ -114,7 +114,7 @@ class RestMiddleware implements MiddlewareInterface
 		if ($this->isMultipartRequest($contentType)) {
 			$parsedBody = (array) $request->getParsedBody();
 			if (! array_key_exists('data', $parsedBody)) {
-				return [];
+				return $parsedBody;
 			}
 
 			if (! is_string($parsedBody['data'])) {

@@ -19,6 +19,7 @@ use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
+use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
@@ -731,6 +732,8 @@ final class SqlResolver implements GraphQLResolverInterface
 			throw $exception;
 		} catch (AccessDeniedException $exception) {
 			throw GraphQLUserError::fromAccessDenied($exception);
+		} catch (MappingException $exception) {
+			throw GraphQLUserError::validationFailed(['_root' => [$exception->getMessage()]]);
 		} catch (ValidationFailedException $exception) {
 			throw GraphQLUserError::validationFailed($exception->getErrors());
 		} catch (Throwable $exception) {

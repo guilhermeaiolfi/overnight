@@ -98,6 +98,109 @@ public function before(OperationContext $context): ?bool
 - The default `failSilently: true` writes the log from each applied receipt after a successful commit. A logging failure leaves the application write committed.
 - With `failSilently: false`, the behavior appends an insert to the same flush after the source write. A logging or validation failure rolls back the entire graph. Single generated IDs resolve during execution. Composite IDs are JSON objects and must be known when planning a strict audit.
 
+### File uploads (`FileUpload`)
+
+`ON\DataIntegration\Behavior\FileUpload` requires [`StorageExtension`](extensions/storage.md) (`UploadedFileStager` / `StorageManager`) and handles `Psr\Http\Message\UploadedFileInterface` values supplied through `RepositoryManager`, REST multipart requests, or GraphQL `Upload` mutations.
+
+`FileUpload` separates transactional upload orchestration (`define`, `beforeFlush`, `transform`, `afterFlushRollback`, `afterFlushCommit`) from persistence layout via pluggable [`UploadStrategyInterface`](../src/DataIntegration/Behavior/Upload/UploadStrategyInterface.php) implementations:
+
+1. **Direct field key (`InlineUploadStrategy`, default):** Stores only the generated storage key string on the upload field column.
+2. **Metadata columns on current collection (`InlineUploadStrategy` with `'metadata'`):** Stores the key on the upload field and populates mapped columns on the same record (`filename`, `mimeType`, `size`, `disk`, `title`, `uploadedAt`, `extension`, `checksum`, `width`, `height`). Client-supplied `title` values are preserved when non-empty.
+3. **Asset-reference collection (`CollectionUploadStrategy` with `'targetCollection'`):** Inserts a metadata row into a separate asset collection (pre-defined or auto-created via `createTarget: true`) in the same database transaction via `ValueRef` and writes the generated primary key onto the source record's upload field.
+
+```php
+use ON\DataIntegration\Behavior\FileUpload;
+
+// Example A: Pre-defined target collection (e.g., to attach TenantScoped or match an existing table like `storage_file`)
+$event->registry->collection('files')
+    ->primaryKey('id')
+    ->field('id', 'int')->autoIncrement(true)->end()
+    ->field('storage', 'string')->maxLength(64)->nullable(false)->end()
+    ->field('filename_disk', 'string')->maxLength(255)->nullable(false)->end()
+    ->field('filename_download', 'string')->maxLength(255)->nullable(true)->end()
+    ->field('title', 'string')->maxLength(255)->nullable(true)->end()
+    ->field('type', 'string')->maxLength(128)->nullable(true)->end()
+    ->field('filesize', 'int')->nullable(true)->end()
+    ->field('uploaded_on', 'datetime')->nullable(true)->end();
+
+$event->hooks->collection('files')
+    ->policy(FilePolicy::class)
+    ->use(FileUpload::class, [
+        'field' => 'filename_disk',
+        'directory' => 'assets',
+        'metadata' => [
+            'disk' => 'storage',
+            'filename' => 'filename_download',
+            'title' => 'title',
+            'mimeType' => 'type',
+            'size' => 'filesize',
+            'uploadedAt' => 'uploaded_on',
+        ],
+    ])
+    ->use(TenantScoped::class);
+
+$event->hooks->collection('articles')
+    ->policy(ArticlePolicy::class)
+    // Modes 1, 2, 3, or custom strategies can share options under `fields`, or configure a single `field`
+    ->use(FileUpload::class, [
+        'directory' => 'articles/{Y}/{m}',
+        'maxSize' => 5 * 1024 * 1024,
+        'allowedMimeTypes' => ['image/*'],
+        'allowedExtensions' => ['jpg', 'jpeg', 'png', 'webp'],
+        'fields' => [
+            'thumbnail' => [
+                'metadata' => [
+                    'filename' => 'thumb_name',
+                    'mimeType' => 'thumb_mime',
+                    'size' => 'thumb_size',
+                    'disk' => 'thumb_disk',
+                    'width' => 'thumb_width',
+                    'height' => 'thumb_height',
+                ],
+            ],
+            'cover_id' => [
+                'targetCollection' => 'files',
+            ],
+        ],
+    ])
+    ->use(TenantScoped::class);
+```
+
+When you don't need extra behaviors on the target asset collection, `CollectionUploadStrategy` can also create the target collection (and `belongsTo` relation) declaratively during `define()`:
+
+```php
+$event->hooks->collection('articles')
+    ->policy(ArticlePolicy::class)
+    ->use(FileUpload::class, [
+        'field' => 'badge_id',
+        'targetCollection' => 'uuid_files',
+        'createTarget' => true,          // creates `uuid_files` if not registered yet
+        'targetIdType' => 'string',      // 'int' (auto-increment, default) or 'string' (UUID)
+        'targetPolicy' => FilePolicy::class,
+        'targetDirectory' => 'badges',
+        'targetUploadOptions' => ['maxSize' => 2 * 1024 * 1024],
+        'relation' => 'badge',           // optional belongsTo relation added on `articles`
+    ]);
+```
+
+Mode 3 (`CollectionUploadStrategy`) options:
+- `targetCollection` (required): Existing collection name, or new collection when `createTarget: true` (or `targetPolicy` / `targetIdType`) is set. Unknown names without auto-creation fail loudly to catch typos.
+- `targetKey`: Override target primary key validation (defaults to the single-column PK of `targetCollection`).
+- `targetColumns`: Maps metadata slots (`key`, `disk`, `filename`, `mimeType`, `size`, `title`, `uploadedAt`, `extension`, `checksum`, `width`, `height`) to columns on `targetCollection` (set a slot to `null` to skip it).
+- `relation`: Optional `belongsTo` relation name added on the source collection pointing to `targetCollection`.
+- `deleteTargetRow` (default `true`): Deletes the unreferenced target row alongside its stored file when replaced, cleared, or deleted.
+
+Custom upload strategies & standalone behaviors:
+- **Pluggable strategy (`'strategy' => MyStrategy::class`):** Implement `ON\DataIntegration\Behavior\Upload\UploadStrategyInterface` or extend `ON\DataIntegration\Behavior\Upload\AbstractUploadStrategy` (or `InlineUploadStrategy` / `CollectionUploadStrategy`), then pass `'strategy' => MyStrategy::class` to reuse `FileUpload`'s staging, validation, rollback, and post-commit cleanup lifecycle with your own column encoding or target persistence.
+- **Full-control standalone `Behavior`:** For completely bespoke request/transaction workflows (such as saving derived variants, updating external indices, or non-standard multi-step staging), inject `ON\Storage\UploadedFileStager` directly into your own `Behavior` implementing `beforeFlush()`, `transform()`, `afterFlushRollback()`, and `afterFlushCommit()`.
+
+Key behavior guarantees:
+- **Schema & GraphQL integration:** `define()` creates missing upload/metadata columns using the collection's target key type and tags upload fields with `->metadata('upload', true)` so GraphQL exposes `Upload` on input types while keeping the stored scalar type on output and query filters.
+- **Registration order:** Register `FileUpload` before `TenantScoped` (and `Auditable`) when the collection defines a Mode 3 `belongsTo` relation so `ValueRef` references are in place before cross-tenant FK checks execute.
+- **Stream validation:** Validates PHP upload error codes, `allowedExtensions`, `maxSize` (enforced while streaming when `getSize()` is `null`), and `allowedMimeTypes` using `finfo` content inspection rather than trusting client headers alone.
+- **Transactional safety & cleanup:** Files are staged to storage in `beforeFlush()` before SQL executes. Validation failures, database errors, or rollbacks delete all newly staged files in `afterFlushRollback()` without touching existing committed files. On commit, `afterFlushCommit()` removes replaced or cleared previous files (`deleteReplaced: true`), removes files on hard deletes (`deleteRemoved: true`, `deleteTargetRow: true`), and cleans up any unapplied orphans.
+- **SoftDeletes interaction:** Ordinary `SoftDeletes` deletes convert `Delete` to `Update(deleted_at)` and preserve stored files and Mode 3 target rows. Permanent `SoftDeletes::forceDelete()` permanently deletes the record and removes the associated files.
+
 ## Decide who can act and what they can see
 
 ```php
@@ -209,8 +312,11 @@ Keep handlers stateless. The container resolves them on both cold and warm boots
 | `operationFor($permission, $options)` | Translate a permission before authorization. Exactly one registered handler must return an `Action`. Other handlers return `null`. |
 | `operationScope($context, $scope, $options)` | For the root collection. Defaults to `scope()`. Other collections retain their own scopes. |
 | `handle($context, $next, $options)` | Around an authorized repository call. The first registered handler is outermost. Return `$next()` and handle errors or cleanup here. |
+| `beforeFlush($session, $context, $registrations)` | Once per participating behavior after `$session->sync()` and before `Session::flush()`. Ideal for staging external resources or companion rows (including nested child collections) within the same transaction. |
 | `transform($draft, $id, $context, $options)` | For each original effect of this collection, including child and pivot writes. Read the current effect with `$draft->get($id)` and edit the draft before ordering. Appended effects do not recurse. |
 | `afterCommit($write, $context, $options)` | Once for each applied `ExecutedWrite` of this collection after the flush succeeds. An exception here cannot roll back the write. |
+| `afterFlushCommit($result, $context, $registrations)` | Once per participating behavior immediately after flush commits, receiving the full `FlushResult` and registrations map (`collectionName => options`). |
+| `afterFlushRollback($exception, $context, $registrations)` | Once per participating behavior in reverse registration order when a flush fails or rolls back, allowing external artifact cleanup without masking the primary exception. |
 
 ## Read and write
 

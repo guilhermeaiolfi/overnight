@@ -27,6 +27,7 @@ Extensions are modular components that extend the framework's functionality.
 | `RestApiExtension` | REST API endpoints from entity definitions | [rest-api.md](extensions/rest-api.md) |
 | `DataExtension` | ON\Data runtime, registry & conversion gateway | [ondata-cycle-schema-migration.md](ondata-cycle-schema-migration.md) |
 | `ImageExtension` | Image processing | [image.md](extensions/image.md) |
+| `StorageExtension` | DB-agnostic local/Flysystem file storage | [storage.md](extensions/storage.md) |
 | `RateLimitExtension` | Rate limiting | [rate-limiting.md](extensions/rate-limiting.md) |
 | `PipelineExtension` | PSR-15 middleware pipeline | |
 
@@ -45,6 +46,7 @@ Detailed documentation for each extension is available in the `docs/extensions/`
 - [File Routing](extensions/file-routing.md) - File-based directory routing
 - [Discovery](extensions/discovery.md) - Attribute-based class discovery
 - [Maintenance](extensions/maintenance.md) - Maintenance mode
+- [Storage](extensions/storage.md) - Named disks, local storage, dynamic resolvers & Flysystem
 - [Image](extensions/image.md) - Image processing
 - [GraphQL](extensions/graphql.md) - GraphQL API support
 - [GraphQL DataLoader](extensions/graphql-dataloader.md) - N+1 problem solutions

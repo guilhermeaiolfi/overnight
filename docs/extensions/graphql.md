@@ -454,31 +454,52 @@ map: { "0": ["variables.avatar"], "1": ["variables.cover"] }
 1: (cover file)
 ```
 
-### Handling Uploads
+### Handling Uploads with `FileUpload` & Input/Output Split
 
-`UploadType` and multipart request parsing deliver PSR-7 `UploadedFileInterface` values directly to behaviors (`Behavior::handle()`) and custom metadata resolvers:
+`UploadType` and multipart request parsing deliver PSR-7 `UploadedFileInterface` values directly through `ON\DataIntegration\Behavior\FileUpload` (inline direct key / metadata columns, Mode 3 `targetCollection` asset references, or custom `UploadStrategyInterface` plugins) as well as custom `gql::resolver::*` handlers:
+
+- **Input types (`*Input`, `*UpdateInput`, `*NestedInput`):** Fields marked with `->metadata('upload', true)` (set automatically by `FileUpload::define()`), `->metadata('gql::inputType', 'Upload')` (or a GraphQL `Type` instance), or legacy types `'file'`, `'image'`, `'upload'` expose the `Upload` input scalar (nullable on inputs so `null` can clear an upload and omitted fields stay optional on updates).
+- **Output types and Query filters:** Never expose `Upload`. They use the field's underlying scalar type (`String`, `Int`, `ID`, etc.) or `mapStorageTypeToGraphQL($field->getDataType())` for legacy `'file'|'image'|'upload'` fields. Mode 3 collections can additionally select the `belongsTo` file relation (`cover { id filename_disk filename_download type filesize }`).
 
 ```php
-$registry->collection('document')
-    ->metadata('gql::resolver::create', function($args, $context) use ($container) {
-        $input = $args['input'];
-        $file = $input['attachment']; // UploadedFileInterface
+use ON\DataIntegration\Behavior\FileUpload;
 
-        $path = 'uploads/' . $file->getClientFilename();
-        $file->moveTo($path);
-        $input['attachment'] = $path;
+$registry->collection('article')
+    ->primaryKey('id')
+    ->field('id', 'int')->autoIncrement(true)->end()
+    ->field('title', 'string')->validation('required')->end()
+    ->field('cover_id', 'int')->nullable(true)->end();
 
-        $repo = $container->get(DocumentRepository::class);
-        return $repo->create($input);
-    })
-    ->end();
+$hooks->collection('article')
+    ->policy(AllowAllPolicy::class)
+    ->use(FileUpload::class, [
+        'field' => 'cover_id',
+        'targetCollection' => 'files',
+        'createTarget' => true,
+        'targetPolicy' => AllowAllPolicy::class,
+        'relation' => 'cover',
+    ]);
 ```
 
-The file arrives as a PSR-7 `UploadedFileInterface` with methods like `getClientFilename()`, `getSize()`, `getClientMediaType()`, and `moveTo()`.
+```graphql
+mutation CreateArticle($title: String!, $cover: Upload) {
+  create_article(input: { title: $title, cover_id: $cover }) {
+    id
+    cover_id
+    cover {
+      id
+      filename_disk
+      filename_download
+      type
+      filesize
+    }
+  }
+}
+```
 
 ### Upload Scalar
 
-The `Upload` scalar is input-only — it cannot be serialized in query responses. In output types, file fields return their stored value (typically a path or URL string).
+The `Upload` scalar is strictly input-only — it cannot be serialized in query responses or used in query literals (use GraphQL variables with multipart requests). Unhandled `UploadedFileInterface` values (when no `FileUpload` behavior handles the field) are translated to a `VALIDATION_ERROR` GraphQL user error.
 
 ---
 

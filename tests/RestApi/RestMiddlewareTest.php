@@ -4,23 +4,23 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi;
 
-use BadMethodCallException;
+use DateTimeImmutable;
 use Laminas\Diactoros\Response\JsonResponse;
 use Laminas\Diactoros\ServerRequest;
+use Laminas\Diactoros\StreamFactory;
+use Laminas\Diactoros\UploadedFile;
 use ON\Application;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\AllowAllPolicy;
 use ON\Auth\User\StandardUser;
-use ON\Config\ConfigExtension;
 use ON\Data\Definition\Registry;
-use ON\Data\Mapper\StorageType;
+use ON\DataIntegration\Behavior\FileUpload;
 use ON\DataIntegration\BehaviorCompiler;
-use ON\DataIntegration\Mapper\DataMapperConfig;
 use ON\DataIntegration\OperationContext;
-use ON\Event\EventsExtension;
 use ON\RestApi\Action\RestActionRouter;
-use ON\RestApi\Event\FileUpload;
 use ON\RestApi\Middleware\RestMiddleware;
+use ON\Storage\StorageExtension;
+use ON\Storage\StorageManager;
 use ON\Testing\Http\TestResponse;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestApplicationBuilder;
@@ -29,15 +29,26 @@ use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
-use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UploadedFileInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use RuntimeException;
-use Tests\ON\RestApi\Support\UploadPassthroughFieldType;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RestMiddlewareTest extends TestCase
 {
+	/** @var list<string> */
+	private array $tempDirs = [];
+
+	protected function tearDown(): void
+	{
+		parent::tearDown();
+
+		foreach ($this->tempDirs as $dir) {
+			$this->removeDirectory($dir);
+		}
+		$this->tempDirs = [];
+	}
+
 	public function testListFieldsCanComeFromUriQueryString(): void
 	{
 		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
@@ -63,14 +74,17 @@ final class RestMiddlewareTest extends TestCase
 			'title' => 'Asset',
 			'attachments' => [['title' => 'Attachment one']],
 		], [
-			'attachments' => [['file_id' => $this->createUploadedFile('test.txt', 'text/plain')]],
+			'attachments' => [['file_id' => $this->createUploadedFile('test.txt', 'text/plain', 'nested content')]],
 		])->assertOk()->assertJsonPath('data.title', 'Asset');
 
 		$row = $this->testApp()->pdo()->query('SELECT asset_id, title, file_id FROM attachment')->fetch(PDO::FETCH_ASSOC);
 		$this->assertNotFalse($row);
 		$this->assertSame(1, (int) $row['asset_id']);
 		$this->assertSame('Attachment one', $row['title']);
-		$this->assertSame(501, (int) $row['file_id']);
+		$fileRow = $this->testApp()->pdo()->query('SELECT storage, filename_disk, filename_download FROM files WHERE id = ' . (int) $row['file_id'])->fetch(PDO::FETCH_ASSOC);
+		$this->assertNotFalse($fileRow);
+		$this->assertSame('test.txt', $fileRow['filename_download']);
+		$this->assertSame('nested content', $this->testApp()->service(StorageManager::class)->get($fileRow['filename_disk']));
 	}
 
 	public function testRootPolicyCoversNestedCreateOperations(): void
@@ -89,6 +103,16 @@ final class RestMiddlewareTest extends TestCase
 	{
 		$this->bootAssetApp(uploadRequired: true);
 		$this->fixtures()->seed([
+			'files' => [[
+				'id' => 100,
+				'storage' => 'local',
+				'filename_disk' => 'existing.txt',
+				'filename_download' => 'existing.txt',
+				'title' => 'existing',
+				'type' => 'text/plain',
+				'filesize' => 8,
+				'uploaded_on' => new DateTimeImmutable('2026-01-01 00:00:00'),
+			]],
 			'asset' => [['id' => 1, 'title' => 'Existing asset']],
 			'attachment' => [['id' => 10, 'asset_id' => 1, 'title' => 'Existing attachment', 'file_id' => 100]],
 		]);
@@ -100,51 +124,55 @@ final class RestMiddlewareTest extends TestCase
 				['title' => 'New attachment'],
 			],
 		], [
-			'attachments' => [1 => ['file_id' => $this->createUploadedFile('test.txt', 'text/plain')]],
+			'attachments' => [1 => ['file_id' => $this->createUploadedFile('test.txt', 'text/plain', 'updated upload')]],
 		])->assertOk()->assertJsonPath('data.title', 'Updated asset');
 
 		$fileId = $this->testApp()->pdo()->query("SELECT file_id FROM attachment WHERE title = 'New attachment'")->fetchColumn();
-		$this->assertSame(501, (int) $fileId);
+		$this->assertGreaterThan(100, (int) $fileId);
+		$diskKey = $this->testApp()->pdo()->query('SELECT filename_disk FROM files WHERE id = ' . (int) $fileId)->fetchColumn();
+		$this->assertSame('updated upload', $this->testApp()->service(StorageManager::class)->get((string) $diskKey));
 	}
 
-	public function testDirectusFilesEndpointCreatesFileRecordAndDispatchesUploadEvent(): void
+	public function testDirectusFilesEndpointStoresFileAndPopulatesMetadata(): void
 	{
-		$uploads = [];
 		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
-			$registry->collection('directus_files')
+			$registry->collection('files')
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
-				->field('title', 'string')->nullable(true)->end()
-				->field('file', 'upload')->dataType(StorageType::int())->end();
-			$hooks->collection('directus_files')->policy(AllowAllPolicy::class);
+				->field('storage', 'string')->maxLength(64)->nullable(false)->end()
+				->field('filename_disk', 'string')->maxLength(255)->nullable(false)->end()
+				->field('filename_download', 'string')->maxLength(255)->nullable(true)->end()
+				->field('title', 'string')->maxLength(255)->nullable(true)->end()
+				->field('type', 'string')->maxLength(128)->nullable(true)->end()
+				->field('filesize', 'int')->nullable(true)->end()
+				->field('uploaded_on', 'datetime')->nullable(true)->end();
+
+			$hooks->collection('files')
+				->policy(AllowAllPolicy::class)
+				->use(FileUpload::class, [
+					'field' => 'filename_disk',
+					'metadata' => [
+						'disk' => 'storage',
+						'filename' => 'filename_download',
+						'title' => 'title',
+						'mimeType' => 'type',
+						'size' => 'filesize',
+						'uploadedAt' => 'uploaded_on',
+					],
+				]);
 		});
 
-		/** @var EventsExtension $events */
-		$events = $this->testApp()->app()->ext(EventsExtension::class);
-		$events->registerListener('restapi.file.upload', static function (FileUpload $event) use (&$uploads): void {
-			$uploads[] = [
-				'collection' => $event->getCollection()->getName(),
-				'field' => $event->getFieldName(),
-				'filename' => $event->getFile()->getClientFilename(),
-			];
-			$event->setStoredValue(501);
-		});
-
-		$this->sendMultipart('POST', '/items/files', ['title' => 'Uploaded file'], [
-			'file' => $this->createUploadedFile('photo.jpg', 'image/jpeg'),
+		$res = $this->sendMultipart('POST', '/items/files', ['title' => 'Uploaded file'], [
+			'file' => $this->createUploadedFile('photo.jpg', 'image/jpeg', 'jpeg-payload'),
 		])->assertOk()
 			->assertJsonPath('data.title', 'Uploaded file')
-			->assertJsonPath('data.file', 501);
+			->assertJsonPath('data.filename_download', 'photo.jpg')
+			->assertJsonPath('data.storage', 'local')
+			->assertJsonPath('data.filesize', 12);
 
-		$this->assertSame([[
-			'collection' => 'directus_files',
-			'field' => 'file',
-			'filename' => 'photo.jpg',
-		]], $uploads);
-		$row = $this->testApp()->pdo()->query('SELECT title, file FROM directus_files')->fetch(PDO::FETCH_ASSOC);
-		$this->assertNotFalse($row);
-		$this->assertSame('Uploaded file', $row['title']);
-		$this->assertSame(501, (int) $row['file']);
+		$diskKey = $res->json('data.filename_disk');
+		$this->assertIsString($diskKey);
+		$this->assertSame('jpeg-payload', $this->testApp()->service(StorageManager::class)->get($diskKey));
 	}
 
 	public function testDeniedPolicyReturnsUnauthenticatedForGuestsAndForbiddenForUsers(): void
@@ -235,12 +263,17 @@ final class RestMiddlewareTest extends TestCase
 
 	private function bootRestApp(callable $collections): void
 	{
-		$this->bootApp(static function (TestApplicationBuilder $builder) use ($collections): void {
+		$storageDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'overnight-rest-mw-' . bin2hex(random_bytes(8));
+		$this->tempDirs[] = $storageDir;
+
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($collections, $storageDir): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections($collections)
-				->withConfig(static function (ConfigExtension $config): void {
-					$config->get(DataMapperConfig::class)->register(UploadPassthroughFieldType::class);
-				});
+				->withExtension(StorageExtension::class, [
+					'disks' => [
+						'local' => ['driver' => 'local', 'root' => $storageDir],
+					],
+				])
+				->withCollections($collections);
 		});
 	}
 
@@ -259,19 +292,17 @@ final class RestMiddlewareTest extends TestCase
 				->field('title', 'string')->nullable(true)->end();
 
 			$hooks->collection('asset')->policy(CoveredAssetPolicy::class);
-			$hooks->collection('attachment')->policy(CoveredAttachmentPolicy::class);
+			$attachmentHooks = $hooks->collection('attachment')->policy(CoveredAttachmentPolicy::class);
 			if ($uploadRequired !== null) {
-				$attachment->field('file_id', 'upload')->dataType(StorageType::int())->nullable(! $uploadRequired);
+				$attachment->field('file_id', 'int')->nullable(! $uploadRequired);
+				$attachmentHooks->use(FileUpload::class, [
+					'field' => 'file_id',
+					'targetCollection' => 'files',
+					'createTarget' => true,
+					'targetPolicy' => AllowAllPolicy::class,
+				]);
 			}
 		});
-
-		if ($uploadRequired !== null) {
-			/** @var EventsExtension $events */
-			$events = $this->testApp()->app()->ext(EventsExtension::class);
-			$events->registerListener('restapi.file.upload', static function (FileUpload $event): void {
-				$event->setStoredValue(501);
-			});
-		}
 	}
 
 	/**
@@ -289,42 +320,34 @@ final class RestMiddlewareTest extends TestCase
 		);
 	}
 
-	private function createUploadedFile(string $filename, string $mediaType): UploadedFileInterface
+	private function createUploadedFile(string $filename, string $mediaType, string $contents = 'file-bytes'): UploadedFileInterface
 	{
-		return new class ($filename, $mediaType) implements UploadedFileInterface {
-			public function __construct(private string $filename, private string $mediaType)
-			{
-			}
+		return new UploadedFile(
+			(new StreamFactory())->createStream($contents),
+			strlen($contents),
+			UPLOAD_ERR_OK,
+			$filename,
+			$mediaType,
+		);
+	}
 
-			public function getStream(): StreamInterface
-			{
-				throw new BadMethodCallException('Not needed for this test.');
+	private function removeDirectory(string $directory): void
+	{
+		if (! is_dir($directory)) {
+			return;
+		}
+		foreach (scandir($directory) ?: [] as $entry) {
+			if ($entry === '.' || $entry === '..') {
+				continue;
 			}
-
-			public function moveTo($targetPath): void
-			{
+			$path = $directory . DIRECTORY_SEPARATOR . $entry;
+			if (is_dir($path) && ! is_link($path)) {
+				$this->removeDirectory($path);
+			} else {
+				@unlink($path);
 			}
-
-			public function getSize(): ?int
-			{
-				return null;
-			}
-
-			public function getError(): int
-			{
-				return UPLOAD_ERR_OK;
-			}
-
-			public function getClientFilename(): ?string
-			{
-				return $this->filename;
-			}
-
-			public function getClientMediaType(): ?string
-			{
-				return $this->mediaType;
-			}
-		};
+		}
+		@rmdir($directory);
 	}
 }
 

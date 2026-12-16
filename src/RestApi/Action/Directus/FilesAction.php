@@ -8,21 +8,19 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\RestApi\Action\RestActionInterface;
-use ON\RestApi\Mutation\FileUploadEventEmitter;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\RegistrySupportTrait;
 use ON\RestApi\Support\RestIdentityResolver;
+use Psr\Http\Message\UploadedFileInterface;
 
 final class FilesAction implements RestActionInterface
 {
 	use RegistrySupportTrait;
-	use WriteInputTrait;
 
 	public function __construct(
 		private Registry $registry,
 		private MutationCoordinator $mutations,
-		private FileUploadEventEmitter $fileUploadEventEmitter,
 		private RestApiConfig $config,
 		private RestIdentityResolver $identity,
 	) {
@@ -41,13 +39,25 @@ final class FilesAction implements RestActionInterface
 		$files = is_array($payload['files'] ?? null) ? $payload['files'] : [];
 		$user = $this->identity->resolve($options);
 
+		if (($files['file'] ?? null) instanceof UploadedFileInterface && ! $collection->hasField('file')) {
+			$uploadFields = [];
+			foreach ($collection->getFields() as $name => $field) {
+				if ($field->metadata('upload') === true) {
+					$uploadFields[] = $name;
+				}
+			}
+			if (count($uploadFields) === 1) {
+				$files[$uploadFields[0]] = $files['file'];
+				unset($files['file']);
+			}
+		}
+
 		$result = $this->mutations->create(
 			$collection,
-			array_replace($body, $files),
-			[],
+			$body,
+			$files,
 			$user,
 			$options['output'],
-			fn (array $input): array => $this->prepareInput($collection, $input),
 			$options['input'],
 		);
 

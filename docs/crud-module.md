@@ -720,69 +720,33 @@ GET    /items/_schema/post        → Get post schema
 
 Same for `category`, `comment`, and every other collection.
 
-## Step 3: Add Events (Optional)
+## Step 3: Add Built-in Behaviors (Optional)
 
-Handle timestamps and file uploads via event listeners:
+Handle timestamps, slugs, and file uploads declaratively using built-in behaviors instead of legacy mutation events:
 
 ```php
-// src/Blog/BlogEventSubscriber.php
+use ON\DataIntegration\Behavior\FileUpload;
+use ON\DataIntegration\Behavior\Slug;
+use ON\DataIntegration\Behavior\Timestamps;
+use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
+use ON\Init\Attribute\On;
 
-use ON\Event\EventSubscriberInterface;
-use ON\RestApi\Event\ItemCreate;
-use ON\RestApi\Event\ItemUpdate;
-use ON\RestApi\Event\FileUpload;
-
-class BlogEventSubscriber implements EventSubscriberInterface
+#[On]
+public function configure(DataDefinitionConfigureEvent $event): void
 {
-    public static function getSubscribedEvents(): array
-    {
-        return [
-            'restapi.item.create' => [0, 'onItemCreate'],
-            'restapi.item.update' => [0, 'onItemUpdate'],
-            'restapi.file.upload' => [0, 'onFileUpload'],
-        ];
-    }
+    $event->hooks->use(Timestamps::class, only: ['post', 'category', 'comment']);
 
-    public function onItemCreate(ItemCreate $event): void
-    {
-        $collection = $event->getCollection()->getName();
-        if (!in_array($collection, ['post', 'category', 'comment'])) {
-            return;
-        }
-
-        $input = $event->getInput();
-        $input['created_at'] = date('Y-m-d H:i:s');
-        $input['updated_at'] = date('Y-m-d H:i:s');
-        $event->setInput($input);
-    }
-
-    public function onItemUpdate(ItemUpdate $event): void
-    {
-        $collection = $event->getCollection()->getName();
-        if (!in_array($collection, ['post', 'category', 'comment'])) {
-            return;
-        }
-
-        $input = $event->getInput();
-        $input['updated_at'] = date('Y-m-d H:i:s');
-        $event->setInput($input);
-    }
-
-    public function onFileUpload(FileUpload $event): void
-    {
-        $file = $event->getFile();
-        $collection = $event->getCollection()->getName();
-        $ext = pathinfo($file->getClientFilename(), PATHINFO_EXTENSION);
-        $name = bin2hex(random_bytes(16)) . '.' . $ext;
-
-        $path = "uploads/{$collection}/{$name}";
-        $file->moveTo("public/{$path}");
-
-        $event->setStoredPath($path);
-        $event->preventDefault();
-    }
+    $event->hooks->collection('post')
+        ->use(Slug::class, ['from' => ['title']])
+        ->use(FileUpload::class, [
+            'field' => 'cover_image',
+            'directory' => 'posts/{Y}/{m}',
+            'allowedMimeTypes' => ['image/*'],
+        ]);
 }
 ```
+
+Ensure `StorageExtension` is registered for `FileUpload`; see [Storage Extension](extensions/storage.md) and [Collection policies and behaviors](collection-policies.md).
 
 ## Step 4: Frontend — Plain JavaScript
 

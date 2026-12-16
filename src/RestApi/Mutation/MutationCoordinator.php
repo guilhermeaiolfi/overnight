@@ -15,7 +15,7 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Key;
-use ON\Data\Mapper\Exception\ConversionException;
+use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\ORM\Persistence\FlushResult;
@@ -73,7 +73,6 @@ final class MutationCoordinator
 	 * @param array<string, mixed> $input
 	 * @param array<string, mixed> $files
 	 * @param class-string $output
-	 * @param (callable(array<string, mixed>): array<string, mixed>)|null $prepare
 	 * @return array<string, mixed>|null
 	 */
 	public function create(
@@ -82,7 +81,6 @@ final class MutationCoordinator
 		array $files = [],
 		mixed $user = null,
 		string $output = PhpRepresentation::class,
-		?callable $prepare = null,
 		string $inputRepresentation = PhpRepresentation::class,
 	): ?array {
 		return $this->write(
@@ -91,7 +89,6 @@ final class MutationCoordinator
 			[['input' => $input, 'files' => $files]],
 			$user,
 			$output,
-			$prepare,
 			$inputRepresentation,
 		)[0] ?? null;
 	}
@@ -100,7 +97,6 @@ final class MutationCoordinator
 	 * @param array<string, mixed> $input
 	 * @param array<string, mixed> $files
 	 * @param class-string $output
-	 * @param (callable(array<string, mixed>): array<string, mixed>)|null $prepare
 	 * @param (callable(CollectionInterface, Key, array<string, mixed>): void)|null $checkPrecondition
 	 * @return array<string, mixed>|null
 	 */
@@ -111,7 +107,6 @@ final class MutationCoordinator
 		array $files = [],
 		mixed $user = null,
 		string $output = PhpRepresentation::class,
-		?callable $prepare = null,
 		string $inputRepresentation = PhpRepresentation::class,
 		?callable $checkPrecondition = null,
 	): ?array {
@@ -121,7 +116,6 @@ final class MutationCoordinator
 			[['identity' => $identity, 'input' => $input, 'files' => $files]],
 			$user,
 			$output,
-			$prepare,
 			$inputRepresentation,
 			$checkPrecondition,
 		)[0] ?? null;
@@ -142,7 +136,6 @@ final class MutationCoordinator
 	/**
 	 * @param list<array<string, mixed>> $inputs
 	 * @param class-string $output
-	 * @param (callable(array<string, mixed>): array<string, mixed>)|null $prepare
 	 * @return list<array<string, mixed>|null>
 	 */
 	public function batchCreate(
@@ -150,18 +143,16 @@ final class MutationCoordinator
 		array $inputs,
 		mixed $user = null,
 		string $output = PhpRepresentation::class,
-		?callable $prepare = null,
 		string $inputRepresentation = PhpRepresentation::class,
 	): array {
 		$items = array_map(static fn (array $input): array => ['input' => $input], $inputs);
 
-		return $this->write(Action::Create, $collection, $items, $user, $output, $prepare, $inputRepresentation);
+		return $this->write(Action::Create, $collection, $items, $user, $output, $inputRepresentation);
 	}
 
 	/**
 	 * @param list<array{identity: Key|string|int, input: array<string, mixed>}> $items
 	 * @param class-string $output
-	 * @param (callable(array<string, mixed>): array<string, mixed>)|null $prepare
 	 * @param (callable(CollectionInterface, Key, array<string, mixed>): void)|null $checkPrecondition
 	 * @return list<array<string, mixed>|null>
 	 */
@@ -170,11 +161,10 @@ final class MutationCoordinator
 		array $items,
 		mixed $user = null,
 		string $output = PhpRepresentation::class,
-		?callable $prepare = null,
 		string $inputRepresentation = PhpRepresentation::class,
 		?callable $checkPrecondition = null,
 	): array {
-		return $this->write(Action::Update, $collection, $items, $user, $output, $prepare, $inputRepresentation, $checkPrecondition);
+		return $this->write(Action::Update, $collection, $items, $user, $output, $inputRepresentation, $checkPrecondition);
 	}
 
 	/**
@@ -293,7 +283,6 @@ final class MutationCoordinator
 	/**
 	 * @param list<array{identity?: Key|string|int, input: array<string, mixed>, files?: array<string, mixed>}> $items
 	 * @param class-string $output
-	 * @param (callable(array<string, mixed>): array<string, mixed>)|null $prepare
 	 * @param (callable(CollectionInterface, Key, array<string, mixed>): void)|null $checkPrecondition
 	 * @return list<array<string, mixed>|null>
 	 */
@@ -303,7 +292,6 @@ final class MutationCoordinator
 		array $items,
 		mixed $user,
 		string $output,
-		?callable $prepare,
 		string $inputRepresentation,
 		?callable $checkPrecondition = null,
 	): array {
@@ -326,7 +314,7 @@ final class MutationCoordinator
 
 			try {
 				$typedScalars = $this->binder->normalizeRootValues($collection, $scalars, $inputRepresentation);
-			} catch (ConversionException $exception) {
+			} catch (MappingException $exception) {
 				throw RestApiError::validationFailed(['_root' => [$exception->getMessage()]]);
 			}
 
@@ -366,7 +354,6 @@ final class MutationCoordinator
 			$prepared,
 			$rootContext,
 			$output,
-			$prepare,
 			$checkPrecondition,
 		): array {
 			$this->binder->resetLookupCache();
@@ -388,9 +375,6 @@ final class MutationCoordinator
 			$touched = [$collection];
 			foreach ($prepared as $entry) {
 				$data = $entry['context']->data;
-				if ($prepare !== null) {
-					$data = $prepare($data);
-				}
 				$mutation = $this->parser->parse($collection, $data);
 				$this->assertVisibleRelations($mutation->relations);
 				$this->collectMutationCollections($mutation->relations, $touched);
@@ -504,6 +488,8 @@ final class MutationCoordinator
 			throw $exception;
 		} catch (ValidationFailedException $exception) {
 			throw RestApiError::validationFailed($exception->getErrors());
+		} catch (MappingException $exception) {
+			throw RestApiError::validationFailed(['_root' => [$exception->getMessage()]]);
 		} catch (Throwable $exception) {
 			throw RestApiError::databaseConstraint($exception, $rootContext->collection) ?? $exception;
 		}

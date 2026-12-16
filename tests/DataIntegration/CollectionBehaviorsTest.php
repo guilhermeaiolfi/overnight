@@ -8,6 +8,7 @@ use Closure;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use LogicException;
+use ON\Application;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\Action;
 use ON\Auth\AllowAllPolicy;
@@ -15,12 +16,17 @@ use ON\Auth\Exception\AccessDeniedException;
 use ON\Auth\TenantResolverInterface;
 use ON\Auth\User\StandardUser;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\ExecutedWrite;
+use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Session;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use function ON\Data\Query\x;
+use ON\Data\Schema\RepresentationFieldSchema;
+use ON\Data\Schema\RepresentationSchema;
 use ON\DataIntegration\Behavior;
 use ON\DataIntegration\Behavior\Auditable;
 use ON\DataIntegration\Behavior\Blameable;
@@ -30,6 +36,7 @@ use ON\DataIntegration\Behavior\SoftDeletePermission;
 use ON\DataIntegration\Behavior\SoftDeletes;
 use ON\DataIntegration\Behavior\TenantScoped;
 use ON\DataIntegration\Behavior\Timestamps;
+use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\DataExtension;
 use ON\DataIntegration\Definition\DefinitionCache;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
@@ -418,6 +425,71 @@ final class CollectionBehaviorsTest extends TestCase
 		$this->assertNull($byTitle['Child Of Trashed']['parent']);
 	}
 
+	public function testGenericBeforeFlushStagesCompanionRecordAndAfterFlushRollbackRunsInReverseOrder(): void
+	{
+		$log = [];
+		$probeA = new FlushLifecycleProbeBehavior('A', $log, createCompanion: true);
+		$probeB = new FlushLifecycleProbeBehavior('B', $log, createCompanion: false);
+
+		$app = $this->bootApp(static function (TestApplicationBuilder $builder) use ($probeA, $probeB): void {
+			$builder->withSqlite()
+				->fake('probe.a', $probeA)
+				->fake('probe.b', $probeB)
+				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+					$registry->collection('companion')->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('tag', 'string')->end();
+
+					$registry->collection('probe_parent')->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('name', 'string')->validation('required')->end()
+						->hasMany('children', 'probe_child')->innerKey('id')->outerKey('parent_id');
+
+					$registry->collection('probe_child')->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('parent_id', 'int')->end()
+						->field('companion_id', 'int')->nullable(true)->end()
+						->field('label', 'string')->validation('required')->end();
+
+					$hooks->collection('probe_parent')->policy(AllowAllPolicy::class);
+					$hooks->collection('probe_child')
+						->policy(AllowAllPolicy::class)
+						->use('probe.a')
+						->use('probe.b');
+				});
+		});
+
+		/** @var RepositoryManager $repo */
+		$repo = $app->service(RepositoryManager::class);
+
+		// 1. Committed nested create: child did not receive handle(), yet beforeFlush staged a companion record.
+		$parent = $repo->create('probe_parent', [
+			'name' => 'Parent 1',
+			'children' => [['label' => 'Child 1']],
+		]);
+		$this->assertNotNull($parent);
+		$childRow = $app->pdo()->query('SELECT companion_id FROM probe_child WHERE id = 1')->fetchColumn();
+		$this->assertSame(1, (int) $childRow);
+		$this->assertSame('Child 1', $app->pdo()->query('SELECT tag FROM companion WHERE id = 1')->fetchColumn());
+		$this->assertSame(['before:A', 'before:B'], $log);
+
+		// 2. Rolled-back nested create (child validation fails): afterFlushRollback runs in reverse order without masking ValidationFailedException.
+		$log = [];
+
+		try {
+			$repo->create('probe_parent', [
+				'name' => 'Parent 2',
+				'children' => [['label' => '']],
+			]);
+			$this->fail('Expected validation failure to roll back flush.');
+		} catch (ValidationFailedException) {
+			// expected
+		}
+
+		$this->assertSame(['before:A', 'before:B', 'rollback:B', 'rollback:A'], $log);
+		$this->assertSame(1, (int) $app->pdo()->query('SELECT COUNT(*) FROM companion')->fetchColumn());
+	}
+
 	private function denied(Closure $call): void
 	{
 		try {
@@ -563,5 +635,71 @@ final class FrozenClock extends Clock
 	public function now(): DateTimeImmutable
 	{
 		return $this->time;
+	}
+}
+
+final class FlushLifecycleProbeBehavior extends Behavior
+{
+	/** @var array<string, string> */
+	private array $companions = [];
+
+	/**
+	 * @param list<string> $log
+	 */
+	public function __construct(
+		private readonly string $name,
+		private array &$log,
+		private readonly bool $createCompanion,
+	) {
+	}
+
+	public function beforeFlush(Session $session, OperationContext $context, array $registrations): void
+	{
+		$this->log[] = 'before:' . $this->name;
+		if (! $this->createCompanion) {
+			return;
+		}
+
+		foreach ($session->getRecords()->getAll() as $record) {
+			$collection = $record->getCollection();
+			if (! isset($registrations[$collection->getName()]) || ! $record->isNew()) {
+				continue;
+			}
+			$companion = $collection->getRegistry()->getCollection('companion');
+			if ($companion === null) {
+				continue;
+			}
+			$row = (object) ['tag' => (string) ($record->getValues()['label'] ?? 'companion')];
+			$schema = new RepresentationSchema($companion);
+			$schema->addField(new RepresentationFieldSchema('id', $companion, 'id'));
+			$schema->addField(new RepresentationFieldSchema('tag', $companion, 'tag'));
+			$session->create($row, $schema);
+			$session->sync($row);
+			$companionRecord = $session->getRepresentations()->get($row)?->getSingleRecord();
+			if ($companionRecord !== null) {
+				$this->companions[$record->getStateHash()] = $companionRecord->getStateHash();
+			}
+		}
+	}
+
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	{
+		if (! $this->createCompanion) {
+			return;
+		}
+		$effect = $draft->get($id);
+		$hash = $effect->record?->getStateHash();
+		if ($hash !== null && isset($this->companions[$hash])) {
+			$target = $draft->getChangeSet()->getRecord($this->companions[$hash]);
+			if ($target !== null) {
+				$draft->replace($id, $effect->withValue('companion_id', $target->getValueRef('id')));
+			}
+		}
+	}
+
+	public function afterFlushRollback(Throwable $exception, OperationContext $context, array $registrations): void
+	{
+		$this->log[] = 'rollback:' . $this->name;
+		$this->companions = [];
 	}
 }

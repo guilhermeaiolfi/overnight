@@ -10,6 +10,7 @@ use Laminas\Diactoros\ServerRequest;
 use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use ON\Auth\AbstractPolicy;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
@@ -18,15 +19,23 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use function ON\Data\Query\x;
 use ON\DataIntegration\Behavior;
+use ON\DataIntegration\Behavior\Clock;
+use ON\DataIntegration\Behavior\FileUpload;
+use ON\DataIntegration\Behavior\Upload\CollectionUploadStrategy;
+use ON\DataIntegration\Container\DataRuntimeProvider;
 use ON\DataIntegration\OperationContext;
-use ON\RestApi\Event\FileUpload;
+use ON\FS\Path;
+use ON\FS\PathRegistry;
 use ON\RestApi\Middleware\RestMiddleware;
 use ON\RestApi\Query\Parser\DirectusQueryParser;
 use ON\RestApi\Query\QueryContext;
 use ON\RestApi\Query\RestConditionTag;
+use ON\Storage\Driver\LocalStorageDriver;
+use ON\Storage\StorageConfig;
+use ON\Storage\StorageManager;
+use ON\Storage\UploadedFileStager;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
@@ -37,6 +46,19 @@ use Tests\ON\RestApi\Support\RestApiTestFixtures;
 final class RestApiMutationSecurityTest extends TestCase
 {
 	use RestApiTestFixtures;
+
+	/** @var list<string> */
+	private array $tempDirs = [];
+
+	protected function tearDown(): void
+	{
+		parent::tearDown();
+
+		foreach ($this->tempDirs as $dir) {
+			$this->removeDirectory($dir);
+		}
+		$this->tempDirs = [];
+	}
 
 	public function testDeniedDeleteReportsErrorAndKeepsTheWholeBatch(): void
 	{
@@ -135,31 +157,22 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testDeniedWritesDoNotRunFrameworkUploadOrPreconditionChecks(): void
 	{
-		[$registry, $database] = $this->assetFixtures();
-		$uploads = 0;
+		[$registry, $database] = $this->assetFixtures(withFileUpload: true);
 		$registry->getCollection('asset')->metadata('overnight.policy', DenyAssetWritesPolicy::class);
-		$dispatcher = new class ($uploads) implements EventDispatcherInterface {
-			public function __construct(private int &$uploads)
-			{
-			}
-
-			public function dispatch(object $event): object
-			{
-				if ($event instanceof FileUpload) {
-					++$this->uploads;
-				}
-
-				return $event;
-			}
-		};
-		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database), eventDispatcher: $dispatcher);
+		$storage = $this->createStorageManager();
+		$runtime = $this->createItems($registry, $database);
+		$middleware = $this->createRestMiddleware(
+			$registry,
+			$runtime,
+			services: $this->fileUploadServices($runtime, $storage),
+		);
 
 		$upload = new UploadedFile((new StreamFactory())->createStream('document'), 8, UPLOAD_ERR_OK, 'document.txt');
 		$request = (new ServerRequest(uri: '/items/asset', method: 'POST', headers: [
 			'Content-Type' => 'multipart/form-data; boundary=sample',
 		]))->withParsedBody(['data' => '{"title":"Document"}'])->withUploadedFiles(['file_id' => $upload]);
 		$this->assertSame(401, $this->respond($middleware, $request)->getStatusCode());
-		$this->assertSame(0, $uploads);
+		$this->assertSame([], $storage->listContents());
 
 		$request = new ServerRequest(uri: '/items/asset/27', method: 'PATCH', headers: ['If-Match' => 'W/"previous"']);
 		$this->assertSame(401, $this->respond($middleware, $request)->getStatusCode());
@@ -167,18 +180,14 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testRawMultipartPatchPreservesJsonFieldsAndUploadedFiles(): void
 	{
-		[$registry, $database] = $this->assetFixtures();
-		$dispatcher = new class () implements EventDispatcherInterface {
-			public function dispatch(object $event): object
-			{
-				if ($event instanceof FileUpload) {
-					$event->setStoredValue(42);
-				}
-
-				return $event;
-			}
-		};
-		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database), eventDispatcher: $dispatcher);
+		[$registry, $database] = $this->assetFixtures(withFileUpload: true);
+		$storage = $this->createStorageManager();
+		$runtime = $this->createItems($registry, $database);
+		$middleware = $this->createRestMiddleware(
+			$registry,
+			$runtime,
+			services: $this->fileUploadServices($runtime, $storage),
+		);
 		$multipart = "--sample\r\n"
 			. "Content-Disposition: form-data; name=\"data\"\r\n\r\n"
 			. "{\"title\":\"Updated\",\"id\":99}\r\n"
@@ -193,7 +202,11 @@ final class RestApiMutationSecurityTest extends TestCase
 		$response = $this->respond($middleware, $request);
 
 		$this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
-		$this->assertSame(['id' => 1, 'title' => 'Updated', 'file_id' => 42], $this->bodyOf($response)['data']);
+		$this->assertSame(['id' => 1, 'title' => 'Updated', 'file_id' => 1], $this->bodyOf($response)['data']);
+
+		$diskKey = $database->pdo()->query('SELECT filename_disk FROM files WHERE id = 1')->fetchColumn();
+		$this->assertIsString($diskKey);
+		$this->assertSame('document', $storage->get($diskKey));
 	}
 
 	public function testStandaloneMiddlewareChecksItsPathAndDoesNotReadGetBodies(): void
@@ -419,16 +432,36 @@ final class RestApiMutationSecurityTest extends TestCase
 		$this->assertSame([], $posts->getConditions());
 	}
 
-	private function assetFixtures(): array
+	private function assetFixtures(bool $withFileUpload = false): array
 	{
 		$registry = new Registry();
-		$registry->collection('asset')
+		if ($withFileUpload) {
+			$registry->collection('files')
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('storage', 'string')->maxLength(64)->nullable(false)->end()
+				->field('filename_disk', 'string')->maxLength(255)->nullable(false)->end()
+				->field('filename_download', 'string')->maxLength(255)->nullable(true)->end()
+				->field('title', 'string')->maxLength(255)->nullable(true)->end()
+				->field('type', 'string')->maxLength(128)->nullable(true)->end()
+				->field('filesize', 'int')->nullable(true)->end()
+				->field('uploaded_on', 'datetime')->nullable(true)->end();
+		}
+		$asset = $registry->collection('asset')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end()
-			->field('file_id', 'upload')->end()
-			->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('asset_id')->end()
-			->end();
+			->field('file_id', 'int')->nullable(true)->end()
+			->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('asset_id')->end();
+		if ($withFileUpload) {
+			$asset->getField('file_id')->metadata('upload', true);
+			$asset->metadata('overnight.behaviors', [
+				FileUpload::class => [
+					'field' => 'file_id',
+					'targetCollection' => 'files',
+				],
+			]);
+		}
 		$registry->collection('attachment')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -436,7 +469,7 @@ final class RestApiMutationSecurityTest extends TestCase
 			->field('title', 'string')->validation('required')->end()
 			->end();
 
-		$database = new PdoSqliteTestDatabase([
+		$tables = [
 			'asset' => [
 				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'title' => 'TEXT NOT NULL UNIQUE', 'file_id' => 'INTEGER'],
 				'rows' => [['id' => 1, 'title' => 'Original', 'file_id' => null]],
@@ -445,9 +478,71 @@ final class RestApiMutationSecurityTest extends TestCase
 				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'asset_id' => 'INTEGER NOT NULL', 'title' => 'TEXT NOT NULL'],
 				'rows' => [],
 			],
-		]);
+		];
+		if ($withFileUpload) {
+			$tables['files'] = [
+				'columns' => [
+					'id' => 'INTEGER PRIMARY KEY',
+					'storage' => 'TEXT NOT NULL',
+					'filename_disk' => 'TEXT NOT NULL',
+					'filename_download' => 'TEXT',
+					'title' => 'TEXT',
+					'type' => 'TEXT',
+					'filesize' => 'INTEGER',
+					'uploaded_on' => 'TEXT',
+				],
+				'rows' => [],
+			];
+		}
+
+		$database = new PdoSqliteTestDatabase($tables);
 
 		return [$registry, $database];
+	}
+
+	private function createStorageManager(): StorageManager
+	{
+		$dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'overnight-security-storage-' . bin2hex(random_bytes(8));
+		$this->tempDirs[] = $dir;
+		$config = (new StorageConfig())->addDisk('local', new LocalStorageDriver(Path::from($dir)));
+
+		return new StorageManager($config, new PathRegistry(['project' => $dir]));
+	}
+
+	/**
+	 * @return array<string, object>
+	 */
+	private function fileUploadServices(DataRuntime $runtime, StorageManager $storage): array
+	{
+		$runtimeContainer = $this->createServiceContainer([DataRuntime::class => $runtime]);
+		$runtimeProvider = new DataRuntimeProvider($runtimeContainer);
+		$stager = new UploadedFileStager($storage);
+		$strategyContainer = $this->createServiceContainer([
+			CollectionUploadStrategy::class => new CollectionUploadStrategy($storage, $runtimeProvider),
+		]);
+
+		return [
+			FileUpload::class => new FileUpload($stager, $runtimeProvider, new Clock(), $strategyContainer),
+		];
+	}
+
+	private function removeDirectory(string $directory): void
+	{
+		if (! is_dir($directory)) {
+			return;
+		}
+		foreach (scandir($directory) ?: [] as $entry) {
+			if ($entry === '.' || $entry === '..') {
+				continue;
+			}
+			$path = $directory . DIRECTORY_SEPARATOR . $entry;
+			if (is_dir($path) && ! is_link($path)) {
+				$this->removeDirectory($path);
+			} else {
+				@unlink($path);
+			}
+		}
+		@rmdir($directory);
 	}
 
 	private function respond(RestMiddleware $middleware, ServerRequestInterface $request): ResponseInterface

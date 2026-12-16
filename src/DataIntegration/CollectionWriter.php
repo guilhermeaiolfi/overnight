@@ -67,12 +67,21 @@ final readonly class CollectionWriter
 			? $this->validate->wrapTransformer($hooks, $prepareValues, $mapException)
 			: $hooks;
 
-		$result = $session->flush(
-			transformer: $transformer,
-			beforeCommit: function (FlushResult $flushResult) use ($prepareValues, $mapException): void {
-				$this->validate->validateFlushResult($flushResult, $prepareValues, $mapException);
-			},
-		);
+		try {
+			$session->sync();
+			$hooks->beforeFlush($session);
+
+			$result = $session->flush(
+				transformer: $transformer,
+				beforeCommit: function (FlushResult $flushResult) use ($prepareValues, $mapException): void {
+					$this->validate->validateFlushResult($flushResult, $prepareValues, $mapException);
+				},
+			);
+		} catch (Throwable $exception) {
+			$hooks->afterRollback($exception);
+
+			throw $exception;
+		}
 
 		$hooks->afterCommit($result);
 

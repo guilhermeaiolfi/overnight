@@ -48,6 +48,12 @@ final class MutationArchitectureGuardTest extends TestCase
 		'ON\\DataIntegration\\Behavior\\Blameable',
 		'ON\\DataIntegration\\Behavior\\Slug',
 		'ON\\DataIntegration\\Behavior\\Auditable',
+		'ON\\DataIntegration\\Behavior\\FileUpload',
+		'ON\\DataIntegration\\Behavior\\Upload\\',
+		'ON\\Storage\\',
+		'ON\\RestApi\\Event\\FileUpload',
+		'ON\\RestApi\\Mutation\\FileUploadEventEmitter',
+		'ON\\RestApi\\Container\\FileUploadEventEmitterFactory',
 		'CycleRecordCommitter',
 		'RecordCommitterInterface',
 		'PivotInsertCommand',
@@ -108,6 +114,9 @@ final class MutationArchitectureGuardTest extends TestCase
 	{
 		$root = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'RestApi';
 		$forbiddenPaths = [
+			'Event/FileUpload.php',
+			'Mutation/FileUploadEventEmitter.php',
+			'Container/FileUploadEventEmitterFactory.php',
 			'Mutation/MutationQueue.php',
 			'Mutation/MutationNode.php',
 			'Mutation/ValueRef.php',

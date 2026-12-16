@@ -10,8 +10,10 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
+use ON\Data\ORM\Session;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
+use Throwable;
 use UnitEnum;
 
 /** Handlers are shared. Keep operation state on the stack. */
@@ -42,6 +44,15 @@ abstract class Behavior
 		return $this->scope($context->user, $scope, $options);
 	}
 
+	/**
+	 * Runs once per participating behavior right before Session::flush(), after staged changes are synced.
+	 *
+	 * @param array<string, array<string, mixed>> $registrations
+	 */
+	public function beforeFlush(Session $session, OperationContext $context, array $registrations): void
+	{
+	}
+
 	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
 	}
@@ -57,6 +68,15 @@ abstract class Behavior
 	 * @param array<string, array<string, mixed>> $registrations
 	 */
 	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $registrations): void
+	{
+	}
+
+	/**
+	 * Runs once per participating behavior in reverse order when a flush fails or rolls back.
+	 *
+	 * @param array<string, array<string, mixed>> $registrations
+	 */
+	public function afterFlushRollback(Throwable $exception, OperationContext $context, array $registrations): void
 	{
 	}
 }

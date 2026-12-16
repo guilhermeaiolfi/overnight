@@ -9,7 +9,6 @@ use ON\Data\Definition\Registry;
 use ON\Data\Key;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\RestApi\Action\RestActionInterface;
-use ON\RestApi\Mutation\FileUploadEventEmitter;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\ETagTrait;
@@ -27,8 +26,6 @@ final class UpdateAction implements RestActionInterface
 		private Registry $registry,
 		private MutationCoordinator $mutations,
 		private RestApiConfig $config,
-		// Required (no `= null`): PHP-DI skips optional deps and would leave uploads unconverted.
-		private FileUploadEventEmitter $fileUploadEventEmitter,
 		private RestIdentityResolver $identity,
 	) {
 	}
@@ -48,7 +45,6 @@ final class UpdateAction implements RestActionInterface
 		$ifMatch = $this->getIfMatch($headers);
 		$user = $this->identity->resolve($options);
 
-		$prepare = fn (array $input): array => $this->prepareInput($collection, $input);
 		$checkPrecondition = function (CollectionInterface $col, Key $key, array $row) use ($ifMatch): void {
 			$this->checkIfMatchRow($col, $row, $ifMatch);
 		};
@@ -60,7 +56,6 @@ final class UpdateAction implements RestActionInterface
 			$files,
 			$user,
 			$options['output'],
-			$prepare,
 			$options['input'],
 			$checkPrecondition,
 		);

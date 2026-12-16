@@ -19,13 +19,11 @@ use ON\RestApi\Action\RestActionRouter;
 use ON\RestApi\Addon\RestApiAddonInterface;
 use ON\RestApi\Addon\SchemaAddon;
 use ON\RestApi\Container\DirectusQueryParserFactory;
-use ON\RestApi\Container\FileUploadEventEmitterFactory;
 use ON\RestApi\Container\MutationCoordinatorFactory;
 use ON\RestApi\Container\RestApiExecutorFactory;
 use ON\RestApi\Container\RestIdentityResolverFactory;
 use ON\RestApi\Event\RestApiActivatedEvent;
 use ON\RestApi\Middleware\RestMiddleware;
-use ON\RestApi\Mutation\FileUploadEventEmitter;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Query\Parser\DirectusQueryParser;
 use ON\RestApi\Query\Parser\QueryParserInterface;
@@ -51,7 +49,6 @@ class RestApiExtension extends AbstractExtension
 	public function onContainerConfigure(ContainerConfigureEvent $event): void
 	{
 		$event->containerConfig->addFactories([
-			FileUploadEventEmitter::class => FileUploadEventEmitterFactory::class,
 			MutationCoordinator::class => MutationCoordinatorFactory::class,
 			DirectusQueryParser::class => DirectusQueryParserFactory::class,
 			RestApiExecutor::class => RestApiExecutorFactory::class,

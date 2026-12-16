@@ -19,6 +19,7 @@ A modern PHP framework with PSR-7/PSR-15 compliance, dependency injection, and p
 - **Rate Limiting** - Built-in rate limit support
 - **Maintenance Mode** - Built-in maintenance mode
 - **Image Processing** - Image manipulation support
+- **Storage** - DB-agnostic `ON\Storage` disks, `LocalStorageDriver`, and optional Flysystem v3 adapter
 
 ## Quick Start
 
@@ -150,6 +151,7 @@ class HelloPage
 - [GraphQL](extensions/graphql.md) - Auto-generated GraphQL API
 - [REST API](extensions/rest-api.md) - Auto-generated REST endpoints
 - [Image Processing](extensions/image.md) - Image manipulation
+- [Storage](extensions/storage.md) - DB-agnostic storage disks, path safety & Flysystem adapter
 - [Auto-Wiring](extensions/auto-wiring.md) - Automatic extension discovery
 - [Maintenance](extensions/maintenance.md) - Maintenance mode
 - [Discovery](extensions/discovery.md) - Class discovery via attributes
@@ -200,6 +202,7 @@ src/
 ├── RestApi/                 # Auto-generated REST API endpoints
 ├── Router/                  # Routing system (FastRoute)
 ├── Session/                 # Session handling
+├── Storage/                 # DB-agnostic storage (StorageManager, LocalStorageDriver, optional Flysystem)
 ├── Swoole/                  # Swoole integration
 ├── Translation/             # i18n support
 ├── Validation/              # Collection validation (somnambulist/validation)

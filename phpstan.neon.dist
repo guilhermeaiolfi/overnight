@@ -8,5 +8,6 @@ parameters:
 			# These optional integrations need dependencies absent from the default install.
 			- src/Image
 			- src/Swoole
+			- src/Storage/Driver/FlysystemStorageDriver.php
 			# Public trait with no internal consumers yet.
 			- src/Common/AttributesTrait.php

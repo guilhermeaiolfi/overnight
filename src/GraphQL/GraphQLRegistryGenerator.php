@@ -21,6 +21,8 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Mapper\StorageType;
+use ON\Data\Mapper\StorageTypeKind;
 use ON\DataIntegration\BehaviorResolver;
 use ON\DataIntegration\OperationContext;
 use ON\GraphQL\Error\GraphQLUserError;
@@ -162,7 +164,7 @@ class GraphQLRegistryGenerator
 
 	protected function convertField(FieldInterface $field): array
 	{
-		$graphqlType = $this->mapOrmTypeToGraphQL($field);
+		$graphqlType = $this->mapOrmTypeToGraphQL($field, forInput: false);
 
 		$overrideType = $field->metadata('gql::type');
 		if ($overrideType !== null) {
@@ -264,10 +266,33 @@ class GraphQLRegistryGenerator
 		};
 	}
 
-	protected function mapOrmTypeToGraphQL(FieldInterface $field): Type|string
+	protected function mapOrmTypeToGraphQL(FieldInterface $field, bool $forInput = false): Type|string
 	{
 		$type = $field->getType();
 		$isNonNull = ! $field->isNullable();
+
+		if ($forInput) {
+			$inputOverride = $field->metadata('gql::inputType');
+			if ($inputOverride !== null) {
+				if ($inputOverride === 'Upload') {
+					$graphqlType = self::$uploadType ??= new UploadType();
+				} else {
+					$graphqlType = $inputOverride;
+				}
+				if ($graphqlType instanceof UploadType) {
+					$this->types['Upload'] = $graphqlType;
+				}
+
+				return $isNonNull && ! is_string($graphqlType) ? Type::nonNull($graphqlType) : $graphqlType;
+			}
+
+			if ($field->metadata('upload') === true || in_array($type, ['file', 'image', 'upload'], true)) {
+				$graphqlType = self::$uploadType ??= new UploadType();
+				$this->types['Upload'] = $graphqlType;
+
+				return $isNonNull ? Type::nonNull($graphqlType) : $graphqlType;
+			}
+		}
 
 		$enumValues = $field->metadata('enum');
 		if (is_array($enumValues)) {
@@ -280,7 +305,7 @@ class GraphQLRegistryGenerator
 				'float', 'double', 'decimal' => Type::float(),
 				'datetime', 'date', 'time', 'timestamp' => Type::string(),
 				'id', 'uuid' => Type::id(),
-				'file', 'image', 'upload' => self::$uploadType ??= new UploadType(),
+				'file', 'image', 'upload' => $this->mapStorageTypeToGraphQL($field->getDataType()),
 				default => Type::string(),
 			};
 		}
@@ -290,6 +315,31 @@ class GraphQLRegistryGenerator
 		}
 
 		return $graphqlType;
+	}
+
+	private function mapStorageTypeToGraphQL(StorageType|string|null $dataType): Type
+	{
+		if ($dataType instanceof StorageType) {
+			return match ($dataType->kind) {
+				StorageTypeKind::INT, StorageTypeKind::BIGINT => Type::int(),
+				StorageTypeKind::FLOAT, StorageTypeKind::DECIMAL => Type::float(),
+				StorageTypeKind::BOOL => Type::boolean(),
+				StorageTypeKind::UUID => Type::id(),
+				default => Type::string(),
+			};
+		}
+
+		if (is_string($dataType)) {
+			return match (strtolower($dataType)) {
+				'int', 'integer', 'smallint', 'bigint' => Type::int(),
+				'float', 'double', 'decimal' => Type::float(),
+				'bool', 'boolean' => Type::boolean(),
+				'id', 'uuid' => Type::id(),
+				default => Type::string(),
+			};
+		}
+
+		return Type::string();
 	}
 
 	/**
@@ -511,7 +561,7 @@ class GraphQLRegistryGenerator
 			if ($field->isPrimaryKey() || $field->isHidden()) {
 				continue;
 			}
-			$fieldType = $this->mapOrmTypeToGraphQL($field);
+			$fieldType = $this->mapOrmTypeToGraphQL($field, forInput: true);
 			// Input scalar fields are nullable so behavior-populated columns, defaults,
 			// generators, BelongsTo FKs, and CollectionValidator rules run consistently.
 			if ($fieldType instanceof NonNull) {
@@ -663,7 +713,7 @@ class GraphQLRegistryGenerator
 			if ($field->isHidden()) {
 				continue;
 			}
-			$baseType = $this->mapOrmTypeToGraphQL($field);
+			$baseType = $this->mapOrmTypeToGraphQL($field, forInput: false);
 			if (is_string($baseType)) {
 				$baseType = Type::string();
 			} elseif ($baseType instanceof NonNull) {
@@ -705,7 +755,7 @@ class GraphQLRegistryGenerator
 			if ($field->isPrimaryKey() || $field->isHidden()) {
 				continue;
 			}
-			$fieldType = $this->mapOrmTypeToGraphQL($field);
+			$fieldType = $this->mapOrmTypeToGraphQL($field, forInput: true);
 			if ($fieldType instanceof NonNull) {
 				$fieldType = $fieldType->getWrappedType();
 			}
