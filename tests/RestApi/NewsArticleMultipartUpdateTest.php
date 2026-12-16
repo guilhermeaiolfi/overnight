@@ -9,12 +9,11 @@ use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use ON\Application;
 use ON\Auth\AllowAllPolicy;
-use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\DataIntegration\Behavior;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\OperationContext;
 use ON\Storage\StorageExtension;
 use ON\Storage\StorageManager;
@@ -263,8 +262,10 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 						'local' => ['driver' => 'local', 'root' => $storageDir],
 					],
 				])
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('news_article')
+						->policy(AllowAllPolicy::class)
+						->use(NewsArticleStampBehavior::class)
 						->primaryKey('id')
 						->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 						->field('title', 'string')->type('string')->nullable(false)->end()
@@ -274,6 +275,15 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 						->hasMany('images', 'news_article_file')->innerKey('id')->outerKey('news_id')->exclusive(true)->end();
 
 					$registry->collection('news_article_file')
+						->policy(AllowAllPolicy::class)
+						->use(FileUpload::class, [
+							'field' => 'file_id',
+							'targetCollection' => 'files',
+							'createTarget' => true,
+							'targetPolicy' => AllowAllPolicy::class,
+							'directory' => 'news',
+						])
+						->use(NewsArticleImageBehavior::class)
 						->primaryKey('id')
 						->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 						->field('news_id', 'int')->type('int')->nullable(false)->end()
@@ -283,20 +293,6 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 						->field('alt_text', 'string')->type('string')->nullable(true)->end()
 						->field('caption', 'text')->type('text')->nullable(true)->end()
 						->field('createdon', 'datetime')->type('datetime')->nullable(false)->end();
-
-					$hooks->collection('news_article')
-						->policy(AllowAllPolicy::class)
-						->use(NewsArticleStampBehavior::class);
-					$hooks->collection('news_article_file')
-						->policy(AllowAllPolicy::class)
-						->use(FileUpload::class, [
-							'field' => 'file_id',
-							'targetCollection' => 'files',
-							'createTarget' => true,
-							'targetPolicy' => AllowAllPolicy::class,
-							'directory' => 'news',
-						])
-						->use(NewsArticleImageBehavior::class);
 				});
 		});
 

@@ -18,6 +18,7 @@ use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\DataIntegration\Behavior\FileUpload;
 use ON\DataIntegration\Container\DataRuntimeProvider;
+use ON\DataIntegration\Definition\Collection as ManagedCollection;
 use ON\DataIntegration\OperationContext;
 use ON\Storage\StagedUpload;
 use ON\Storage\StorageManager;
@@ -358,10 +359,6 @@ class CollectionUploadStrategy extends AbstractUploadStrategy
 			->field('filesize', 'int')->nullable(true)->end()
 			->field('uploaded_on', 'datetime')->nullable(true)->end();
 
-		if ($targetPolicy !== null) {
-			$target->metadata('overnight.policy', $targetPolicy);
-		}
-
 		$targetUploadOptions = array_replace(
 			[
 				'field' => 'filename_disk',
@@ -378,7 +375,18 @@ class CollectionUploadStrategy extends AbstractUploadStrategy
 			],
 			is_array($options->raw['targetUploadOptions'] ?? null) ? $options->raw['targetUploadOptions'] : [],
 		);
-		$target->metadata('overnight.behaviors', [FileUpload::class => $targetUploadOptions]);
+
+		if ($target instanceof ManagedCollection) {
+			if ($targetPolicy !== null) {
+				$target->policy($targetPolicy);
+			}
+			$target->use(FileUpload::class, $targetUploadOptions);
+		} else {
+			if ($targetPolicy !== null) {
+				$target->metadata('overnight.policy', $targetPolicy);
+			}
+			$target->metadata('overnight.behaviors', [FileUpload::class => $targetUploadOptions]);
+		}
 
 		return $target;
 	}

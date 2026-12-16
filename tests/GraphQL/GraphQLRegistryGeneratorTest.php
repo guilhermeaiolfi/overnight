@@ -12,10 +12,9 @@ use ON\Auth\AllowAllPolicy;
 use ON\Auth\PolicyGate;
 use ON\Auth\PolicyResolver;
 use ON\Auth\User\StandardUser;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\OperationContext;
 use ON\GraphQL\CachedGraphQLRegistryGenerator;
 use ON\GraphQL\GraphQLRegistryGenerator;
@@ -518,9 +517,8 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 
 		// User has AllowAllPolicy, profile has NO policy (default-deny).
 		$container = $this->createTestContainer();
-		$hooks = new BehaviorCompiler();
-		$hooks->collection('user')->policy(AllowAllPolicy::class);
-		$hooks->compile($this->registry, $container);
+		$this->registry->collection('user')->policy(AllowAllPolicy::class);
+		$this->registry->compile($container);
 
 		$policies = new PolicyResolver($container);
 		$generator = new GraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies);
@@ -608,10 +606,9 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		};
 
 		$container = $this->createTestContainer([$postPolicy::class => $postPolicy]);
-		$hooks = new BehaviorCompiler();
-		$hooks->collection('user')->policy(AllowAllPolicy::class);
-		$hooks->collection('post')->policy($postPolicy::class);
-		$hooks->compile($this->registry, $container);
+		$this->registry->collection('user')->policy(AllowAllPolicy::class);
+		$this->registry->collection('post')->policy($postPolicy::class);
+		$this->registry->compile($container);
 
 		$schema = $this->createGenerator(
 			$this->registry,
@@ -643,10 +640,9 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		});
 
 		$container = $this->createTestContainer();
-		$hooks = new BehaviorCompiler();
-		$hooks->collection('user')->policy(AllowAllPolicy::class);
+		$this->registry->collection('user')->policy(AllowAllPolicy::class);
 		// post has no policy -> denied!
-		$hooks->compile($this->registry, $container);
+		$this->registry->compile($container);
 
 		$policies = new PolicyResolver($container);
 		$schema = (new GraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies))->generate();

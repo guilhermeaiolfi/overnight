@@ -16,7 +16,6 @@ use ON\Auth\Exception\AccessDeniedException;
 use ON\Auth\TenantResolverInterface;
 use ON\Auth\User\StandardUser;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffectOperation;
@@ -36,9 +35,9 @@ use ON\DataIntegration\Behavior\SoftDeletePermission;
 use ON\DataIntegration\Behavior\SoftDeletes;
 use ON\DataIntegration\Behavior\TenantScoped;
 use ON\DataIntegration\Behavior\Timestamps;
-use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\DataExtension;
 use ON\DataIntegration\Definition\DefinitionCache;
+use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\DataIntegration\OperationContext;
 use ON\DataIntegration\RepositoryManager;
@@ -435,27 +434,27 @@ final class CollectionBehaviorsTest extends TestCase
 			$builder->withSqlite()
 				->fake('probe.a', $probeA)
 				->fake('probe.b', $probeB)
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('companion')->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('tag', 'string')->end();
 
-					$registry->collection('probe_parent')->primaryKey('id')
+					$registry->collection('probe_parent')
+						->policy(AllowAllPolicy::class)
+						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('name', 'string')->validation('required')->end()
 						->hasMany('children', 'probe_child')->innerKey('id')->outerKey('parent_id');
 
-					$registry->collection('probe_child')->primaryKey('id')
+					$registry->collection('probe_child')
+						->policy(AllowAllPolicy::class)
+						->use('probe.a')
+						->use('probe.b')
+						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('parent_id', 'int')->end()
 						->field('companion_id', 'int')->nullable(true)->end()
 						->field('label', 'string')->validation('required')->end();
-
-					$hooks->collection('probe_parent')->policy(AllowAllPolicy::class);
-					$hooks->collection('probe_child')
-						->policy(AllowAllPolicy::class)
-						->use('probe.a')
-						->use('probe.b');
 				});
 		});
 
@@ -506,12 +505,13 @@ final class BehaviorDefinitions extends AbstractExtension
 	#[On]
 	public function configure(DataDefinitionConfigureEvent $event): void
 	{
-		$event->hooks->collection('plain')->use(PreviewBehavior::class, ['enabled' => true]);
+		$event->registry->collection('plain')->use(PreviewBehavior::class, ['enabled' => true]);
 		foreach (['plain', 'posts', 'comments', 'notes'] as $name) {
-			$event->registry->collection($name)->primaryKey('id')
+			$event->registry->collection($name)
+				->policy(AllowAllPolicy::class)
+				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('title', 'string')->validation('required')->end();
-			$event->hooks->collection($name)->policy(AllowAllPolicy::class);
 		}
 		$event->registry->collection('posts')
 			->field('parent_id', 'int')->nullable(true)->end()
@@ -520,15 +520,15 @@ final class BehaviorDefinitions extends AbstractExtension
 		$event->registry->collection('comments')->field('post_id', 'int')->end()
 			->belongsTo('post', 'posts')->innerKey('post_id')->outerKey('id')->foreignKey(false);
 		$event->registry->collection('notes')->field('section', 'string')->nullable(true);
-		$event->hooks->use(TenantScoped::class, only: ['posts', 'comments']);
-		$event->hooks->use(SoftDeletes::class, only: ['posts', 'comments']);
-		$event->hooks->use(Timestamps::class, except: ['plain']);
-		$event->hooks->use(Blameable::class, except: ['plain']);
-		$event->hooks->use(Slug::class, ['uniqueBy' => 'tenant_id'], except: ['plain']);
-		$event->hooks->use(Auditable::class, except: ['plain']);
-		$event->hooks->collection('posts')->policy(TrashPolicy::class)->use(Auditable::class, ['failSilently' => false]);
-		$event->hooks->collection('comments')->policy(TrashPolicy::class);
-		$event->hooks->collection('notes')->use(Slug::class, ['from' => ['section', 'title'], 'field' => 'path']);
+		$event->registry->use(TenantScoped::class, only: ['posts', 'comments']);
+		$event->registry->use(SoftDeletes::class, only: ['posts', 'comments']);
+		$event->registry->use(Timestamps::class, except: ['plain']);
+		$event->registry->use(Blameable::class, except: ['plain']);
+		$event->registry->use(Slug::class, ['uniqueBy' => 'tenant_id'], except: ['plain']);
+		$event->registry->use(Auditable::class, except: ['plain']);
+		$event->registry->collection('posts')->policy(TrashPolicy::class)->use(Auditable::class, ['failSilently' => false]);
+		$event->registry->collection('comments')->policy(TrashPolicy::class);
+		$event->registry->collection('notes')->use(Slug::class, ['from' => ['section', 'title'], 'field' => 'path']);
 	}
 }
 

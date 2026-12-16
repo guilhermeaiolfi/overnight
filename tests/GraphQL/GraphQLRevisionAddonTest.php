@@ -9,13 +9,12 @@ use ON\Auth\AllowAllPolicy;
 use ON\Auth\PolicyGate;
 use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\DataIntegration\Behavior\Clock;
 use ON\DataIntegration\Behavior\SoftDeletePermission;
 use ON\DataIntegration\Behavior\SoftDeletes;
-use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\BehaviorResolver;
+use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\ExecutedWriteValidator;
 use ON\DataIntegration\QueryScopePlanner;
 use ON\DataIntegration\RepositoryManager;
@@ -108,13 +107,12 @@ final class GraphQLRevisionAddonTest extends TestCase
 		];
 		$container = $this->createTestContainer($services);
 
-		$hooks = new BehaviorCompiler();
-		$hooks->use(RevisionAddon::class);
+		$registry->use(RevisionAddon::class);
 		foreach (['author', 'post', 'comment', 'tag', 'post_tag'] as $name) {
-			$hooks->collection($name)->policy(AllowAllPolicy::class);
+			$registry->collection($name)->policy(AllowAllPolicy::class);
 		}
-		$hooks->collection('post')->use(SoftDeletes::class);
-		$hooks->compile($registry, $container);
+		$registry->collection('post')->use(SoftDeletes::class);
+		$registry->compile($container);
 
 		$generator = $this->createGenerator($registry, $db, services: $services, allowAllByDefault: false);
 		$generator->addPermissionOperation('restore', SoftDeletePermission::Restore);

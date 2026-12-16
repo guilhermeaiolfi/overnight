@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\DataIntegration\Definition;
 
 use ON\Application;
-use ON\Data\Definition\Registry;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use Psr\Container\ContainerInterface;
 
@@ -36,7 +35,7 @@ final class DefinitionRegistryProvider
 		$registry = new Registry();
 		$event = new DataDefinitionConfigureEvent($registry);
 		$container->get(Application::class)->init()->emit($event);
-		$event->hooks->compile($registry, $container);
+		$registry->compile($container);
 
 		$definitions = $registry->all();
 		$cache?->write($definitions);

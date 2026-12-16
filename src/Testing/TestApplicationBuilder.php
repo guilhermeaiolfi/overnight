@@ -18,9 +18,8 @@ use ON\Auth\AuthExtension;
 use ON\Config\ConfigExtension;
 use ON\Console\ConsoleExtension;
 use ON\Container\ContainerExtension;
-use ON\Data\Definition\Registry;
-use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\DataExtension;
+use ON\DataIntegration\Definition\Registry;
 use ON\DB\DatabaseExtension;
 use ON\Event\EventsExtension;
 use ON\Extension\ExtensionInterface;
@@ -53,7 +52,7 @@ final class TestApplicationBuilder
 	/** @var list<callable(ConfigExtension, Application): void> */
 	private array $configCallbacks = [];
 
-	/** @var list<callable(Registry, Application, BehaviorCompiler): void> */
+	/** @var list<callable(Registry, Application): void> */
 	private array $collectionCallbacks = [];
 
 	/** @var list<callable(RouterExtension, Application): void> */
@@ -195,7 +194,7 @@ final class TestApplicationBuilder
 	}
 
 	/**
-	 * @param callable(Registry, Application, BehaviorCompiler): void $callback
+	 * @param callable(Registry, Application): void $callback
 	 */
 	public function withCollections(callable $callback): self
 	{

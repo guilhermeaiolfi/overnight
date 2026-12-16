@@ -7,9 +7,8 @@ namespace Tests\ON\Testing;
 use ON\Application;
 use ON\Auth\AllowAllPolicy;
 use ON\Auth\User\StandardUser;
-use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\PersistenceException;
-use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\Definition\Registry;
 use ON\Event\EventDispatcher;
 use ON\Event\EventsExtension;
 use ON\Event\NamedEvent;
@@ -302,14 +301,16 @@ final class RestApiAndGraphQLTest extends TestCase
 			$builder
 				->with(RestApiPreset::class)
 				->with(GraphQLPreset::class)
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('author')
+						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('name', 'string')->validation('required')->end()
 						->end();
 
 					$registry->collection('post')
+						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('title', 'string')->validation('required|min:2')->end()
@@ -323,9 +324,6 @@ final class RestApiAndGraphQLTest extends TestCase
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('body', 'string')->end()
 						->end();
-
-					$hooks->collection('author')->policy(AllowAllPolicy::class);
-					$hooks->collection('post')->policy(AllowAllPolicy::class);
 				});
 		});
 	}

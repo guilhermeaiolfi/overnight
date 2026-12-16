@@ -13,9 +13,8 @@ use ON\Application;
 use ON\Auth\AbstractPolicy;
 use ON\Auth\AllowAllPolicy;
 use ON\Auth\User\StandardUser;
-use ON\Data\Definition\Registry;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\OperationContext;
 use ON\RestApi\Action\RestActionRouter;
 use ON\RestApi\Middleware\RestMiddleware;
@@ -51,14 +50,14 @@ final class RestMiddlewareTest extends TestCase
 
 	public function testListFieldsCanComeFromUriQueryString(): void
 	{
-		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+		$this->bootRestApp(static function (Registry $registry, Application $app): void {
 			$registry->collection('user')
+				->policy(AllowAllPolicy::class)
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('name', 'string')->end()
 				->field('email', 'string')->end()
 				->field('password', 'string')->hidden(true)->end();
-			$hooks->collection('user')->policy(AllowAllPolicy::class);
 		});
 		$this->fixtures()->create('user', ['name' => 'Ada', 'email' => 'ada@example.test', 'password' => 'fixture-password']);
 
@@ -135,19 +134,8 @@ final class RestMiddlewareTest extends TestCase
 
 	public function testDirectusFilesEndpointStoresFileAndPopulatesMetadata(): void
 	{
-		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+		$this->bootRestApp(static function (Registry $registry, Application $app): void {
 			$registry->collection('files')
-				->primaryKey('id')
-				->field('id', 'int')->autoIncrement(true)->end()
-				->field('storage', 'string')->maxLength(64)->nullable(false)->end()
-				->field('filename_disk', 'string')->maxLength(255)->nullable(false)->end()
-				->field('filename_download', 'string')->maxLength(255)->nullable(true)->end()
-				->field('title', 'string')->maxLength(255)->nullable(true)->end()
-				->field('type', 'string')->maxLength(128)->nullable(true)->end()
-				->field('filesize', 'int')->nullable(true)->end()
-				->field('uploaded_on', 'datetime')->nullable(true)->end();
-
-			$hooks->collection('files')
 				->policy(AllowAllPolicy::class)
 				->use(FileUpload::class, [
 					'field' => 'filename_disk',
@@ -159,7 +147,16 @@ final class RestMiddlewareTest extends TestCase
 						'size' => 'filesize',
 						'uploadedAt' => 'uploaded_on',
 					],
-				]);
+				])
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('storage', 'string')->maxLength(64)->nullable(false)->end()
+				->field('filename_disk', 'string')->maxLength(255)->nullable(false)->end()
+				->field('filename_download', 'string')->maxLength(255)->nullable(true)->end()
+				->field('title', 'string')->maxLength(255)->nullable(true)->end()
+				->field('type', 'string')->maxLength(128)->nullable(true)->end()
+				->field('filesize', 'int')->nullable(true)->end()
+				->field('uploaded_on', 'datetime')->nullable(true)->end();
 		});
 
 		$res = $this->sendMultipart('POST', '/items/files', ['title' => 'Uploaded file'], [
@@ -177,12 +174,12 @@ final class RestMiddlewareTest extends TestCase
 
 	public function testDeniedPolicyReturnsUnauthenticatedForGuestsAndForbiddenForUsers(): void
 	{
-		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+		$this->bootRestApp(static function (Registry $registry, Application $app): void {
 			$registry->collection('asset')
+				->policy(DenyAssetCreatePolicy::class)
 				->primaryKey('id')
 				->field('id', 'int')->end()
 				->field('title', 'string')->nullable(true)->end();
-			$hooks->collection('asset')->policy(DenyAssetCreatePolicy::class);
 		});
 
 		$this->postJson('/items/asset', ['title' => 'Blocked asset'])
@@ -279,23 +276,23 @@ final class RestMiddlewareTest extends TestCase
 
 	private function bootAssetApp(?bool $uploadRequired = null): void
 	{
-		$this->bootRestApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks) use ($uploadRequired): void {
+		$this->bootRestApp(static function (Registry $registry, Application $app) use ($uploadRequired): void {
 			$registry->collection('asset')
+				->policy(CoveredAssetPolicy::class)
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('title', 'string')->nullable(true)->end()
 				->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('asset_id')->end();
 			$attachment = $registry->collection('attachment')
+				->policy(CoveredAttachmentPolicy::class)
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('asset_id', 'int')->end()
 				->field('title', 'string')->nullable(true)->end();
 
-			$hooks->collection('asset')->policy(CoveredAssetPolicy::class);
-			$attachmentHooks = $hooks->collection('attachment')->policy(CoveredAttachmentPolicy::class);
 			if ($uploadRequired !== null) {
 				$attachment->field('file_id', 'int')->nullable(! $uploadRequired);
-				$attachmentHooks->use(FileUpload::class, [
+				$attachment->use(FileUpload::class, [
 					'field' => 'file_id',
 					'targetCollection' => 'files',
 					'createTarget' => true,

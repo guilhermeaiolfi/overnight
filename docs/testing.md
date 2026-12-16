@@ -48,7 +48,8 @@ Use `ON\Testing\TestCase` (or the `ON\Testing\InteractsWithTestApplication` trai
 ### Booting a Test Application
 
 ```php
-use ON\Data\Definition\Registry;
+use ON\Auth\AllowAllPolicy;
+use ON\DataIntegration\Definition\Registry;
 use ON\Router\RouterExtension;
 use ON\Testing\Preset\GraphQLPreset;
 use ON\Testing\Preset\RestApiPreset;
@@ -64,6 +65,7 @@ final class PostPipelineTest extends TestCase
                 ->with(GraphQLPreset::class)
                 ->withCollections(static function (Registry $registry): void {
                     $registry->collection('post')
+                        ->policy(AllowAllPolicy::class)
                         ->primaryKey('id')
                         ->field('id', 'int')->autoIncrement(true)->end()
                         ->field('title', 'string')->validation('required')->end()
@@ -155,7 +157,7 @@ HTTP and JSON helpers:
 - `$this->get()`, `post()`, `put()`, `patch()`, `delete()`
 - `$this->getJson()`, `postJson()`, `putJson()`, `patchJson()`, `deleteJson()`
 - `TestResponse`: `assertStatus()`, `assertOk()`, `assertCreated()`, `assertNoContent()`, `assertRedirect()`, `assertBadRequest()`, `assertUnauthorized()`, `assertForbidden()`, `assertNotFound()`, `assertUnprocessable()`, `assertHeader()`, `assertSee()`, `assertJson()`, `assertExactJson()`, `assertJsonPath()`, `assertJsonCount()`, `assertJsonStructure()`
-- Note for `RestApi`: `RestApi` fails closed (`403`) unless per-collection `RestHooks` authorize each action. Inside `DataDefinitionConfigureEvent`, register plain-data handlers (for example `[AllowAllRestHook::class, 'allow']`) rather than closures so `Registry::all()` export validation succeeds.
+- Note for `RestApi` & `GraphQL`: Collections default-deny (`401`/`403`) until a policy is registered (for example `$registry->collection('post')->policy(AllowAllPolicy::class)`). Register policy and `Behavior` / `RegistryBehavior` class names or plain option arrays on `$registry` rather than closures so `Registry::all()` cache export succeeds.
 
 GraphQL helper:
 

@@ -734,9 +734,9 @@ use ON\Init\Attribute\On;
 #[On]
 public function configure(DataDefinitionConfigureEvent $event): void
 {
-    $event->hooks->use(Timestamps::class, only: ['post', 'category', 'comment']);
+    $event->registry->use(Timestamps::class, only: ['post', 'category', 'comment']);
 
-    $event->hooks->collection('post')
+    $event->registry->collection('post')
         ->use(Slug::class, ['from' => ['title']])
         ->use(FileUpload::class, [
             'field' => 'cover_image',

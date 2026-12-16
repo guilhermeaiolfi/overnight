@@ -7,7 +7,7 @@ namespace Tests\ON\Testing;
 use DateTimeImmutable;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\SqlDefault;
-use ON\Data\Definition\Registry;
+use ON\DataIntegration\Definition\Registry;
 use ON\Testing\TestCase;
 use PDOException;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;

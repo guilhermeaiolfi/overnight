@@ -228,11 +228,11 @@ final class RepositoryDefinitions extends AbstractExtension
 	#[On]
 	public function configure(DataDefinitionConfigureEvent $event): void
 	{
-		$event->hooks->use(ActiveBehavior::class, ['label' => 'outer'], only: ['posts', 'comments', 'membership']);
-		$event->hooks->collection('posts')->policy(PostPolicy::class)->use(PublishingBehavior::class);
-		$event->hooks->collection('comments')->policy(CommentPolicy::class);
-		$event->hooks->collection('open')->policy(AllowAllPolicy::class);
-		$event->hooks->collection('restricted')->policy(NoFieldsPolicy::class);
+		$event->registry->use(ActiveBehavior::class, ['label' => 'outer'], only: ['posts', 'comments', 'membership']);
+		$event->registry->collection('posts')->policy(PostPolicy::class)->use(PublishingBehavior::class);
+		$event->registry->collection('comments')->policy(CommentPolicy::class);
+		$event->registry->collection('open')->policy(AllowAllPolicy::class);
+		$event->registry->collection('restricted')->policy(NoFieldsPolicy::class);
 
 		foreach (['posts', 'comments', 'open', 'unconfigured', 'restricted'] as $name) {
 			$event->registry->collection($name)->primaryKey('id')

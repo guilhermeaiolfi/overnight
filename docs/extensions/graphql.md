@@ -88,8 +88,8 @@ use ON\Init\Attribute\On;
 #[On]
 public function configure(DataDefinitionConfigureEvent $event): void
 {
-    $event->hooks->collection('user')->policy(AllowAllPolicy::class);
-    $event->hooks->collection('post')->policy(AllowAllPolicy::class);
+    $event->registry->collection('user')->policy(AllowAllPolicy::class);
+    $event->registry->collection('post')->policy(AllowAllPolicy::class);
 }
 ```
 
@@ -465,12 +465,6 @@ map: { "0": ["variables.avatar"], "1": ["variables.cover"] }
 use ON\DataIntegration\Behavior\FileUpload;
 
 $registry->collection('article')
-    ->primaryKey('id')
-    ->field('id', 'int')->autoIncrement(true)->end()
-    ->field('title', 'string')->validation('required')->end()
-    ->field('cover_id', 'int')->nullable(true)->end();
-
-$hooks->collection('article')
     ->policy(AllowAllPolicy::class)
     ->use(FileUpload::class, [
         'field' => 'cover_id',
@@ -478,7 +472,11 @@ $hooks->collection('article')
         'createTarget' => true,
         'targetPolicy' => AllowAllPolicy::class,
         'relation' => 'cover',
-    ]);
+    ])
+    ->primaryKey('id')
+    ->field('id', 'int')->autoIncrement(true)->end()
+    ->field('title', 'string')->validation('required')->end()
+    ->field('cover_id', 'int')->nullable(true)->end();
 ```
 
 ```graphql
@@ -505,7 +503,7 @@ The `Upload` scalar is strictly input-only — it cannot be serialized in query 
 
 ## Lifecycle Events
 
-For domain mutation hooks (timestamps, auditing, slugs, revisions, custom workflows), register collection `Behavior` handlers via `DataDefinitionConfigureEvent::$hooks` (see [Collection Policies and Behaviors](../collection-policies.md)).
+For domain mutation hooks (timestamps, auditing, slugs, revisions, custom workflows), register `Behavior` or `RegistryBehavior` handlers directly on `$event->registry` inside `DataDefinitionConfigureEvent` (see [Collection Policies and Behaviors](../collection-policies.md)).
 
 ### Available Events
 

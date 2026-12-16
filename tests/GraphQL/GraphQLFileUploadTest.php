@@ -12,10 +12,9 @@ use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use ON\Application;
 use ON\Auth\AllowAllPolicy;
-use ON\Data\Definition\Registry;
 use ON\Data\Mapper\StorageType;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\Definition\Registry;
 use ON\GraphQL\CachedGraphQLRegistryGenerator;
 use ON\GraphQL\GraphQLRegistryGenerator;
 use ON\GraphQL\Type\UploadType;
@@ -175,27 +174,22 @@ final class GraphQLFileUploadTest extends TestCase
 						'local' => ['driver' => 'local', 'root' => $storageDir],
 					],
 				])
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					// Mode 1
 					$registry->collection('doc')
-						->primaryKey('id')
-						->field('id', 'int')->autoIncrement(true)->end()
-						->field('title', 'string')->validation('required')->end()
-						->field('cover', 'string')->nullable(true)->end();
-					$hooks->collection('doc')
 						->policy(AllowAllPolicy::class)
 						->use(FileUpload::class, [
 							'field' => 'cover',
 							'directory' => 'gql-docs',
 							'allowedMimeTypes' => ['text/plain'],
-						]);
+						])
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('title', 'string')->validation('required')->end()
+						->field('cover', 'string')->nullable(true)->end();
 
 					// Mode 2
 					$registry->collection('badge')
-						->primaryKey('id')
-						->field('id', 'int')->autoIncrement(true)->end()
-						->field('image', 'string')->nullable(true)->end();
-					$hooks->collection('badge')
 						->policy(AllowAllPolicy::class)
 						->use(FileUpload::class, [
 							'field' => 'image',
@@ -208,16 +202,13 @@ final class GraphQLFileUploadTest extends TestCase
 								'width' => 'width',
 								'height' => 'height',
 							],
-						]);
+						])
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('image', 'string')->nullable(true)->end();
 
 					// Mode 3 + nested upload (`files` and `cover` relation auto-created by CollectionUploadStrategy)
 					$registry->collection('article')
-						->primaryKey('id')
-						->field('id', 'int')->autoIncrement(true)->end()
-						->field('title', 'string')->validation('required')->end()
-						->field('cover_id', 'int')->nullable(true)->end()
-						->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('article_id')->end();
-					$hooks->collection('article')
 						->policy(AllowAllPolicy::class)
 						->use(FileUpload::class, [
 							'field' => 'cover_id',
@@ -226,20 +217,24 @@ final class GraphQLFileUploadTest extends TestCase
 							'targetPolicy' => AllowAllPolicy::class,
 							'relation' => 'cover',
 							'directory' => 'gql-articles',
-						]);
-
-					$registry->collection('attachment')
+						])
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
-						->field('article_id', 'int')->end()
-						->field('asset_id', 'int')->nullable(false)->end();
-					$hooks->collection('attachment')
+						->field('title', 'string')->validation('required')->end()
+						->field('cover_id', 'int')->nullable(true)->end()
+						->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('article_id')->end();
+
+					$registry->collection('attachment')
 						->policy(AllowAllPolicy::class)
 						->use(FileUpload::class, [
 							'field' => 'asset_id',
 							'targetCollection' => 'files',
 							'directory' => 'gql-attachments',
-						]);
+						])
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('article_id', 'int')->end()
+						->field('asset_id', 'int')->nullable(false)->end();
 				});
 		});
 

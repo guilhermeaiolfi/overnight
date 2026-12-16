@@ -10,7 +10,7 @@ use ON\Console\Init\Event\ConsoleReadyEvent;
 use ON\Container\Init\Event\ContainerConfigureEvent;
 use ON\Container\Init\Event\ContainerReadyEvent;
 use ON\Data\DataRuntime;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Registry as BaseRegistry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
 use ON\DataIntegration\Command\DefinitionsClearCommand;
@@ -19,6 +19,7 @@ use ON\DataIntegration\Container\DataRuntimeFactory;
 use ON\DataIntegration\Definition\DefinitionCache;
 use ON\DataIntegration\Definition\DefinitionCacheFactory;
 use ON\DataIntegration\Definition\DefinitionRegistryProvider;
+use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\Mapper\ConversionGatewayFactory;
 use ON\Extension\AbstractExtension;
 use ON\FS\Path;
@@ -35,11 +36,12 @@ final class DataExtension extends AbstractExtension
 	public function onContainerConfigure(ContainerConfigureEvent $event): void
 	{
 		$event->containerConfig->addFactories([
-			Registry::class => DefinitionRegistryProvider::class,
+			BaseRegistry::class => DefinitionRegistryProvider::class,
 			DefinitionCache::class => DefinitionCacheFactory::class,
 			ConversionGateway::class => ConversionGatewayFactory::class,
 			DataRuntime::class => DataRuntimeFactory::class,
 		]);
+		$event->containerConfig->addAlias(Registry::class, BaseRegistry::class);
 	}
 
 	/**

@@ -572,7 +572,7 @@ $app->install(StorageExtension::class, [
 
 // Inside DataDefinitionConfigureEvent:
 // Mode 1 (inline key on `post.cover_image`):
-$event->hooks->collection('post')
+$event->registry->collection('post')
     ->policy(PostPolicy::class)
     ->use(FileUpload::class, [
         'field' => 'cover_image',
@@ -581,7 +581,7 @@ $event->hooks->collection('post')
     ]);
 
 // Mode 3 (optional auto-created `files` collection accessible at /items/files):
-$event->hooks->collection('article')
+$event->registry->collection('article')
     ->policy(ArticlePolicy::class)
     ->use(FileUpload::class, [
         'field' => 'cover_id',
@@ -599,7 +599,7 @@ Sending a file to a field without `FileUpload` behavior (or violating `maxSize`,
 
 ## Policies, Behaviors, and Events
 
-REST endpoints enforce collection policies and behaviors registered via `DataDefinitionConfigureEvent::$hooks`. See the [Collection policies and behaviors guide](../collection-policies.md) for policy authoring (`AbstractPolicy`, `AllowAllPolicy`, `readableFields()`, `writableFields()`, `covers()`, `scope()`), built-in behaviors (`TenantScoped`, `SoftDeletes`, `Timestamps`, `Blameable`, `Slug`, `Auditable`, `FileUpload`), custom `Behavior` hooks (`define`, `scope`, `operationFor`, `operationScope`, `handle`, `beforeFlush`, `transform`, `afterCommit`, `afterFlushCommit`, `afterFlushRollback`), and opt-in `RestApiConfig::addPermissionAction()` endpoints.
+REST endpoints enforce collection policies and behaviors registered via `$event->registry` (`ON\DataIntegration\Definition\Registry`) during `DataDefinitionConfigureEvent`. See the [Collection policies and behaviors guide](../collection-policies.md) for policy authoring (`AbstractPolicy`, `AllowAllPolicy`, `readableFields()`, `writableFields()`, `covers()`, `scope()`), built-in behaviors (`TenantScoped`, `SoftDeletes`, `Timestamps`, `Blameable`, `Slug`, `Auditable`, `FileUpload`), `RegistryBehavior` (`define`, `afterDefine`, flush & scope hooks), custom `Behavior` hooks (`define`, `scope`, `operationFor`, `operationScope`, `handle`, `beforeFlush`, `transform`, `afterCommit`, `afterFlushCommit`, `afterFlushRollback`), and opt-in `RestApiConfig::addPermissionAction()` endpoints.
 
 ### Remaining PSR-14 Events
 

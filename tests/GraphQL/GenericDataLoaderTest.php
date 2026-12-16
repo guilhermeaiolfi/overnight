@@ -6,7 +6,7 @@ namespace Tests\ON\GraphQL;
 
 use GraphQL\Deferred;
 use GraphQL\Executor\Promise\Adapter\SyncPromiseQueue;
-use ON\Data\Definition\Registry;
+use ON\DataIntegration\Definition\Registry;
 use ON\GraphQL\DataLoader\GenericDataLoader;
 use PHPUnit\Framework\TestCase;
 

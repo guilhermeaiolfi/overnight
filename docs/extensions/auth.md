@@ -266,7 +266,7 @@ final class NewsPolicy extends AbstractPolicy
     }
 }
 
-$event->hooks->collection('news_article')->policy(NewsPolicy::class);
+$event->registry->collection('news_article')->policy(NewsPolicy::class);
 ```
 
 The example grants only the list action. Other actions default to denial. Define field restrictions and row scopes on the policy as needed. For a collection check outside the repository, pass an operation to `PolicyGate::can()` for a boolean or `PolicyGate::authorize()` to throw on denial. Use the repository to enforce scopes and nested permissions when fetching or changing data.

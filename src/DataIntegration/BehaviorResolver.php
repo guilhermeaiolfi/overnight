@@ -8,6 +8,7 @@ use Closure;
 use LogicException;
 use ON\Auth\Action;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Registry as BaseRegistry;
 use Psr\Container\ContainerInterface;
 use UnitEnum;
 
@@ -23,6 +24,12 @@ final readonly class BehaviorResolver
 		return isset($collection->metadata('overnight.behaviors')[$behavior]);
 	}
 
+	/** @param class-string<RegistryBehavior> $behavior */
+	public static function hasOnRegistry(BaseRegistry $registry, string $behavior): bool
+	{
+		return isset($registry->metadata('overnight.registryBehaviors')[$behavior]);
+	}
+
 	public function operationFor(CollectionInterface $collection, UnitEnum $permission): ?Action
 	{
 		if ($permission instanceof Action) {
@@ -30,6 +37,17 @@ final readonly class BehaviorResolver
 		}
 
 		$operation = null;
+		foreach ($this->forRegistry($collection->getRegistry()) as [$handler, $options]) {
+			$candidate = $handler->operationFor($collection, $permission, $options);
+			if ($candidate === null) {
+				continue;
+			}
+			if ($operation !== null) {
+				throw new LogicException("Multiple behaviors claim '$permission->name' on '{$collection->getName()}'.");
+			}
+			$operation = $candidate;
+		}
+
 		foreach ($this->forCollection($collection) as [$handler, $options]) {
 			$candidate = $handler->operationFor($permission, $options);
 			if ($candidate === null) {
@@ -56,11 +74,25 @@ final readonly class BehaviorResolver
 		foreach (array_reverse($this->forCollection($context->collection)) as [$handler, $options]) {
 			$next = static fn (): mixed => $handler->handle($context, $next, $options);
 		}
+		foreach (array_reverse($this->forRegistry($context->collection->getRegistry())) as [$handler, $options]) {
+			$next = static fn (): mixed => $handler->handle($context, $next, $options);
+		}
 
 		return $next();
 	}
 
-	/** @return list<array{Behavior, array}> */
+	/** @return list<array{RegistryBehavior, array<string, mixed>}> */
+	public function forRegistry(BaseRegistry $registry): array
+	{
+		$handlers = [];
+		foreach ($registry->metadata('overnight.registryBehaviors') ?? [] as $class => $options) {
+			$handlers[] = [$this->container->get($class), $options];
+		}
+
+		return $handlers;
+	}
+
+	/** @return list<array{Behavior, array<string, mixed>}> */
 	public function forCollection(CollectionInterface $collection): array
 	{
 		$handlers = [];

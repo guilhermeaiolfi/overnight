@@ -94,10 +94,11 @@ final class NewsPermissions extends AbstractExtension
 	#[On]
 	public function collections(DataDefinitionConfigureEvent $event): void
 	{
-		$event->registry->collection('news_article')->primaryKey('id')
+		$event->registry->collection('news_article')
+			->policy(NewsAccess::class)
+			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('team', 'string')->end();
-		$event->hooks->collection('news_article')->policy(NewsAccess::class);
 	}
 }
 
