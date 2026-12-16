@@ -6,8 +6,7 @@ namespace Tests\ON\RestApi;
 
 use ON\Application;
 use ON\Auth\AllowAllPolicy;
-use ON\Data\Definition\Registry;
-use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\Definition\Registry;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
@@ -42,16 +41,15 @@ final class RestMiddlewareValidationTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder) use ($messages): void {
 			$builder->with(RestApiPreset::class, ['validationMessages' => $messages])
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('user')
+						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->nullable(false)->end()
 						->field('name', 'string')->nullable(true)
 							->validation('required|min:3', ['min' => 'Name must be at least :min characters.'])
 							->end()
 						->field('bio', 'string')->nullable(true)->validation('required')->end();
-
-					$hooks->collection('user')->policy(AllowAllPolicy::class);
 				});
 		});
 	}

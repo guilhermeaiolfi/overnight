@@ -15,7 +15,6 @@ use ON\Auth\TenantResolverInterface;
 use ON\Auth\User\StandardUser;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
@@ -32,9 +31,9 @@ use ON\DataIntegration\Behavior\SoftDeletes;
 use ON\DataIntegration\Behavior\TenantScoped;
 use ON\DataIntegration\Behavior\Upload\AbstractUploadStrategy;
 use ON\DataIntegration\Behavior\Upload\UploadFieldOptions;
-use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\CollectionWriter;
 use ON\DataIntegration\DataExtension;
+use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\OperationContext;
 use ON\DataIntegration\RepositoryManager;
 use ON\Storage\StagedUpload;
@@ -83,15 +82,8 @@ final class FileUploadBehaviorTest extends TestCase
 		$primaryDir = $this->makeTempDir('mode1-primary');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $primaryDir]],
-			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			definitions: static function (Registry $registry, Application $app): void {
 				$registry->collection('doc')
-					->primaryKey('id')
-					->field('id', 'int')->autoIncrement(true)->end()
-					->field('title', 'string')->validation('required')->end()
-					->field('file', 'string')->nullable(true)->end()
-					->field('keep_old', 'string')->nullable(true)->end();
-
-				$hooks->collection('doc')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'directory' => 'docs/{Y}/{m}',
@@ -104,7 +96,12 @@ final class FileUploadBehaviorTest extends TestCase
 								'deleteRemoved' => false,
 							],
 						],
-					]);
+					])
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('title', 'string')->validation('required')->end()
+					->field('file', 'string')->nullable(true)->end()
+					->field('keep_old', 'string')->nullable(true)->end();
 			},
 		);
 
@@ -178,13 +175,8 @@ final class FileUploadBehaviorTest extends TestCase
 				'beta' => ['driver' => 'local', 'root' => $diskBDir],
 			],
 			defaultDisk: 'alpha',
-			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			definitions: static function (Registry $registry, Application $app): void {
 				$registry->collection('photo')
-					->primaryKey('id')
-					->field('id', 'int')->autoIncrement(true)->end()
-					->field('image', 'string')->nullable(true)->end();
-
-				$hooks->collection('photo')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'field' => 'image',
@@ -202,7 +194,10 @@ final class FileUploadBehaviorTest extends TestCase
 							'width' => 'image_width',
 							'height' => 'image_height',
 						],
-					]);
+					])
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('image', 'string')->nullable(true)->end();
 			},
 		);
 
@@ -274,9 +269,11 @@ final class FileUploadBehaviorTest extends TestCase
 
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			definitions: static function (Registry $registry, Application $app): void {
 				// Pre-defined target collection with additional behaviors (TenantScoped)
 				$registry->collection('files')
+					->policy(AllowAllPolicy::class)
+					->use(TenantScoped::class)
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
 					->field('storage', 'string')->maxLength(64)->nullable(false)->end()
@@ -286,19 +283,9 @@ final class FileUploadBehaviorTest extends TestCase
 					->field('type', 'string')->maxLength(128)->nullable(true)->end()
 					->field('filesize', 'int')->nullable(true)->end()
 					->field('uploaded_on', 'datetime')->nullable(true)->end();
-				$hooks->collection('files')->policy(AllowAllPolicy::class)->use(TenantScoped::class);
-
-				$registry->collection('article')
-					->primaryKey('id')
-					->field('id', 'int')->autoIncrement(true)->end()
-					->field('title', 'string')->validation('required')->end()
-					->field('cover_id', 'int')->nullable(true)->end()
-					->field('badge_id', 'string')->maxLength(36)->nullable(true)->end()
-					->belongsTo('cover', 'files')->innerKey('cover_id')->outerKey('id')->end()
-					->hasMany('attachments', 'article_attachment')->innerKey('id')->outerKey('article_id')->end();
 
 				// `uuid_files` and its `badge` relation are auto-created by CollectionUploadStrategy::define()
-				$hooks->collection('article')
+				$registry->collection('article')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'fields' => [
@@ -312,21 +299,26 @@ final class FileUploadBehaviorTest extends TestCase
 							],
 						],
 					])
-					->use(TenantScoped::class);
-
-				$registry->collection('article_attachment')
+					->use(TenantScoped::class)
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
-					->field('article_id', 'int')->end()
-					->field('asset_id', 'int')->nullable(false)->end();
+					->field('title', 'string')->validation('required')->end()
+					->field('cover_id', 'int')->nullable(true)->end()
+					->field('badge_id', 'string')->maxLength(36)->nullable(true)->end()
+					->belongsTo('cover', 'files')->innerKey('cover_id')->outerKey('id')->end()
+					->hasMany('attachments', 'article_attachment')->innerKey('id')->outerKey('article_id')->end();
 
-				$hooks->collection('article_attachment')
+				$registry->collection('article_attachment')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'field' => 'asset_id',
 						'targetCollection' => 'files',
 						'directory' => 'attachments',
-					]);
+					])
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('article_id', 'int')->end()
+					->field('asset_id', 'int')->nullable(false)->end();
 			},
 			fakes: [TenantResolverInterface::class => $tenantResolver],
 		);
@@ -406,13 +398,8 @@ final class FileUploadBehaviorTest extends TestCase
 		$dir = $this->makeTempDir('mode3-preserve');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			definitions: static function (Registry $registry, Application $app): void {
 				$registry->collection('banner')
-					->primaryKey('id')
-					->field('id', 'int')->autoIncrement(true)->end()
-					->field('media_id', 'int')->nullable(true)->end();
-
-				$hooks->collection('banner')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'field' => 'media_id',
@@ -420,7 +407,10 @@ final class FileUploadBehaviorTest extends TestCase
 						'createTarget' => true,
 						'targetPolicy' => AllowAllPolicy::class,
 						'deleteTargetRow' => false,
-					]);
+					])
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('media_id', 'int')->nullable(true)->end();
 			},
 		);
 
@@ -444,16 +434,8 @@ final class FileUploadBehaviorTest extends TestCase
 		$dir = $this->makeTempDir('rollback');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			definitions: static function (Registry $registry, Application $app): void {
 				$registry->collection('validated_doc')
-					->primaryKey('id')
-					->field('id', 'int')->autoIncrement(true)->end()
-					->field('code', 'string')->unique(true)->validation('required')->end()
-					->field('first', 'string')->nullable(true)->end()
-					->field('second', 'string')->nullable(true)->end()
-					->field('ref_id', 'int')->nullable(true)->end();
-
-				$hooks->collection('validated_doc')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'fields' => [
@@ -473,7 +455,13 @@ final class FileUploadBehaviorTest extends TestCase
 								'targetPolicy' => AllowAllPolicy::class,
 							],
 						],
-					]);
+					])
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('code', 'string')->unique(true)->validation('required')->end()
+					->field('first', 'string')->nullable(true)->end()
+					->field('second', 'string')->nullable(true)->end()
+					->field('ref_id', 'int')->nullable(true)->end();
 			},
 		);
 
@@ -606,14 +594,8 @@ final class FileUploadBehaviorTest extends TestCase
 		$dir = $this->makeTempDir('softdelete');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			definitions: static function (Registry $registry, Application $app): void {
 				$registry->collection('soft_doc')
-					->primaryKey('id')
-					->field('id', 'int')->autoIncrement(true)->end()
-					->field('title', 'string')->end()
-					->field('asset_id', 'int')->nullable(true)->end();
-
-				$hooks->collection('soft_doc')
 					->policy(AllowAllPolicy::class)
 					->use(SoftDeletes::class)
 					->use(FileUpload::class, [
@@ -622,7 +604,11 @@ final class FileUploadBehaviorTest extends TestCase
 						'createTarget' => true,
 						'targetPolicy' => AllowAllPolicy::class,
 						'directory' => 'soft',
-					]);
+					])
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('title', 'string')->end()
+					->field('asset_id', 'int')->nullable(true)->end();
 			},
 		);
 
@@ -655,21 +641,19 @@ final class FileUploadBehaviorTest extends TestCase
 		$dir = $this->makeTempDir('custom-strategy');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			definitions: static function (Registry $registry, Application $app): void {
 				$registry->collection('media_item')
-					->primaryKey('id')
-					->field('id', 'int')->autoIncrement(true)->end()
-					->field('title', 'string')->validation('required')->end()
-					->field('payload', 'text')->nullable(true)->end();
-
-				$hooks->collection('media_item')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'field' => 'payload',
 						'strategy' => CustomJsonUploadStrategy::class,
 						'directory' => 'custom',
 						'allowedExtensions' => ['txt'],
-					]);
+					])
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('title', 'string')->validation('required')->end()
+					->field('payload', 'text')->nullable(true)->end();
 			},
 		);
 
@@ -719,21 +703,21 @@ final class FileUploadBehaviorTest extends TestCase
 		$dir = $this->makeTempDir('standalone-behavior');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+			definitions: static function (Registry $registry, Application $app): void {
 				$registry->collection('custom_gallery')
+					->policy(AllowAllPolicy::class)
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
 					->field('name', 'string')->validation('required')->end()
 					->hasMany('items', 'custom_item')->innerKey('id')->outerKey('gallery_id')->end();
 
 				$registry->collection('custom_item')
+					->policy(AllowAllPolicy::class)
+					->use(CustomRawImageBehavior::class)
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
 					->field('gallery_id', 'int')->end()
 					->field('raw_file', 'string')->nullable(true)->end();
-
-				$hooks->collection('custom_gallery')->policy(AllowAllPolicy::class);
-				$hooks->collection('custom_item')->policy(AllowAllPolicy::class)->use(CustomRawImageBehavior::class);
 			},
 		);
 
@@ -769,7 +753,7 @@ final class FileUploadBehaviorTest extends TestCase
 
 	/**
 	 * @param array<string, mixed> $disks
-	 * @param callable(Registry, Application, BehaviorCompiler): void $definitions
+	 * @param callable(Registry, Application): void $definitions
 	 * @param array<string, mixed> $fakes
 	 */
 	private function bootWithStorage(

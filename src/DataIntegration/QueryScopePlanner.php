@@ -34,6 +34,15 @@ final readonly class QueryScopePlanner
 				continue;
 			}
 			$seen[$id] = true;
+			foreach ($this->behaviors->forRegistry($collection->getRegistry()) as [$handler, $options]) {
+				$scopeContext = new ScopeContext($scopes);
+				$scope = $context?->collection === $collection
+					? $handler->operationScope($context, $scopeContext, $options)
+					: $handler->scope($collection, $user, $scopeContext, $options);
+				if ($scope !== null) {
+					$scopes = $scopes->with($collection, $this->tag('scope', $scope));
+				}
+			}
 			foreach ($this->behaviors->forCollection($collection) as [$handler, $options]) {
 				$scopeContext = new ScopeContext($scopes);
 				$scope = $context?->collection === $collection
@@ -90,6 +99,27 @@ final readonly class QueryScopePlanner
 			}
 			$seen[$id] = true;
 
+			foreach ($this->behaviors->forRegistry($collection->getRegistry()) as [$handler, $options]) {
+				$scopeContext = new ScopeContext($scopes);
+				if ($collection !== $context->collection) {
+					$scope = $handler->scope($collection, $user, $scopeContext, $options);
+					if ($scope !== null) {
+						$scopes = $scopes->with($collection, $this->tag('scope', $scope));
+					}
+
+					continue;
+				}
+
+				$scopes = $this->applySplitScopes(
+					$scopes,
+					$collection,
+					$handler->operationScope($context, $scopeContext, $options),
+					$handler->scope($collection, $user, $scopeContext, $options),
+					$rootScopes,
+					$relationScopes,
+				);
+			}
+
 			foreach ($this->behaviors->forCollection($collection) as [$handler, $options]) {
 				$scopeContext = new ScopeContext($scopes);
 				if ($collection !== $context->collection) {
@@ -101,19 +131,14 @@ final readonly class QueryScopePlanner
 					continue;
 				}
 
-				$rootScope = $handler->operationScope($context, $scopeContext, $options);
-				$childScope = $handler->scope($user, $scopeContext, $options);
-
-				if ($rootScope !== null && $childScope !== null && $rootScope->name === $childScope->name) {
-					$scopes = $scopes->with($collection, $this->tag('scope', $rootScope));
-				} else {
-					if ($rootScope !== null) {
-						$rootScopes[] = $this->tag('scope', $rootScope);
-					}
-					if ($childScope !== null) {
-						$relationScopes[] = $this->tag('scope', $childScope);
-					}
-				}
+				$scopes = $this->applySplitScopes(
+					$scopes,
+					$collection,
+					$handler->operationScope($context, $scopeContext, $options),
+					$handler->scope($user, $scopeContext, $options),
+					$rootScopes,
+					$relationScopes,
+				);
 			}
 
 			if (! $includePolicies) {
@@ -130,6 +155,32 @@ final readonly class QueryScopePlanner
 			'rootScopes' => $rootScopes,
 			'relationScopes' => $relationScopes,
 		];
+	}
+
+	/**
+	 * @param list<Scope> $rootScopes
+	 * @param list<Scope> $relationScopes
+	 */
+	private function applySplitScopes(
+		ScopeSet $scopes,
+		CollectionInterface $collection,
+		?Scope $rootScope,
+		?Scope $childScope,
+		array &$rootScopes,
+		array &$relationScopes,
+	): ScopeSet {
+		if ($rootScope !== null && $childScope !== null && $rootScope->name === $childScope->name) {
+			return $scopes->with($collection, $this->tag('scope', $rootScope));
+		}
+
+		if ($rootScope !== null) {
+			$rootScopes[] = $this->tag('scope', $rootScope);
+		}
+		if ($childScope !== null) {
+			$relationScopes[] = $this->tag('scope', $childScope);
+		}
+
+		return $scopes;
 	}
 
 	private function tag(string $prefix, Scope $scope): Scope

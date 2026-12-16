@@ -60,6 +60,7 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 			$permissionFingerprints[$prefix] = $permission::class . '::' . $permission->name;
 		}
 		$parts[] = ['permissions', $permissionFingerprints];
+		$parts[] = ['registryBehaviors', $this->ormRegistry->metadata('overnight.registryBehaviors') ?? []];
 
 		foreach ($this->ormRegistry->getCollections() as $collection) {
 			$parts[] = $collection->getName();

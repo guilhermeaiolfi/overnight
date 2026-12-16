@@ -17,10 +17,12 @@ use ON\Auth\Exception\AccessDeniedException;
 use ON\Auth\TenantResolverInterface;
 use ON\Auth\User\StandardUser;
 use ON\Config\ConfigExtension;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
+use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -35,8 +37,9 @@ use ON\DataIntegration\Behavior\SoftDeletePermission;
 use ON\DataIntegration\Behavior\SoftDeletes;
 use ON\DataIntegration\Behavior\TenantScoped;
 use ON\DataIntegration\Behavior\Timestamps;
-use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\OperationContext;
+use ON\DataIntegration\RegistryBehavior;
 use ON\RestApi\Action\Directus\ListAction;
 use ON\RestApi\Addon\RevisionAddon;
 use ON\RestApi\Error\RestApiError;
@@ -106,8 +109,9 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('tag')
+						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('name', 'string')->end()
@@ -115,6 +119,8 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->end();
 
 					$registry->collection('post_tag')
+						->policy(AllowAllPolicy::class)
+						->use(ActiveMembershipBehavior::class)
 						->primaryKey('post_id', 'tag_id')
 						->field('post_id', 'int')->end()
 						->field('tag_id', 'int')->end()
@@ -122,6 +128,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->end();
 
 					$registry->collection('comment')
+						->policy(RestCommentPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('post_id', 'int')->end()
@@ -131,6 +138,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->end();
 
 					$registry->collection('post')
+						->policy(RestPostPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('owner_id', 'int')->end()
@@ -150,16 +158,11 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->end();
 
 					$registry->collection('dropbox')
+						->policy(WriteOnlyDropboxPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('message', 'string')->end()
 						->end();
-
-					$hooks->collection('post')->policy(RestPostPolicy::class);
-					$hooks->collection('comment')->policy(RestCommentPolicy::class);
-					$hooks->collection('tag')->policy(AllowAllPolicy::class);
-					$hooks->collection('post_tag')->use(ActiveMembershipBehavior::class)->policy(AllowAllPolicy::class);
-					$hooks->collection('dropbox')->policy(WriteOnlyDropboxPolicy::class);
 				});
 		});
 
@@ -283,27 +286,16 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->addPermissionAction('trash.force', 'DELETE', '{collection}/{id}/force', SoftDeletePermission::ForceDelete)
 						->addPermissionAction('article.publish', 'POST', '{collection}/{id}/publish', RestPublishingPermission::Publish);
 				})
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('category')
+						->policy(AllowAllPolicy::class)
+						->use(TenantScoped::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('name', 'string')->end()
 						->end();
 
 					$registry->collection('article')
-						->primaryKey('id')
-						->field('id', 'int')->autoIncrement(true)->end()
-						->field('category_id', 'int')->nullable(true)->end()
-						->field('title', 'string')->validation('required')->end()
-						->field('published', 'bool')->default(false)->end()
-						->belongsTo('category', 'category')->innerKey('category_id')->outerKey('id')->nullable(true)->end()
-						->end();
-
-					$hooks->collection('category')
-						->policy(AllowAllPolicy::class)
-						->use(TenantScoped::class);
-
-					$hooks->collection('article')
 						->policy(RestArticlePolicy::class)
 						->use(TenantScoped::class)
 						->use(SoftDeletes::class)
@@ -311,7 +303,14 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->use(Blameable::class)
 						->use(Slug::class, ['from' => ['title'], 'uniqueBy' => 'tenant_id'])
 						->use(Auditable::class, ['failSilently' => false])
-						->use(RestPublishingBehavior::class);
+						->use(RestPublishingBehavior::class)
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('category_id', 'int')->nullable(true)->end()
+						->field('title', 'string')->validation('required')->end()
+						->field('published', 'bool')->default(false)->end()
+						->belongsTo('category', 'category')->innerKey('category_id')->outerKey('id')->nullable(true)->end()
+						->end();
 				});
 		});
 
@@ -432,16 +431,14 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 					RevisionAddon::class => ['table' => 'revisions', 'collections' => ['item']],
 				],
 			])
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('item')
+						->policy(AllowAllPolicy::class)
+						->use(Auditable::class, ['failSilently' => false])
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->validation('in:1')->end()
 						->field('title', 'string')->validation('required')->end()
 						->end();
-
-					$hooks->collection('item')
-						->policy(AllowAllPolicy::class)
-						->use(Auditable::class, ['failSilently' => false]);
 				});
 		});
 
@@ -478,16 +475,14 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('note')
+						->policy(AllowAllPolicy::class)
+						->use(Auditable::class, ['failSilently' => true])
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('title', 'string')->validation('required')->end()
 						->end();
-
-					$hooks->collection('note')
-						->policy(AllowAllPolicy::class)
-						->use(Auditable::class, ['failSilently' => true]);
 				});
 		});
 
@@ -511,16 +506,14 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 					$config->get(RestApiConfig::class)
 						->addPermissionAction('trash.restore', 'POST', '{collection}/{id}/restore', SoftDeletePermission::Restore);
 				})
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('doc')
+						->policy(RestoreOnlyDocPolicy::class)
+						->use(SoftDeletes::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('title', 'string')->end()
 						->end();
-
-					$hooks->collection('doc')
-						->policy(RestoreOnlyDocPolicy::class)
-						->use(SoftDeletes::class);
 				});
 		});
 
@@ -545,24 +538,24 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 		$this->bootApp(static function (TestApplicationBuilder $builder) use ($recorder): void {
 			$builder->with(RestApiPreset::class)
 				->fake(FlushCommitRecorderBehavior::class, $recorder)
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('parent_item')
+						->policy(WriteOnlyParentPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('name', 'string')->end()
 						->hasMany('children', 'child_item')->innerKey('id')->outerKey('parent_id')->end()
 						->end();
 
+					// Only child_item registers the behavior (untracked root + tracked child).
 					$registry->collection('child_item')
+						->policy(AllowAllPolicy::class)
+						->use(FlushCommitRecorderBehavior::class, ['tag' => 'child'])
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('parent_id', 'int')->nullable(true)->end()
 						->field('label', 'string')->validation('required|min:3')->end()
 						->end();
-
-					// Only child_item registers the behavior (untracked root + tracked child).
-					$hooks->collection('parent_item')->policy(WriteOnlyParentPolicy::class);
-					$hooks->collection('child_item')->policy(AllowAllPolicy::class)->use(FlushCommitRecorderBehavior::class, ['tag' => 'child']);
 				});
 		});
 
@@ -588,8 +581,9 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('folder')
+						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('name', 'string')->end()
@@ -597,15 +591,13 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->end();
 
 					$registry->collection('folder_item')
+						->policy(NoSecretItemPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('folder_id', 'int')->end()
 						->field('title', 'string')->end()
 						->field('secret', 'string')->end()
 						->end();
-
-					$hooks->collection('folder')->policy(AllowAllPolicy::class);
-					$hooks->collection('folder_item')->policy(NoSecretItemPolicy::class);
 				});
 		});
 
@@ -639,8 +631,11 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 							['permission' => RestPublishingPermission::Publish], // explicit permission arg must win
 						);
 				})
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('folder')
+						->policy(AllowAllPolicy::class)
+						->use(TenantScoped::class)
+						->use(NestedSyncBehavior::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('name', 'string')->end()
@@ -648,19 +643,13 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->end();
 
 					$registry->collection('folder_item')
+						->policy(AllowAllPolicy::class)
+						->use(TenantScoped::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('folder_id', 'int')->end()
 						->field('title', 'string')->end()
 						->end();
-
-					$hooks->collection('folder')
-						->policy(AllowAllPolicy::class)
-						->use(TenantScoped::class)
-						->use(NestedSyncBehavior::class);
-					$hooks->collection('folder_item')
-						->policy(AllowAllPolicy::class)
-						->use(TenantScoped::class);
 				});
 		});
 
@@ -693,17 +682,15 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('ticket')
+						->policy(WriteOnlyTicketPolicy::class)
+						->use(DefaultTagBehavior::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('title', 'string')->end()
 						->field('tag', 'string')->end()
 						->end();
-
-					$hooks->collection('ticket')
-						->policy(WriteOnlyTicketPolicy::class)
-						->use(DefaultTagBehavior::class);
 				});
 		});
 
@@ -724,8 +711,9 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('owner')
+						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('name', 'string')->end()
@@ -733,15 +721,13 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->end();
 
 					$registry->collection('task')
+						->policy(TypedAndLockedOwnerTaskPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('owner_id', 'int')->nullable(true)->end()
 						->field('title', 'string')->end()
 						->field('priority', 'int')->end()
 						->end();
-
-					$hooks->collection('owner')->policy(AllowAllPolicy::class);
-					$hooks->collection('task')->policy(TypedAndLockedOwnerTaskPolicy::class);
 				});
 		});
 
@@ -788,17 +774,15 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 				->withExtension(StorageExtension::class, [
 					'disks' => ['local' => ['driver' => 'local', 'root' => $storageDir]],
 				])
-				->withCollections(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+				->withCollections(static function (Registry $registry, Application $app): void {
 					$registry->collection('doc')
+						->policy(AllowAllPolicy::class)
+						->use(FileUpload::class, ['field' => 'cover'])
 						->primaryKey('id')
 						->field('id', 'string')->generator(UuidGenerator::class)->validation('required')->end()
 						->field('title', 'string')->validation('required')->end()
 						->field('cover', 'string')->nullable(true)->end()
 						->end();
-
-					$hooks->collection('doc')
-						->policy(AllowAllPolicy::class)
-						->use(FileUpload::class, ['field' => 'cover']);
 				});
 		});
 
@@ -825,6 +809,77 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 		}
 
 		$this->assertSame([], $this->testApp()->service(StorageManager::class)->listContents());
+	}
+
+	public function testRegistryBehaviorScopesTransformsAndAfterFlushCommitThroughRest(): void
+	{
+		$committed = [];
+		$registryBehavior = new class ($committed) extends RegistryBehavior {
+			/** @param list<string> $committed */
+			public function __construct(private array &$committed)
+			{
+			}
+
+			public function define(Registry $registry, array $options): void
+			{
+				foreach ($registry->getCollections() as $collection) {
+					if (! $collection->hasField('env')) {
+						$collection->field('env', 'string')->nullable(true);
+					}
+				}
+			}
+
+			public function scope(CollectionInterface $collection, mixed $user, ScopeContext $scope, array $options): ?Scope
+			{
+				return $collection->hasField('env')
+					? new Scope('env_filter', static fn (FieldSourceInterface $row) => x()->eq($row->field('env'), $options['env']))
+					: null;
+			}
+
+			public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+			{
+				$effect = $draft->get($id);
+				if ($effect->operation === RowEffectOperation::Insert) {
+					$draft->replace($id, $effect->withValue('env', $options['env']));
+				}
+			}
+
+			public function afterFlushCommit(FlushResult $result, OperationContext $context, array $options): void
+			{
+				$this->committed[] = $context->collection->getName() . ':' . $options['env'];
+			}
+		};
+
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($registryBehavior): void {
+			$builder->with(RestApiPreset::class)
+				->fake($registryBehavior::class, $registryBehavior)
+				->withCollections(static function (Registry $registry) use ($registryBehavior): void {
+					$registry->use($registryBehavior::class, ['env' => 'prod']);
+					$registry->collection('article')
+						->policy(AllowAllPolicy::class)
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('title', 'string')->validation('required')->end();
+				});
+		});
+
+		$this->fixtures()->seed([
+			'article' => [
+				['id' => 1, 'title' => 'Prod Article', 'env' => 'prod'],
+				['id' => 2, 'title' => 'Draft Article', 'env' => 'dev'],
+			],
+		]);
+
+		$this->getJson('/items/article')
+			->assertOk()
+			->assertJsonCount(1, 'data')
+			->assertJsonPath('data.0.title', 'Prod Article');
+
+		$this->postJson('/items/article', ['title' => 'Created Article'])
+			->assertOk()
+			->assertJsonPath('data.env', 'prod');
+
+		$this->assertSame(['article:prod'], $committed);
 	}
 
 	private function removeDirectory(string $directory): void

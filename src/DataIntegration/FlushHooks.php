@@ -19,6 +19,11 @@ final class FlushHooks implements FlushPlanTransformerInterface
 	/** @var array<int, array{handler: Behavior, registrations: array<string, array<string, mixed>>}> */
 	private array $participating = [];
 
+	/** @var list<array{handler: RegistryBehavior, options: array<string, mixed>}> */
+	private array $registryParticipating = [];
+
+	private bool $registryResolved = false;
+
 	public function __construct(
 		private readonly BehaviorResolver $behaviors,
 		private readonly OperationContext $context,
@@ -28,6 +33,10 @@ final class FlushHooks implements FlushPlanTransformerInterface
 
 	public function beforeFlush(Session $session): void
 	{
+		foreach ($this->registryParticipants() as $participant) {
+			$participant['handler']->beforeFlush($session, $this->context, $participant['options']);
+		}
+
 		/** @var array<int, array{handler: Behavior, registrations: array<string, array<string, mixed>>}> $participants */
 		$participants = [];
 		$this->registerCollection($participants, $this->context->collection);
@@ -63,6 +72,12 @@ final class FlushHooks implements FlushPlanTransformerInterface
 					$draft->replace($id, $effect);
 				}
 			}
+			foreach ($this->registryParticipants() as $participant) {
+				if (! $draft->has($id)) {
+					break;
+				}
+				$participant['handler']->transform($draft, $id, $this->context, $participant['options']);
+			}
 			foreach ($this->behaviors->forCollection($effect->collection) as [$handler, $options]) {
 				if (! $draft->has($id)) {
 					break;
@@ -75,6 +90,7 @@ final class FlushHooks implements FlushPlanTransformerInterface
 	public function afterCommit(FlushResult $result): void
 	{
 		$executed = $result->getExecutedWrites();
+		$registryParticipants = $this->registryParticipants();
 		/** @var array<int, array{handler: Behavior, registrations: array<string, array<string, mixed>>}> $participants */
 		$participants = [];
 		$applied = false;
@@ -84,6 +100,9 @@ final class FlushHooks implements FlushPlanTransformerInterface
 				continue;
 			}
 			$applied = true;
+			foreach ($registryParticipants as $participant) {
+				$participant['handler']->afterCommit($write, $this->context, $participant['options']);
+			}
 			$collectionName = $write->collection->getName();
 			foreach ($this->behaviors->forCollection($write->collection) as [$handler, $options]) {
 				$handler->afterCommit($write, $this->context, $options);
@@ -119,6 +138,9 @@ final class FlushHooks implements FlushPlanTransformerInterface
 			}
 		}
 
+		foreach ($registryParticipants as $participant) {
+			$participant['handler']->afterFlushCommit($result, $this->context, $participant['options']);
+		}
 		foreach ($participants as $participant) {
 			$participant['handler']->afterFlushCommit($result, $this->context, $participant['registrations']);
 		}
@@ -133,6 +155,29 @@ final class FlushHooks implements FlushPlanTransformerInterface
 				// Cleanup errors must never mask the primary flush failure.
 			}
 		}
+
+		foreach (array_reverse($this->registryParticipating) as $participant) {
+			try {
+				$participant['handler']->afterFlushRollback($exception, $this->context, $participant['options']);
+			} catch (Throwable) {
+				// Cleanup errors must never mask the primary flush failure.
+			}
+		}
+	}
+
+	/**
+	 * @return list<array{handler: RegistryBehavior, options: array<string, mixed>}>
+	 */
+	private function registryParticipants(): array
+	{
+		if (! $this->registryResolved) {
+			$this->registryResolved = true;
+			foreach ($this->behaviors->forRegistry($this->context->collection->getRegistry()) as [$handler, $options]) {
+				$this->registryParticipating[] = ['handler' => $handler, 'options' => $options];
+			}
+		}
+
+		return $this->registryParticipating;
 	}
 
 	/**

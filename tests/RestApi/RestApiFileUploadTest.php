@@ -8,9 +8,8 @@ use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use ON\Application;
 use ON\Auth\AllowAllPolicy;
-use ON\Data\Definition\Registry;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\BehaviorCompiler;
+use ON\DataIntegration\Definition\Registry;
 use ON\Storage\StorageEntry;
 use ON\Storage\StorageExtension;
 use ON\Storage\StorageManager;
@@ -41,19 +40,17 @@ final class RestApiFileUploadTest extends TestCase
 
 	public function testMode1CrudReplaceClearDeleteRollbackAndBatchCreate(): void
 	{
-		$this->bootRestUploadApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+		$this->bootRestUploadApp(static function (Registry $registry, Application $app): void {
 			$registry->collection('doc')
-				->primaryKey('id')
-				->field('id', 'int')->autoIncrement(true)->end()
-				->field('title', 'string')->validation('required')->end()
-				->field('attachment', 'string')->nullable(true)->end();
-
-			$hooks->collection('doc')
 				->policy(AllowAllPolicy::class)
 				->use(FileUpload::class, [
 					'field' => 'attachment',
 					'directory' => 'docs',
-				]);
+				])
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('title', 'string')->validation('required')->end()
+				->field('attachment', 'string')->nullable(true)->end();
 		});
 
 		$storage = $this->testApp()->service(StorageManager::class);
@@ -113,13 +110,8 @@ final class RestApiFileUploadTest extends TestCase
 
 	public function testMode2MetadataColumnsWithImageDimensionsAndChecksum(): void
 	{
-		$this->bootRestUploadApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+		$this->bootRestUploadApp(static function (Registry $registry, Application $app): void {
 			$registry->collection('banner')
-				->primaryKey('id')
-				->field('id', 'int')->autoIncrement(true)->end()
-				->field('file', 'string')->nullable(true)->end();
-
-			$hooks->collection('banner')
 				->policy(AllowAllPolicy::class)
 				->use(FileUpload::class, [
 					'field' => 'file',
@@ -135,7 +127,10 @@ final class RestApiFileUploadTest extends TestCase
 						'width' => 'width',
 						'height' => 'height',
 					],
-				]);
+				])
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('file', 'string')->nullable(true)->end();
 		});
 
 		$pngBytes = base64_decode(self::ONE_BY_ONE_PNG_BASE64, true);
@@ -173,15 +168,8 @@ final class RestApiFileUploadTest extends TestCase
 
 	public function testMode3TargetCollectionFilesActionAndNestedUploads(): void
 	{
-		$this->bootRestUploadApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+		$this->bootRestUploadApp(static function (Registry $registry, Application $app): void {
 			$registry->collection('article')
-				->primaryKey('id')
-				->field('id', 'int')->autoIncrement(true)->end()
-				->field('title', 'string')->validation('required')->end()
-				->field('cover_id', 'int')->nullable(true)->end()
-				->hasMany('photos', 'article_photo')->innerKey('id')->outerKey('article_id')->end();
-
-			$hooks->collection('article')
 				->policy(AllowAllPolicy::class)
 				->use(FileUpload::class, [
 					'field' => 'cover_id',
@@ -190,22 +178,25 @@ final class RestApiFileUploadTest extends TestCase
 					'targetPolicy' => AllowAllPolicy::class,
 					'relation' => 'cover',
 					'directory' => 'articles',
-				]);
-
-			$registry->collection('article_photo')
+				])
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
-				->field('article_id', 'int')->end()
-				->field('file_id', 'int')->nullable(false)->end();
+				->field('title', 'string')->validation('required')->end()
+				->field('cover_id', 'int')->nullable(true)->end()
+				->hasMany('photos', 'article_photo')->innerKey('id')->outerKey('article_id')->end();
 
-			$hooks->collection('article_photo')
+			$registry->collection('article_photo')
 				->policy(AllowAllPolicy::class)
 				->use(FileUpload::class, [
 					'field' => 'file_id',
 					'targetCollection' => 'files',
 					'relation' => 'file',
 					'directory' => 'article-photos',
-				]);
+				])
+				->primaryKey('id')
+				->field('id', 'int')->autoIncrement(true)->end()
+				->field('article_id', 'int')->end()
+				->field('file_id', 'int')->nullable(false)->end();
 		});
 
 		$storage = $this->testApp()->service(StorageManager::class);
@@ -262,14 +253,13 @@ final class RestApiFileUploadTest extends TestCase
 
 	public function testUnhandledUploadedFileReturns400ValidationError(): void
 	{
-		$this->bootRestUploadApp(static function (Registry $registry, Application $app, BehaviorCompiler $hooks): void {
+		$this->bootRestUploadApp(static function (Registry $registry, Application $app): void {
 			$registry->collection('plain')
+				->policy(AllowAllPolicy::class)
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('title', 'string')->end()
 				->field('attachment', 'string')->nullable(true)->end();
-
-			$hooks->collection('plain')->policy(AllowAllPolicy::class);
 		});
 
 		$this->sendMultipart('POST', '/items/plain', ['data' => '{"title":"No Handler"}'], [
@@ -279,7 +269,7 @@ final class RestApiFileUploadTest extends TestCase
 	}
 
 	/**
-	 * @param callable(Registry, Application, BehaviorCompiler): void $collections
+	 * @param callable(Registry, Application): void $collections
 	 */
 	private function bootRestUploadApp(callable $collections): void
 	{

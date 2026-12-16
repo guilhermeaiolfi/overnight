@@ -6,12 +6,11 @@ namespace Tests\ON\GraphQL;
 
 use GraphQL\Type\Definition\Type;
 use GraphQL\Type\Schema;
-use ON\Data\Definition\Registry;
 use ON\DataIntegration\Behavior\Clock;
 use ON\DataIntegration\Behavior\SoftDeletePermission;
 use ON\DataIntegration\Behavior\SoftDeletes;
-use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\BehaviorResolver;
+use ON\DataIntegration\Definition\Registry;
 use ON\GraphQL\CachedGraphQLRegistryGenerator;
 use ON\GraphQL\GraphQLRegistryGenerator;
 use PHPUnit\Framework\TestCase;
@@ -154,9 +153,8 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 			Clock::class => $clock,
 			SoftDeletes::class => new SoftDeletes($clock),
 		]);
-		$hooks = new BehaviorCompiler();
-		$hooks->collection('post')->use(SoftDeletes::class);
-		$hooks->compile($this->registry, $container);
+		$this->registry->collection('post')->use(SoftDeletes::class);
+		$this->registry->compile($container);
 
 		$behaviors = new BehaviorResolver($container);
 		$generator = new CachedGraphQLRegistryGenerator($this->registry, behaviors: $behaviors);
@@ -168,5 +166,26 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 		$second = $generator->generate();
 		$this->assertNotSame($first, $second);
 		$this->assertArrayHasKey('trashed_post', $second->getQueryType()->getFields());
+	}
+
+	public function testRegistryBehaviorMetadataInvalidatesTheCachedSchema(): void
+	{
+		$this->registry->collection('post')
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->field('title', 'string')->end()
+			->end();
+
+		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+		$first = $generator->generate();
+		$this->assertSame($first, $generator->generate());
+
+		$this->registry->metadata('overnight.registryBehaviors', ['App\\AuditAll' => ['enabled' => true]]);
+		$second = $generator->generate();
+		$this->assertNotSame($first, $second);
+
+		$this->registry->metadata('overnight.registryBehaviors', ['App\\AuditAll' => ['enabled' => false]]);
+		$third = $generator->generate();
+		$this->assertNotSame($second, $third);
 	}
 }

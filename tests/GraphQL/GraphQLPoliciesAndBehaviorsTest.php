@@ -23,9 +23,11 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\FieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushResult;
+use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -40,9 +42,10 @@ use ON\DataIntegration\Behavior\SoftDeletePermission;
 use ON\DataIntegration\Behavior\SoftDeletes;
 use ON\DataIntegration\Behavior\TenantScoped;
 use ON\DataIntegration\Behavior\Timestamps;
-use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\Container\DataRuntimeProvider;
+use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\OperationContext;
+use ON\DataIntegration\RegistryBehavior;
 use ON\GraphQL\Middleware\GraphQLMiddleware;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -158,9 +161,8 @@ final class GraphQLPoliciesAndBehaviorsTest extends TestCase
 		};
 
 		$container = $this->createTestContainer([$policy::class => $policy]);
-		$hooks = new BehaviorCompiler();
-		$hooks->collection('article')->policy($policy::class);
-		$hooks->compile($registry, $container);
+		$registry->collection('article')->policy($policy::class);
+		$registry->compile($container);
 
 		$schema = $this->createGenerator($registry, $db, services: [$policy::class => $policy], allowAllByDefault: false)->generate();
 		$reader = ['user' => new StandardUser(['id' => 'reader'])];
@@ -398,13 +400,12 @@ final class GraphQLPoliciesAndBehaviorsTest extends TestCase
 			$postTagPolicy::class => $postTagPolicy,
 		];
 		$container = $this->createTestContainer($services);
-		$hooks = new BehaviorCompiler();
-		$hooks->collection('user')->policy($userPolicy::class);
-		$hooks->collection('post')->policy($postPolicy::class);
-		$hooks->collection('comment')->policy($commentPolicy::class);
-		$hooks->collection('tag')->policy($tagPolicy::class);
-		$hooks->collection('post_tag')->policy($postTagPolicy::class);
-		$hooks->compile($registry, $container);
+		$registry->collection('user')->policy($userPolicy::class);
+		$registry->collection('post')->policy($postPolicy::class);
+		$registry->collection('comment')->policy($commentPolicy::class);
+		$registry->collection('tag')->policy($tagPolicy::class);
+		$registry->collection('post_tag')->policy($postTagPolicy::class);
+		$registry->compile($container);
 
 		$schema = $this->createGenerator($registry, $db, services: $services, allowAllByDefault: false)->generate();
 		$ctx = ['user' => new StandardUser(['id' => 10])];
@@ -591,11 +592,10 @@ final class GraphQLPoliciesAndBehaviorsTest extends TestCase
 		];
 		$container = $this->createTestContainer($services);
 
-		$hooks = new BehaviorCompiler();
-		$hooks->collection('category')
+		$registry->collection('category')
 			->policy(AllowAllPolicy::class)
 			->use(TenantScoped::class);
-		$hooks->collection('article')
+		$registry->collection('article')
 			->policy($articlePolicy::class)
 			->use(TenantScoped::class)
 			->use(SoftDeletes::class)
@@ -603,7 +603,7 @@ final class GraphQLPoliciesAndBehaviorsTest extends TestCase
 			->use(Blameable::class)
 			->use(Slug::class, ['from' => ['title'], 'uniqueBy' => 'tenant_id'])
 			->use(Auditable::class, ['failSilently' => false]);
-		$hooks->compile($registry, $container);
+		$registry->compile($container);
 
 		$generator = $this->createGenerator($registry, $db, services: $services, allowAllByDefault: false);
 		$generator
@@ -761,11 +761,10 @@ final class GraphQLPoliciesAndBehaviorsTest extends TestCase
 			$services = [DataRuntime::class => $runtime, Auditable::class => $auditable];
 			$container = $this->createTestContainer($services);
 
-			$hooks = new BehaviorCompiler();
-			$hooks->collection('item')
+			$registry->collection('item')
 				->policy(AllowAllPolicy::class)
 				->use(Auditable::class, ['failSilently' => $failSilently]);
-			$hooks->compile($registry, $container);
+			$registry->compile($container);
 
 			$schema = $this->createGenerator($registry, $db, services: $services, allowAllByDefault: false)->generate();
 
@@ -846,11 +845,10 @@ final class GraphQLPoliciesAndBehaviorsTest extends TestCase
 			$postPolicy::class => $postPolicy,
 		];
 		$container = $this->createTestContainer($services);
-		$hooks = new BehaviorCompiler();
-		$hooks->collection('post')
+		$registry->collection('post')
 			->policy($postPolicy::class)
 			->use($publishingBehavior::class);
-		$hooks->compile($registry, $container);
+		$registry->compile($container);
 
 		$generator = $this->createGenerator($registry, $db, services: $services, allowAllByDefault: false);
 
@@ -1023,11 +1021,10 @@ final class GraphQLPoliciesAndBehaviorsTest extends TestCase
 			SoftDeletes::class => new SoftDeletes($clock),
 		];
 		$container = $this->createTestContainer($services);
-		$hooks = new BehaviorCompiler();
-		$hooks->collection('node')
+		$registry->collection('node')
 			->policy(AllowAllPolicy::class)
 			->use(SoftDeletes::class);
-		$hooks->compile($registry, $container);
+		$registry->compile($container);
 
 		$generator = $this->createGenerator($registry, $db, services: $services, allowAllByDefault: false);
 		$generator->addPermissionOperation('trashed', SoftDeletePermission::ViewTrashed);
@@ -1138,5 +1135,77 @@ final class GraphQLPoliciesAndBehaviorsTest extends TestCase
 		$this->assertArrayNotHasKey('errors', $countOnly, json_encode($countOnly));
 		$this->assertSame(20, $countOnly['data']['user']['totalCount']);
 		$this->assertCount(1, $db->getExecutedQueries(), 'Count-only query should issue a single COUNT query.');
+	}
+
+	public function testRegistryBehaviorAppliesScopesTransformsAndAfterFlushCommitThroughGraphQL(): void
+	{
+		$committed = [];
+		$registryBehavior = new class ($committed) extends RegistryBehavior {
+			/** @param list<string> $committed */
+			public function __construct(private array &$committed)
+			{
+			}
+
+			public function define(Registry $registry, array $options): void
+			{
+				foreach ($registry->getCollections() as $collection) {
+					if (! $collection->hasField('tag')) {
+						$collection->field('tag', 'string')->nullable(true);
+					}
+				}
+			}
+
+			public function scope(CollectionInterface $collection, mixed $user, ScopeContext $scope, array $options): ?Scope
+			{
+				return $collection->hasField('tag')
+					? new Scope('visible_tag', static fn (FieldSourceInterface $row) => x()->eq($row->field('tag'), $options['tag']))
+					: null;
+			}
+
+			public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+			{
+				$effect = $draft->get($id);
+				if ($effect->operation === RowEffectOperation::Insert) {
+					$draft->replace($id, $effect->withValue('tag', $options['tag']));
+				}
+			}
+
+			public function afterFlushCommit(FlushResult $result, OperationContext $context, array $options): void
+			{
+				$this->committed[] = $context->collection->getName() . ':' . $options['tag'];
+			}
+		};
+
+		$registry = new Registry();
+		$registry->collection('note')
+			->policy(AllowAllPolicy::class)
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('title', 'string')->end();
+		$registry->use($registryBehavior::class, ['tag' => 'pub']);
+
+		$services = [$registryBehavior::class => $registryBehavior];
+		$registry->compile($this->createTestContainer($services));
+
+		$db = new SqliteTestDatabase([
+			'note' => [
+				'columns' => ['id' => 'INTEGER PRIMARY KEY', 'title' => 'TEXT', 'tag' => 'TEXT'],
+				'rows' => [
+					['id' => 1, 'title' => 'Visible', 'tag' => 'pub'],
+					['id' => 2, 'title' => 'Hidden', 'tag' => 'priv'],
+				],
+			],
+		]);
+
+		$schema = $this->createGenerator($registry, $db, services: $services, allowAllByDefault: false)->generate();
+
+		$list = GraphQL::executeQuery($schema, '{ note { items { id title tag } } }')->toArray();
+		$this->assertArrayNotHasKey('errors', $list, json_encode($list));
+		$this->assertSame([['id' => 1, 'title' => 'Visible', 'tag' => 'pub']], $list['data']['note']['items']);
+
+		$created = GraphQL::executeQuery($schema, 'mutation { create_note(input: { title: "New" }) { id title tag } }')->toArray();
+		$this->assertArrayNotHasKey('errors', $created, json_encode($created));
+		$this->assertSame('pub', $created['data']['create_note']['tag']);
+		$this->assertSame(['note:pub'], $committed);
 	}
 }

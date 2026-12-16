@@ -9,12 +9,11 @@ use ON\Auth\PolicyGate;
 use ON\Auth\PolicyResolver;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
-use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Mapper\ConversionGateway;
-use ON\DataIntegration\BehaviorCompiler;
 use ON\DataIntegration\BehaviorResolver;
 use ON\DataIntegration\Container\DataRuntimeFactory;
+use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\ExecutedWriteValidator;
 use ON\DataIntegration\QueryScopePlanner;
 use ON\GraphQL\GraphQLRegistryGenerator;
@@ -150,13 +149,12 @@ trait GraphQLTestFixtures
 
 	protected function allowAllCollections(Registry $registry, ?ContainerInterface $container = null): void
 	{
-		$hooks = new BehaviorCompiler();
 		foreach ($registry->getCollections() as $collection) {
 			if ($collection->metadata('overnight.policy') === null) {
-				$hooks->collection($collection->getName())->policy(AllowAllPolicy::class);
+				$registry->collection($collection->getName())->policy(AllowAllPolicy::class);
 			}
 		}
-		$hooks->compile($registry, $container ?? $this->createTestContainer());
+		$registry->compile($container ?? $this->createTestContainer());
 	}
 
 	/**

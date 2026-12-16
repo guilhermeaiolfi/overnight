@@ -468,21 +468,21 @@ final class TrustedDefinitions extends AbstractExtension
 			->field('id', 'int')->autoIncrement(true)->hidden(true)->end()
 			->field('secret', 'string')->hidden(true)->end();
 
-		$event->hooks->use(TenantScoped::class, only: ['posts', 'comments']);
-		$event->hooks->use(SoftDeletes::class, only: ['posts', 'comments']);
-		$event->hooks->use(Timestamps::class, only: ['posts', 'comments', 'notes']);
-		$event->hooks->use(Blameable::class, only: ['posts', 'comments', 'notes']);
-		$event->hooks->use(Slug::class, ['uniqueBy' => 'tenant_id'], only: ['posts', 'comments']);
-		$event->hooks->use(Auditable::class, only: ['posts', 'comments', 'notes']);
+		$event->registry->use(TenantScoped::class, only: ['posts', 'comments']);
+		$event->registry->use(SoftDeletes::class, only: ['posts', 'comments']);
+		$event->registry->use(Timestamps::class, only: ['posts', 'comments', 'notes']);
+		$event->registry->use(Blameable::class, only: ['posts', 'comments', 'notes']);
+		$event->registry->use(Slug::class, ['uniqueBy' => 'tenant_id'], only: ['posts', 'comments']);
+		$event->registry->use(Auditable::class, only: ['posts', 'comments', 'notes']);
 
-		$event->hooks->collection('posts')
+		$event->registry->collection('posts')
 			->policy(TrustedPostPolicy::class)
 			->use(Auditable::class, ['failSilently' => false]);
-		$event->hooks->collection('comments')->policy(TrustedDenyAllPolicy::class);
-		$event->hooks->collection('post_tags')
+		$event->registry->collection('comments')->policy(TrustedDenyAllPolicy::class);
+		$event->registry->collection('post_tags')
 			->policy(TrustedMembershipPolicy::class)
 			->use(TrustedMembershipBehavior::class);
-		$event->hooks->collection('drafts')->use(TrustedPreviewBehavior::class);
+		$event->registry->collection('drafts')->use(TrustedPreviewBehavior::class);
 	}
 }
 

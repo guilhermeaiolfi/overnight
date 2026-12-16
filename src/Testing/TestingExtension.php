@@ -149,7 +149,7 @@ final class TestingExtension extends AbstractExtension
 	public function onDataDefinitionConfigure(DataDefinitionConfigureEvent $event): void
 	{
 		foreach ($this->callbacks('collectionCallbacks') as $callback) {
-			$callback($event->registry, $this->app, $event->hooks);
+			$callback($event->registry, $this->app);
 		}
 	}
 
