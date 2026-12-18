@@ -106,6 +106,44 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 		$this->deleteJson('/items/secret', [1])->assertForbidden()->assertJsonPath('errors.0.extensions.code', 'FORBIDDEN');
 	}
 
+	public function testExistingChildCanBeEditedThroughItsParentWithoutAllowingADirectEdit(): void
+	{
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)
+				->withCollections(static function (Definitions $definitions): void {
+					$definitions->collection('article')
+						->policy(AllowAllPolicy::class)
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('title', 'string')->end()
+						->hasMany('images', 'image')->innerKey('id')->outerKey('article_id')->end();
+					$definitions->collection('image')
+						->policy(NestedArticleImagePolicy::class)
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('article_id', 'int')->end()
+						->field('caption', 'string')->end();
+				});
+		});
+
+		$this->fixtures()->seed([
+			'article' => [['id' => 1, 'title' => 'Article']],
+			'image' => [['id' => 1, 'article_id' => 1, 'caption' => 'Before']],
+		]);
+		$this->actingAs(new RestTestUser(7, 10));
+
+		$this->patchJson('/items/image/1', ['caption' => 'Direct'])->assertForbidden();
+		$this->patchJson('/items/article/1', [
+			'images' => ['update' => [['id' => 1, 'caption' => 'Nested']]],
+		])->assertOk();
+		$this->assertSame('Nested', $this->testApp()->pdo()->query('SELECT caption FROM image WHERE id = 1')->fetchColumn());
+
+		$this->patchJson('/items/article/1', [
+			'images' => [['id' => 1, 'caption' => 'Replacement payload']],
+		])->assertOk();
+		$this->assertSame('Replacement payload', $this->testApp()->pdo()->query('SELECT caption FROM image WHERE id = 1')->fetchColumn());
+	}
+
 	public function testReadableWritableFieldsCoversAndPolicyScopesAcrossReadsFiltersAggregatesAndWrites(): void
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
@@ -1291,5 +1329,13 @@ final class TypedAndLockedOwnerTaskPolicy extends AbstractPolicy
 	public function writableFields(OperationContext $context): array
 	{
 		return ['title', 'priority'];
+	}
+}
+
+final class NestedArticleImagePolicy extends AbstractPolicy
+{
+	public function update(OperationContext $context): bool
+	{
+		return $context->parent?->collection->getName() === 'article' && $context->relation === 'images';
 	}
 }

@@ -331,6 +331,18 @@ final class DirectusMutationBinder
 				$mutation instanceof ToManyExplicitMutation => $this->bindToManyExplicit($session, $ownerRecord, $mutation, $scopedRuntime, $ownerContext, $authorization),
 				default => [],
 			};
+			foreach ($children as $child) {
+				$record = $child->rootRecord;
+				if ($record === null || $record->isNew()) {
+					continue;
+				}
+				if ($child->operation === 'update' && $child->mutation->values === [] && $child->mutation->relations === []) {
+					// Unlinks emit a relation-owned effect and are authorized with its generated FK values.
+					continue;
+				}
+
+				$session->relation($ownerRecord, $mutation->relation()->getName())->includeWrite($record);
+			}
 			array_push($bound, ...$children);
 		}
 

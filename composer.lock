@@ -68,12 +68,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/guilhermeaiolfi/overnight-data.git",
-                "reference": "251502cc128fc039046b1a15e043144b5774232a"
+                "reference": "5644b3c7441bf2220c8d381cbe5186ab5a45dc56"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/251502cc128fc039046b1a15e043144b5774232a",
-                "reference": "251502cc128fc039046b1a15e043144b5774232a",
+                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/5644b3c7441bf2220c8d381cbe5186ab5a45dc56",
+                "reference": "5644b3c7441bf2220c8d381cbe5186ab5a45dc56",
                 "shasum": ""
             },
             "require": {
