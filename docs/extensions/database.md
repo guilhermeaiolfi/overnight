@@ -56,7 +56,7 @@ $config->setMigrationConfig(new MigrationConfig(
 
 ## Schema Definition & Querying (`ON\Data`)
 
-Overnight defines collections through the sole `ON\Data\Definition\Registry` (registered via `DataDefinitionConfigureEvent`). `ON\Data\DataRuntime` and `ON\Data\Database\Schema\SchemaSynchronizer` drive queries, REST/GraphQL resolution, schema introspection, diffs, and DDL generation without Cycle. If you install optional `cycle/orm` + `cycle/schema-builder` and configure a `CycleDatabase`, `ON\DB\Cycle\Schema\CycleRegistryGenerator` also compiles the same registry into Cycle ORM schema.
+Overnight authors collections on mutable `ON\Data\Definition\Definitions` (via `DataDefinitionConfigureEvent::$definitions`) and compiles them into a sealed `ON\Data\Definition\Registry`. `ON\Data\DataRuntime` and `ON\Data\Database\Schema\SchemaSynchronizer` drive queries, ORM sessions, REST/GraphQL resolution, schema introspection, diffs, and DDL generation without Cycle. If you install optional `cycle/orm` + `cycle/schema-builder` and configure a `CycleDatabase`, `ON\DB\Cycle\Schema\CycleRegistryGenerator` also compiles the same registry into Cycle ORM schema.
 
 ```php
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
@@ -68,7 +68,7 @@ final class AppDefinitionsExtension extends AbstractExtension
     public function register(Init $init): void
     {
         $init->on(DataDefinitionConfigureEvent::class, function (DataDefinitionConfigureEvent $event): void {
-            $event->registry
+            $event->definitions
                 ->collection('user')
                 ->table('users')
                 ->primaryKey('id')
@@ -138,7 +138,7 @@ class UserRepository
 Define relations on collections using the ON\Data fluent builder (`innerKey` on the source collection, `outerKey` on the target collection):
 
 ```php
-$event->registry
+$event->definitions
     ->collection('post')
     ->table('posts')
     ->primaryKey('id')
@@ -438,7 +438,7 @@ under Swoole.
 ## Best Practices
 
 1. **Use repositories** - Encapsulate data access logic
-2. **Define entities clearly** - Register collections on `ON\Data\Definition\Registry` via `DataDefinitionConfigureEvent`
+2. **Define entities clearly** - Register collections on `ON\Data\Definition\Definitions` via `DataDefinitionConfigureEvent`
 3. **Run migrations** - Never modify schema directly in production
 4. **Use transactions** - Wrap multi-table operations
 5. **Index wisely** - Add indexes for frequent queries

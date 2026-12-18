@@ -9,21 +9,21 @@ use Laminas\Diactoros\Response\JsonResponse;
 use Laminas\Diactoros\ServerRequest;
 use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
-use ON\Auth\AbstractPolicy;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\Clock;
 use ON\Data\DataRuntime;
-use ON\Data\Definition\Registry;
+use ON\Data\DataRuntimeProvider;
+use ON\Data\Definition\Definitions;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use function ON\Data\Query\x;
-use ON\DataIntegration\Behavior;
-use ON\DataIntegration\Behavior\Clock;
 use ON\DataIntegration\Behavior\FileUpload;
 use ON\DataIntegration\Behavior\Upload\CollectionUploadStrategy;
-use ON\DataIntegration\Container\DataRuntimeProvider;
-use ON\DataIntegration\OperationContext;
 use ON\FS\Path;
 use ON\FS\PathRegistry;
 use ON\RestApi\Middleware\RestMiddleware;
@@ -62,8 +62,9 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testDeniedDeleteReportsErrorAndKeepsTheWholeBatch(): void
 	{
-		[$registry, $database] = $this->assetFixtures();
-		$registry->getCollection('asset')->metadata('overnight.policy', ProtectAssetOneDeletePolicy::class);
+		[$definitions, $database] = $this->assetFixtures();
+		$definitions->collection('asset')->policy(ProtectAssetOneDeletePolicy::class);
+		$registry = $this->buildRegistry($definitions);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
 		$this->sendJson($middleware, 'POST', '/items/asset', ['title' => 'Second']);
 
@@ -78,9 +79,10 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testNestedDateRulesValidateTheSubmittedFormat(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$registry->getCollection('post')->getField('created_at')->validation('date:Y-m-d');
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$definitions->collection('post')->field('created_at')->validation('date:Y-m-d');
+		$registry = $this->buildRegistry($definitions);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $this->createFullDatabase()));
 
 		foreach (['2026-11-26' => 200, '2026-11-26T12:30:00+00:00' => 400] as $date => $status) {
@@ -96,8 +98,9 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testNestedCreateAcceptsARequiredForeignKeyFromItsParent(): void
 	{
-		[$registry, $database] = $this->assetFixtures();
-		$registry->getCollection('attachment')->getField('asset_id')->validation('required|integer');
+		[$definitions, $database] = $this->assetFixtures();
+		$definitions->collection('attachment')->field('asset_id')->validation('required|integer');
+		$registry = $this->buildRegistry($definitions);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
 
 		$response = $this->sendJson($middleware, 'POST', '/items/asset', ['title' => 'Parent', 'attachments' => [['title' => 'Child']]]);
@@ -118,10 +121,11 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testInvalidGeneratedForeignKeyRollsBackTheBatchBeforeAfterCommit(): void
 	{
-		[$registry, $database] = $this->assetFixtures();
-		$registry->getCollection('attachment')->getField('asset_id')->validation('required|in:2');
+		[$definitions, $database] = $this->assetFixtures();
+		$definitions->collection('attachment')->field('asset_id')->validation('required|in:2');
 		$recorder = new AfterCommitRecorderBehavior();
-		$registry->getCollection('asset')->metadata('overnight.behaviors', [AfterCommitRecorderBehavior::class => []]);
+		$definitions->collection('asset')->use(AfterCommitRecorderBehavior::class);
+		$registry = $this->buildRegistry($definitions, services: [AfterCommitRecorderBehavior::class => $recorder]);
 		$middleware = $this->createRestMiddleware(
 			$registry,
 			$this->createItems($registry, $database),
@@ -143,9 +147,10 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testNestedRuleCanReferenceTheGeneratedParentKey(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$registry->getCollection('post')->getField('status')->validation('required_if:user_id,4');
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$definitions->collection('post')->field('status')->validation('required_if:user_id,4');
+		$registry = $this->buildRegistry($definitions);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $this->createFullDatabase()));
 
 		$response = $this->sendJson($middleware, 'POST', '/items/user', [
@@ -157,14 +162,16 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testDeniedWritesDoNotRunFrameworkUploadOrPreconditionChecks(): void
 	{
-		[$registry, $database] = $this->assetFixtures(withFileUpload: true);
-		$registry->getCollection('asset')->metadata('overnight.policy', DenyAssetWritesPolicy::class);
+		[$definitions, $database] = $this->assetFixtures(withFileUpload: true);
+		$definitions->collection('asset')->policy(DenyAssetWritesPolicy::class);
 		$storage = $this->createStorageManager();
-		$runtime = $this->createItems($registry, $database);
+		$runtime = $this->createDataRuntime($database);
+		$uploadServices = $this->fileUploadServices($runtime, $storage);
+		$registry = $this->buildRegistry($definitions, services: $uploadServices);
 		$middleware = $this->createRestMiddleware(
 			$registry,
 			$runtime,
-			services: $this->fileUploadServices($runtime, $storage),
+			services: $uploadServices,
 		);
 
 		$upload = new UploadedFile((new StreamFactory())->createStream('document'), 8, UPLOAD_ERR_OK, 'document.txt');
@@ -180,13 +187,15 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testRawMultipartPatchPreservesJsonFieldsAndUploadedFiles(): void
 	{
-		[$registry, $database] = $this->assetFixtures(withFileUpload: true);
+		[$definitions, $database] = $this->assetFixtures(withFileUpload: true);
 		$storage = $this->createStorageManager();
-		$runtime = $this->createItems($registry, $database);
+		$runtime = $this->createDataRuntime($database);
+		$uploadServices = $this->fileUploadServices($runtime, $storage);
+		$registry = $this->buildRegistry($definitions, services: $uploadServices);
 		$middleware = $this->createRestMiddleware(
 			$registry,
 			$runtime,
-			services: $this->fileUploadServices($runtime, $storage),
+			services: $uploadServices,
 		);
 		$multipart = "--sample\r\n"
 			. "Content-Disposition: form-data; name=\"data\"\r\n\r\n"
@@ -230,9 +239,10 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testNestedCreatesValidateAndExposePersistedKeyToAfterCommit(): void
 	{
-		[$registry, $database] = $this->assetFixtures();
+		[$definitions, $database] = $this->assetFixtures();
 		$recorder = new AfterCommitRecorderBehavior();
-		$registry->getCollection('attachment')->metadata('overnight.behaviors', [AfterCommitRecorderBehavior::class => []]);
+		$definitions->collection('attachment')->use(AfterCommitRecorderBehavior::class);
+		$registry = $this->buildRegistry($definitions, services: [AfterCommitRecorderBehavior::class => $recorder]);
 		$middleware = $this->createRestMiddleware(
 			$registry,
 			$this->createItems($registry, $database),
@@ -259,11 +269,12 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testTransformReceivesTypedValuesBeforeFlush(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
 		$database = $this->createFullDatabase();
 		$observer = new TypedCreatedAtObserverBehavior();
-		$registry->getCollection('post')->metadata('overnight.behaviors', [TypedCreatedAtObserverBehavior::class => []]);
+		$definitions->collection('post')->use(TypedCreatedAtObserverBehavior::class);
+		$registry = $this->buildRegistry($definitions, services: [TypedCreatedAtObserverBehavior::class => $observer]);
 		$middleware = $this->createRestMiddleware(
 			$registry,
 			$this->createItems($registry, $database),
@@ -319,12 +330,13 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testMalformedCompositeKeyIsABadRequest(): void
 	{
-		$registry = new Registry();
-		$registry->collection('asset')
+		$definitions = new Definitions();
+		$definitions->collection('asset')
 			->primaryKey('account_id', 'id')
 			->field('account_id', 'int')->end()
 			->field('id', 'int')->end()
 			->end();
+		$registry = $this->buildRegistry($definitions);
 		$database = new PdoSqliteTestDatabase();
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
 
@@ -335,10 +347,11 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testListTotalCountPreservesPolicyScopeAndNestedAliasesKeepTheirParents(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
 		$database = $this->createFullDatabase();
-		$registry->getCollection('user')->metadata('overnight.policy', FirstTwoUsersPolicy::class);
+		$definitions->collection('user')->policy(FirstTwoUsersPolicy::class);
+		$registry = $this->buildRegistry($definitions);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
 		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
 			'fields' => 'id,articles.id,articles.replies.id',
@@ -365,10 +378,11 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testListTotalCountPreservesPolicyScopeWithRelationExistsFilter(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
 		$database = $this->createFullDatabase();
-		$registry->getCollection('user')->metadata('overnight.policy', FirstTwoUsersPolicy::class);
+		$definitions->collection('user')->policy(FirstTwoUsersPolicy::class);
+		$registry = $this->buildRegistry($definitions);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
 		$request = (new ServerRequest(uri: '/items/user'))->withQueryParams([
 			'filter' => ['posts.tags.name' => ['_eq' => 'PHP']],
@@ -384,10 +398,11 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	public function testListTotalCountPreservesBehaviorScopeWithSearchAndParserTagsDeepConditions(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
 		$database = $this->createFullDatabase();
-		$registry->getCollection('user')->metadata('overnight.behaviors', [FirstTwoUsersScopeBehavior::class => []]);
+		$definitions->collection('user')->use(FirstTwoUsersScopeBehavior::class);
+		$registry = $this->buildRegistry($definitions);
 
 		$runtime = $this->createDataRuntime($database);
 		$middleware = $this->createRestMiddleware($registry, $this->createItems($registry, $database));
@@ -434,9 +449,9 @@ final class RestApiMutationSecurityTest extends TestCase
 
 	private function assetFixtures(bool $withFileUpload = false): array
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 		if ($withFileUpload) {
-			$registry->collection('files')
+			$definitions->collection('files')
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('storage', 'string')->maxLength(64)->nullable(false)->end()
@@ -447,22 +462,19 @@ final class RestApiMutationSecurityTest extends TestCase
 				->field('filesize', 'int')->nullable(true)->end()
 				->field('uploaded_on', 'datetime')->nullable(true)->end();
 		}
-		$asset = $registry->collection('asset')
+		$asset = $definitions->collection('asset')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end()
 			->field('file_id', 'int')->nullable(true)->end()
 			->hasMany('attachments', 'attachment')->innerKey('id')->outerKey('asset_id')->end();
 		if ($withFileUpload) {
-			$asset->getField('file_id')->metadata('upload', true);
-			$asset->metadata('overnight.behaviors', [
-				FileUpload::class => [
-					'field' => 'file_id',
-					'targetCollection' => 'files',
-				],
+			$asset->use(FileUpload::class, [
+				'field' => 'file_id',
+				'targetCollection' => 'files',
 			]);
 		}
-		$registry->collection('attachment')
+		$definitions->collection('attachment')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('asset_id', 'int')->end()
@@ -497,7 +509,7 @@ final class RestApiMutationSecurityTest extends TestCase
 
 		$database = new PdoSqliteTestDatabase($tables);
 
-		return [$registry, $database];
+		return [$definitions, $database];
 	}
 
 	private function createStorageManager(): StorageManager
@@ -514,8 +526,7 @@ final class RestApiMutationSecurityTest extends TestCase
 	 */
 	private function fileUploadServices(DataRuntime $runtime, StorageManager $storage): array
 	{
-		$runtimeContainer = $this->createServiceContainer([DataRuntime::class => $runtime]);
-		$runtimeProvider = new DataRuntimeProvider($runtimeContainer);
+		$runtimeProvider = new DataRuntimeProvider(static fn (): DataRuntime => $runtime);
 		$stager = new UploadedFileStager($storage);
 		$strategyContainer = $this->createServiceContainer([
 			CollectionUploadStrategy::class => new CollectionUploadStrategy($storage, $runtimeProvider),

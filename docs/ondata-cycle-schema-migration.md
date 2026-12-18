@@ -6,9 +6,9 @@ Overnight uses **`ON\Data\Definition\Registry`** as the sole entity-definition r
 
 | Concern | Location |
 |---------|----------|
-| Definition API | `guilhermeaiolfi/overnight-data` → `ON\Data\Definition\*` |
+| Definition API | `guilhermeaiolfi/overnight-data` → `ON\Data\Definition\Definitions` (authoring), `ON\Data\Definition\Registry` (sealed runtime) |
 | Framework wiring | `ON\DataIntegration\DataExtension` |
-| Container binding | `Registry::class` → `DefinitionRegistryProvider` |
+| Container bindings | `Registry::class` → `DefinitionRegistryProvider`, `ServiceResolverInterface::class` → `ContainerServiceResolver`, `ON\Data\DataRuntimeProvider::class` → `DataRuntimeProviderFactory` |
 | Cycle schema compile | `ON\DB\Cycle\Schema\CycleRegistryGenerator` |
 
 There is no parallel ORM definition registry and no adapter layer between ON\Data and consumers.
@@ -27,7 +27,7 @@ final class BlogDefinitionsExtension extends AbstractExtension
     public function register(Init $init): void
     {
         $init->on(DataDefinitionConfigureEvent::class, function (DataDefinitionConfigureEvent $event): void {
-            $event->registry
+            $event->definitions
                 ->collection('post')
                 ->primaryKey('id')
                 ->field('id', 'int')->autoIncrement(true)->end()
@@ -39,8 +39,8 @@ final class BlogDefinitionsExtension extends AbstractExtension
 ```
 
 - Event class: `ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent`
-- Payload: public `Registry $registry`
-- Do **not** use deleted APIs: `OrmConfigureEvent`, `ON\ORM\Container\RegistryFactory`, or `ON\ORM\Definition\*`
+- Payload: public `Definitions $definitions` (`ON\Data\Definition\Definitions`)
+- Do **not** use deleted APIs: `OrmConfigureEvent`, `ON\ORM\Container\RegistryFactory`, `ON\ORM\Definition\*`, `ON\DataIntegration\Definition\Registry`, or `ON\DataIntegration\Definition\Collection`
 
 Primary keys are declared at **collection** level: `->primaryKey('id')` or `->primaryKey('tenant_id', 'slug')`. Field-level `primaryKey(true)` is not part of the ON\Data API.
 
@@ -48,12 +48,12 @@ Primary keys are declared at **collection** level: `->primaryKey('id')` or `->pr
 
 `DefinitionRegistryProvider` resolves `ON\Data\Definition\Registry` as follows:
 
-1. **Warm (cache hit)** — if `data-definitions.php` exists and the app is **not** in debug mode, load the exported array and construct `new Registry($definitions)`.
-2. **Cold (cache miss or debug)** — create an empty `Registry`, emit `DataDefinitionConfigureEvent`, then write `$registry->all()` to the cache file and return a fresh `Registry` from that snapshot. In debug mode the cache file is ignored on read so definition listeners always run.
+1. **Warm (cache hit)** — if `data-definitions.php` exists and the app is **not** in debug mode, `DefinitionCache::load()` validates the versioned framework envelope (`DefinitionCache::CACHE_VERSION`, currently `2`) and canonical `Registry` envelope (`kind: 'registry'`, `version: 1`) and restores a sealed runtime registry via `Registry::fromArray()`. Stale, legacy unversioned, or malformed cache files are rejected and automatically rebuilt via the cold path.
+2. **Cold boot** starts with `ON\Data\Definition\Definitions` and emits `DataDefinitionConfigureEvent`. The provider calls `$definitions->build($services)` with the container resolver and returns the sealed registry. Outside debug mode it also writes `$registry->toArray()` atomically to the cache. A lazy `ON\Data\DataRuntimeProvider` keeps offline builds and `definitions:warmup` independent of the database.
 
 Default cache path: `{project}/var/cache/data-definitions.php` (overridable via DataExtension options `cache_file` / `cache_path`).
 
-Because `DefinitionCache` exports `$registry->all()` with `var_export()`, all collection, field, and relation metadata must remain plain cacheable data (no closures or object instances). GraphQL `gql::*` overrides store stable string identifiers resolved at runtime via `ON\GraphQL\GraphQLOverrides` (see [GraphQL cacheable overrides upgrade notes](extensions/graphql-overrides-upgrade.md)).
+Because `DefinitionCache` exports `$registry->toArray()` with `var_export()`, all collection, field, and relation metadata must remain plain cacheable data (no closures or object instances). GraphQL `gql::*` overrides store stable string identifiers resolved at runtime via `ON\GraphQL\GraphQLOverrides` (see [GraphQL cacheable overrides upgrade notes](extensions/graphql-overrides-upgrade.md)).
 
 CLI helpers:
 

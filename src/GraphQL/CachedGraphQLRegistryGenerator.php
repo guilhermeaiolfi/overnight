@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\GraphQL;
 
 use GraphQL\Type\Schema;
+use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Mapper\StorageType;
 use ON\GraphQL\Resolver\NestedCreateRelations;
 
@@ -58,7 +59,7 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 		}
 		$parts[] = ['permissions', $permissionFingerprints];
 		$parts[] = ['overridesVersion', $this->overrides->getVersion()];
-		$parts[] = ['registryBehaviors', $this->ormRegistry->metadata('overnight.registryBehaviors') ?? []];
+		$parts[] = ['registryBehaviors', $this->ormRegistry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS, [])];
 
 		foreach ($this->ormRegistry->getCollections() as $collection) {
 			$collectionName = $collection->getName();
@@ -69,11 +70,11 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 			}
 
 			$collectionTarget = "collection '{$collectionName}'";
-			$findAllResolver = GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::findAll'), 'gql::resolver::findAll', $collectionTarget);
-			$findByIdResolver = GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::findById'), 'gql::resolver::findById', $collectionTarget);
-			$createResolver = GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::create'), 'gql::resolver::create', $collectionTarget);
-			$updateResolver = GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::update'), 'gql::resolver::update', $collectionTarget);
-			$deleteResolver = GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::delete'), 'gql::resolver::delete', $collectionTarget);
+			$findAllResolver = GraphQLOverrides::parseMetadataId($collection->getMetadata('gql::resolver::findAll'), 'gql::resolver::findAll', $collectionTarget);
+			$findByIdResolver = GraphQLOverrides::parseMetadataId($collection->getMetadata('gql::resolver::findById'), 'gql::resolver::findById', $collectionTarget);
+			$createResolver = GraphQLOverrides::parseMetadataId($collection->getMetadata('gql::resolver::create'), 'gql::resolver::create', $collectionTarget);
+			$updateResolver = GraphQLOverrides::parseMetadataId($collection->getMetadata('gql::resolver::update'), 'gql::resolver::update', $collectionTarget);
+			$deleteResolver = GraphQLOverrides::parseMetadataId($collection->getMetadata('gql::resolver::delete'), 'gql::resolver::delete', $collectionTarget);
 			$usesBuiltInCreate = $createResolver === null;
 			$usesBuiltInUpdate = $updateResolver === null;
 
@@ -85,7 +86,7 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 				$updateResolver,
 				$deleteResolver,
 			];
-			$parts[] = ['behaviors', $collection->metadata('overnight.behaviors') ?? []];
+			$parts[] = ['behaviors', $collection->getMetadata(DefinitionMetadata::BEHAVIORS, [])];
 
 			if ($this->behaviors !== null && $this->permissionOperations !== []) {
 				$resolvedOps = [];
@@ -103,11 +104,11 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 				}
 
 				$fieldTarget = "field '{$collectionName}.{$name}'";
-				$enumMetadata = $field->metadata('enum');
+				$enumMetadata = $field->getMetadata('enum');
 				$enumPart = is_array($enumMetadata) ? json_encode($enumMetadata) : '';
-				$overrideType = GraphQLOverrides::parseMetadataId($field->metadata('gql::type'), 'gql::type', $fieldTarget);
-				$inputOverrideType = GraphQLOverrides::parseMetadataId($field->metadata('gql::inputType'), 'gql::inputType', $fieldTarget);
-				$fieldResolver = GraphQLOverrides::parseMetadataId($field->metadata('gql::resolver'), 'gql::resolver', $fieldTarget);
+				$overrideType = GraphQLOverrides::parseMetadataId($field->getMetadata('gql::type'), 'gql::type', $fieldTarget);
+				$inputOverrideType = GraphQLOverrides::parseMetadataId($field->getMetadata('gql::inputType'), 'gql::inputType', $fieldTarget);
+				$fieldResolver = GraphQLOverrides::parseMetadataId($field->getMetadata('gql::resolver'), 'gql::resolver', $fieldTarget);
 				$dataType = $field->getDataType();
 				$dataTypePart = $dataType instanceof StorageType ? $dataType->toArray() : $dataType;
 
@@ -121,7 +122,7 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 					$field->isNullable() ? 'n' : 'nn',
 					'v',
 					$field->isFilterable() ? 'f' : 'nf',
-					$field->metadata('upload') === true ? 'u' : 'nu',
+					$field->getMetadata('upload') === true ? 'u' : 'nu',
 					$enumPart,
 					$overrideType,
 					$inputOverrideType,
@@ -138,7 +139,7 @@ class CachedGraphQLRegistryGenerator extends GraphQLRegistryGenerator
 				}
 
 				$relationTarget = "relation '{$collectionName}.{$name}'";
-				$relationResolver = GraphQLOverrides::parseMetadataId($relation->metadata('gql::resolver'), 'gql::resolver', $relationTarget);
+				$relationResolver = GraphQLOverrides::parseMetadataId($relation->getMetadata('gql::resolver'), 'gql::resolver', $relationTarget);
 				$supportsNested = NestedCreateRelations::supports($relation);
 				$parts[] = [
 					'rel',

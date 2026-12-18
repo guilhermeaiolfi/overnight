@@ -48,8 +48,8 @@ Use `ON\Testing\TestCase` (or the `ON\Testing\InteractsWithTestApplication` trai
 ### Booting a Test Application
 
 ```php
-use ON\Auth\AllowAllPolicy;
-use ON\DataIntegration\Definition\Registry;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Definition\Definitions;
 use ON\Router\RouterExtension;
 use ON\Testing\Preset\GraphQLPreset;
 use ON\Testing\Preset\RestApiPreset;
@@ -63,8 +63,8 @@ final class PostPipelineTest extends TestCase
             $builder
                 ->with(RestApiPreset::class)
                 ->with(GraphQLPreset::class)
-                ->withCollections(static function (Registry $registry): void {
-                    $registry->collection('post')
+                ->withCollections(static function (Definitions $definitions): void {
+                    $definitions->collection('post')
                         ->policy(AllowAllPolicy::class)
                         ->primaryKey('id')
                         ->field('id', 'int')->autoIncrement(true)->end()
@@ -86,7 +86,7 @@ You can also boot directly without the trait via `TestApplication::boot(...)` or
 ```php
 $app = TestApplication::boot([
     'presets' => [RestApiPreset::class => []],
-    'collections' => static function (Registry $registry): void { /* ... */ },
+    'collections' => static function (Definitions $definitions): void { /* ... */ },
 ]);
 try {
     $app->getJson('/items/post')->assertOk();
@@ -157,7 +157,7 @@ HTTP and JSON helpers:
 - `$this->get()`, `post()`, `put()`, `patch()`, `delete()`
 - `$this->getJson()`, `postJson()`, `putJson()`, `patchJson()`, `deleteJson()`
 - `TestResponse`: `assertStatus()`, `assertOk()`, `assertCreated()`, `assertNoContent()`, `assertRedirect()`, `assertBadRequest()`, `assertUnauthorized()`, `assertForbidden()`, `assertNotFound()`, `assertUnprocessable()`, `assertHeader()`, `assertSee()`, `assertJson()`, `assertExactJson()`, `assertJsonPath()`, `assertJsonCount()`, `assertJsonStructure()`
-- Note for `RestApi` & `GraphQL`: Collections default-deny (`401`/`403`) until a policy is registered (for example `$registry->collection('post')->policy(AllowAllPolicy::class)`). Register policy and `Behavior` / `RegistryBehavior` class names or plain option arrays on `$registry` rather than closures so `Registry::all()` cache export succeeds.
+REST and GraphQL deny access by default. For an unrestricted test collection, use `$definitions->collection('post')->policy(AllowAllPolicy::class)`. Register policy and behavior classes by name and keep options as plain data so the registry can be cached.
 
 GraphQL helper:
 

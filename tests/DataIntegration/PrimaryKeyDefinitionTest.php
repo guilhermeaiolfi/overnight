@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\DataIntegration;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\RestApi\Support\PrimaryKey;
 use PHPUnit\Framework\TestCase;
 
@@ -12,13 +12,13 @@ final class PrimaryKeyDefinitionTest extends TestCase
 {
 	public function testSinglePrimaryKeyKeepsScalarUrlIdBehavior(): void
 	{
-		$registry = new Registry();
-		$collection = $registry->collection('article')
+		$definitions = new Definitions();
+		$definitions->collection('article')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
-			->end()
-			->getCollection('article');
+			->end();
+		$collection = $definitions->build()->getCollection('article');
 
 		$identity = PrimaryKey::of($collection)->extractFromInput(['id' => 123]);
 
@@ -29,14 +29,14 @@ final class PrimaryKeyDefinitionTest extends TestCase
 
 	public function testCompositePrimaryKeyRoundTripsThroughStableUrlId(): void
 	{
-		$registry = new Registry();
-		$collection = $registry->collection('page')
+		$definitions = new Definitions();
+		$definitions->collection('page')
 			->primaryKey('tenant_id', 'slug')
 			->field('tenant_id', 'int')->column('tenant_id')->end()
 			->field('slug', 'string')->column('slug')->end()
 			->field('title', 'string')->end()
-			->end()
-			->getCollection('page');
+			->end();
+		$collection = $definitions->build()->getCollection('page');
 
 		$primaryKey = PrimaryKey::of($collection);
 		$identity = $primaryKey->extractFromInput(['tenant_id' => 10, 'slug' => 'home']);
@@ -52,14 +52,14 @@ final class PrimaryKeyDefinitionTest extends TestCase
 
 	public function testCompositePrimaryKeyCanExtractByColumnName(): void
 	{
-		$registry = new Registry();
-		$collection = $registry->collection('page')
+		$definitions = new Definitions();
+		$definitions->collection('page')
 			->primaryKey('tenantId', 'slug')
 			->field('tenantId', 'int')->column('tenant_id')->end()
 			->field('slug', 'string')->column('page_slug')->end()
 			->field('title', 'string')->end()
-			->end()
-			->getCollection('page');
+			->end();
+		$collection = $definitions->build()->getCollection('page');
 
 		$identity = PrimaryKey::of($collection)->extractFromRow([
 			'tenant_id' => 7,

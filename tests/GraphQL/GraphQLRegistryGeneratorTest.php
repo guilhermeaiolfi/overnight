@@ -9,15 +9,16 @@ use GraphQL\Type\Definition\CustomScalarType;
 use GraphQL\Type\Definition\EnumType;
 use GraphQL\Type\Definition\NonNull;
 use GraphQL\Type\Schema;
-use ON\Auth\AbstractPolicy;
-use ON\Auth\AllowAllPolicy;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
 use ON\Auth\User\StandardUser;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\DataIntegration\Definition\Registry;
-use ON\DataIntegration\OperationContext;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\AbstractPolicy;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
+use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\GraphQL\CachedGraphQLRegistryGenerator;
 use ON\GraphQL\GraphQLOverrides;
 use ON\GraphQL\GraphQLRegistryGenerator;
@@ -26,27 +27,28 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
 use Tests\ON\GraphQL\Support\GraphQLTestFixtures;
+use Tests\ON\GraphQL\Support\KeylessCustomManyRelation;
 
 final class GraphQLRegistryGeneratorTest extends TestCase
 {
 	use GraphQLTestFixtures;
 
-	private Registry $registry;
+	private Definitions $registry;
 
 	protected function setUp(): void
 	{
-		$this->registry = new Registry();
+		$this->registry = new Definitions();
 	}
 
 	public function testCanBeInstantiated(): void
 	{
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$this->assertInstanceOf(GraphQLRegistryGenerator::class, $generator);
 	}
 
 	public function testGenerateSchemaWithoutCollections(): void
 	{
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$schema = $generator->generate();
 
 		$this->assertInstanceOf(Schema::class, $schema);
@@ -59,7 +61,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$collection->field('id', 'int')->type('int')->end();
 		$collection->field('name', 'string')->type('string')->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$schema = $generator->generate();
 
 		$this->assertInstanceOf(Schema::class, $schema);
@@ -81,7 +83,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->field('title', 'string')->type('string')->end()
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$schema = $generator->generate();
 
 		$this->assertInstanceOf(Schema::class, $schema);
@@ -100,7 +102,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->hidden(true)
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$schema = $generator->generate();
 
 		$this->assertInstanceOf(Schema::class, $schema);
@@ -118,7 +120,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$overrides = (new GraphQLOverrides())
 			->registerResolver('user.findAll', static fn (array $args, mixed $context): array => ['items' => [], 'totalCount' => 0]);
 
-		$generator = new GraphQLRegistryGenerator($this->registry, overrides: $overrides);
+		$generator = new GraphQLRegistryGenerator($this->registry->build(), overrides: $overrides);
 		$schema = $generator->generate();
 
 		$this->assertInstanceOf(Schema::class, $schema);
@@ -142,7 +144,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		]);
 		$overrides = (new GraphQLOverrides())->registerType('EmailType', $emailType);
 
-		$generator = new GraphQLRegistryGenerator($this->registry, overrides: $overrides);
+		$generator = new GraphQLRegistryGenerator($this->registry->build(), overrides: $overrides);
 		$schema = $generator->generate();
 		$schema->assertValid();
 
@@ -159,7 +161,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->field('id', 'int')->type('int')->end()
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$schema = $generator->generate();
 
 		$queryType = $schema->getQueryType();
@@ -179,7 +181,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->field('id', 'int')->type('int')->end()
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$schema = $generator->generate();
 
 		$queryType = $schema->getQueryType();
@@ -199,7 +201,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->field('id', 'int')->type('int')->end()
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$schema = $generator->generate();
 
 		$this->assertNotNull($schema->getMutationType());
@@ -215,7 +217,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 
 		$overrides = (new GraphQLOverrides())->registerResolver('user.update', static fn (): mixed => null);
 
-		$generator = new GraphQLRegistryGenerator($this->registry, overrides: $overrides);
+		$generator = new GraphQLRegistryGenerator($this->registry->build(), overrides: $overrides);
 		$schema = $generator->generate();
 
 		$this->assertNotNull($schema->getMutationType());
@@ -232,7 +234,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->metadata('gql::resolver::create', 'user.create')
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry, overrides: $overrides);
+		$generator = new GraphQLRegistryGenerator($this->registry->build(), overrides: $overrides);
 		$schema = $generator->generate();
 
 		$mutationType = $schema->getMutationType();
@@ -329,7 +331,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->field('status', 'string')->type('string')->end()
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$schema = $generator->generate();
 
 		$queryType = $schema->getQueryType();
@@ -354,7 +356,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->field('password', 'string')->type('string')->hidden(true)->end()
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$schema = $generator->generate();
 
 		$queryType = $schema->getQueryType();
@@ -385,7 +387,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->assertFalse($nameField->isPrimaryKey());
 		$this->assertTrue($nameField->isFilterable());
 
-		$schema = (new GraphQLRegistryGenerator($this->registry))->generate();
+		$schema = (new GraphQLRegistryGenerator($this->registry->build()))->generate();
 		$queryType = $schema->getQueryType();
 		$userArgs = $queryType->getField('user')->args;
 		$argNames = array_map(static fn ($arg) => $arg->name, $userArgs);
@@ -403,7 +405,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 				->end()
 			->end();
 
-		$generator = new GraphQLRegistryGenerator($this->registry);
+		$generator = new GraphQLRegistryGenerator($this->registry->build());
 		$schema = $generator->generate();
 
 		$queryType = $schema->getQueryType();
@@ -437,7 +439,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->hasOne('profile', 'profile')->innerKey('id')->outerKey('user_id')->end()
 			->end();
 
-		$schema = (new GraphQLRegistryGenerator($this->registry))->generate();
+		$schema = (new GraphQLRegistryGenerator($this->registry->build()))->generate();
 		$create = $schema->getMutationType()->getField('create_user');
 
 		$this->assertArrayNotHasKey('profile', $create->getType()->getFields());
@@ -477,9 +479,9 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->through('membership')->innerKey('user_id')->outerKey('department_id')->end()
 			->end();
 
-		$this->allowAllCollections($this->registry);
-		$policies = new PolicyResolver($this->createTestContainer());
-		$generator = new CachedGraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies);
+		$built = $this->buildRegistry($this->registry);
+		$policies = new PolicyResolver(new ContainerServiceResolver($this->createTestContainer()));
+		$generator = new CachedGraphQLRegistryGenerator($built, authorization: new PolicyGate($policies), policies: $policies);
 		$schema = $generator->generate();
 		$create = $schema->getMutationType()->getField('create_user');
 		$inputFields = $create->args[0]->getType()->getWrappedType()->getFields();
@@ -493,12 +495,14 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->assertArrayNotHasKey('latest_post', $inputFields);
 		$this->assertArrayHasKey('latest_post', $outputFields);
 
-		$generator->registerResolver('user.create', static fn (array $args) => (object) [
+		$user->metadata('gql::resolver::create', 'user.create');
+		$builtWithOverride = $this->buildRegistry($this->registry);
+		$overrideGenerator = new CachedGraphQLRegistryGenerator($builtWithOverride, authorization: new PolicyGate($policies), policies: $policies);
+		$overrideGenerator->registerResolver('user.create', static fn (array $args) => (object) [
 			'id' => 10,
 			'department_id' => strlen($args['input']['department']['name']),
 		]);
-		$user->metadata('gql::resolver::create', 'user.create');
-		$schema = $generator->generate();
+		$schema = $overrideGenerator->generate();
 		$result = GraphQL::executeQuery(
 			$schema,
 			'mutation { create_user(input: { department: { name: "Sales" } }) { department_id } }'
@@ -518,7 +522,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->field('status', 'string')->metadata('enum', ['open'])->end()
 			->end();
 
-		$schema = (new GraphQLRegistryGenerator($this->registry))->generate();
+		$schema = (new GraphQLRegistryGenerator($this->registry->build()))->generate();
 		$schema->assertValid();
 
 		$this->assertSame('draft', $schema->getType('PostStatusEnum')->getValues()[0]->value);
@@ -549,12 +553,12 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			->end();
 
 		// User has AllowAllPolicy, profile has NO policy (default-deny).
-		$container = $this->createTestContainer();
+		$resolver = new ContainerServiceResolver($this->createTestContainer());
 		$this->registry->collection('user')->policy(AllowAllPolicy::class);
-		$this->registry->compile($container);
+		$built = $this->registry->build($resolver);
 
-		$policies = new PolicyResolver($container);
-		$generator = new GraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies, overrides: $overrides);
+		$policies = new PolicyResolver($resolver);
+		$generator = new GraphQLRegistryGenerator($built, authorization: new PolicyGate($policies), policies: $policies, overrides: $overrides);
 
 		$guestResult = GraphQL::executeQuery($generator->generate(), '{ user_by_id(id: "1") { id profile { id } } }')->toArray();
 		$this->assertSame(['id' => 1, 'profile' => null], $guestResult['data']['user_by_id']);
@@ -587,7 +591,7 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 				->end();
 		}
 
-		$schema = (new GraphQLRegistryGenerator($this->registry))->generate();
+		$schema = (new GraphQLRegistryGenerator($this->registry->build()))->generate();
 		$schema->assertValid();
 
 		$userStatus = $schema->getType('User')->getField('status')->getType();
@@ -606,16 +610,16 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		$this->createPostCollection($this->registry);
 		$user = $this->registry->getCollection('user');
 		$user->metadata('gql::resolver::findById', 'user.findById');
-		$user->hasMany('posts', 'post')->metadata('gql::resolver', 'user.posts')->end();
+		$user->relation('posts', KeylessCustomManyRelation::class)->collection('post')->metadata('gql::resolver', 'user.posts')->end();
 
 		$overrides = new GraphQLOverrides(resolvers: [
 			'user.findById' => static fn (): object => (object) ['id' => 1],
 			'user.posts' => static fn ($source, array $args, array $context): array => [(object) ['title' => $context['title']]],
 		]);
 
-		$this->allowAllCollections($this->registry);
-		$policies = new PolicyResolver($this->createTestContainer());
-		$schema = (new CachedGraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies, overrides: $overrides))->generate();
+		$built = $this->buildRegistry($this->registry);
+		$policies = new PolicyResolver(new ContainerServiceResolver($this->createTestContainer()));
+		$schema = (new CachedGraphQLRegistryGenerator($built, authorization: new PolicyGate($policies), policies: $policies, overrides: $overrides))->generate();
 		$inputFields = $schema->getMutationType()->getField('create_user')->args[0]->getType()->getWrappedType()->getFields();
 		$this->assertArrayNotHasKey('posts', $inputFields);
 		$result = GraphQL::executeQuery(
@@ -640,13 +644,12 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 			}
 		};
 
-		$container = $this->createTestContainer([$postPolicy::class => $postPolicy]);
 		$this->registry->collection('user')->policy(AllowAllPolicy::class);
 		$this->registry->collection('post')->policy($postPolicy::class);
-		$this->registry->compile($container);
+		$built = $this->buildRegistry($this->registry, services: [$postPolicy::class => $postPolicy], allowAllByDefault: false);
 
 		$schema = $this->createGenerator(
-			$this->registry,
+			$built,
 			$database,
 			services: [$postPolicy::class => $postPolicy],
 			allowAllByDefault: false,
@@ -675,13 +678,13 @@ final class GraphQLRegistryGeneratorTest extends TestCase
 		});
 		$user->metadata('gql::resolver::create', 'user.create');
 
-		$container = $this->createTestContainer();
+		$resolver = new ContainerServiceResolver($this->createTestContainer());
 		$this->registry->collection('user')->policy(AllowAllPolicy::class);
 		// post has no policy -> denied!
-		$this->registry->compile($container);
+		$built = $this->registry->build($resolver);
 
-		$policies = new PolicyResolver($container);
-		$schema = (new GraphQLRegistryGenerator($this->registry, authorization: new PolicyGate($policies), policies: $policies, overrides: $overrides))->generate();
+		$policies = new PolicyResolver($resolver);
+		$schema = (new GraphQLRegistryGenerator($built, authorization: new PolicyGate($policies), policies: $policies, overrides: $overrides))->generate();
 
 		$result = GraphQL::executeQuery(
 			$schema,

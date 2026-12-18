@@ -4,53 +4,47 @@ declare(strict_types=1);
 
 namespace Tests\ON\Fixtures;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 
 final class UserPartsRegistry
 {
 	public static function create(): Registry
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
-		$registry->collection('users')
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id')->end()
 			->field('name')->end()
-			->relation('parts')
-				->collection('parts')
-			->end()
-			->relation('user')
-				->collection('users')
-			->end()
-			->relation('foo')
-				->collection('foos')
-			->end()
+			->field('user_id')->nullable(true)->end()
+			->field('foo_id')->nullable(true)->end()
+			->hasMany('parts', 'parts')->innerKey('id')->outerKey('user_id')->end()
+			->belongsTo('user', 'users')->innerKey('user_id')->outerKey('id')->end()
+			->belongsTo('foo', 'foos')->innerKey('foo_id')->outerKey('id')->end()
 		->end()
 		->collection('foos')
 			->primaryKey('id')
 			->field('id')->end()
 			->field('name')->end()
-			->relation('bar')
-				->collection('bars')
-			->end()
+			->field('bar_id')->nullable(true)->end()
+			->belongsTo('bar', 'bars')->innerKey('bar_id')->outerKey('id')->end()
 		->end()
 		->collection('bars')
 			->primaryKey('id')
 			->field('id')->end()
 			->field('name')->end()
-			->relation('user')
-				->collection('users')
-			->end()
+			->field('user_id')->nullable(true)->end()
+			->belongsTo('user', 'users')->innerKey('user_id')->outerKey('id')->end()
 		->end()
 		->collection('parts')
 			->primaryKey('id')
 			->field('id')->end()
 			->field('name')->end()
-			->relation('user')
-				->collection('users')
-			->end()
+			->field('user_id')->nullable(true)->end()
+			->belongsTo('user', 'users')->innerKey('user_id')->outerKey('id')->end()
 		->end();
 
-		return $registry;
+		return $definitions->build();
 	}
 }

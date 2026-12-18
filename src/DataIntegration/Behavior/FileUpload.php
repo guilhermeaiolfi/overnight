@@ -4,17 +4,20 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration\Behavior;
 
-use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\Clock;
+use ON\Data\DataRuntimeProvider;
+use ON\Data\Definition\Collection\Collection;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Session;
-use ON\DataIntegration\Behavior;
+use ON\Data\Query\Scope\ScopeSet;
 use ON\DataIntegration\Behavior\Upload\UploadFieldOptions;
+use ON\DataIntegration\Behavior\Upload\UploadFlushState;
 use ON\DataIntegration\Behavior\Upload\UploadStrategyInterface;
-use ON\DataIntegration\Container\DataRuntimeProvider;
-use ON\DataIntegration\OperationContext;
 use ON\Storage\Exception\UploadValidationException;
 use ON\Storage\UploadedFileStager;
 use ON\Validation\ValidationFailedException;
@@ -30,7 +33,7 @@ use WeakMap;
  */
 final class FileUpload extends Behavior
 {
-	/** @var WeakMap<OperationContext, array<string, mixed>> */
+	/** @var WeakMap<object, UploadFlushState> */
 	private WeakMap $states;
 
 	public function __construct(
@@ -42,7 +45,7 @@ final class FileUpload extends Behavior
 		$this->states = new WeakMap();
 	}
 
-	public function define(CollectionInterface $collection, array $options): void
+	public function define(Collection $collection, array $options): void
 	{
 		foreach (UploadFieldOptions::parseAll($options) as $cfg) {
 			$this->strategy($cfg->strategy)->define($collection, $cfg);
@@ -51,75 +54,72 @@ final class FileUpload extends Behavior
 
 	public function beforeFlush(Session $session, OperationContext $context, array $registrations): void
 	{
-		$state = $this->states[$context] ?? $this->emptyState();
+		$state = new UploadFlushState();
+		$this->states[$context->flushId ?? $context] = $state;
 		$now = null;
 
-		try {
-			foreach ($session->getRecords()->getAll() as $record) {
-				$collection = $record->getCollection();
-				$collectionName = $collection->getName();
-				if (! isset($registrations[$collectionName]) || $record->isRemoved() || $record->isClean()) {
+		foreach ($session->getRecords()->getAll() as $record) {
+			$collection = $record->getCollection();
+			$collectionName = $collection->getName();
+			if (! isset($registrations[$collectionName]) || $record->isRemoved() || $record->isClean()) {
+				continue;
+			}
+
+			$values = $record->isNew() ? $record->getValues() : $record->getDirtyValues();
+			$recordHash = $record->getStateHash();
+
+			foreach (UploadFieldOptions::parseAll($registrations[$collectionName]) as $field => $cfg) {
+				$value = $values[$field] ?? null;
+				if (! $value instanceof UploadedFileInterface) {
 					continue;
 				}
 
-				$values = $record->isNew() ? $record->getValues() : $record->getDirtyValues();
-				$recordHash = $record->getStateHash();
+				$strategy = $this->strategy($cfg->strategy);
+				$req = $strategy->stagingRequirements($collection, $cfg);
 
-				foreach (UploadFieldOptions::parseAll($registrations[$collectionName]) as $field => $cfg) {
-					$value = $values[$field] ?? null;
-					if (! $value instanceof UploadedFileInterface) {
-						continue;
-					}
-
-					$strategy = $this->strategy($cfg->strategy);
-					$req = $strategy->stagingRequirements($collection, $cfg);
-
-					try {
-						$staged = $this->stager->stage($value, [
-							'disk' => $cfg->disk,
-							'directory' => $cfg->directory,
-							'maxSize' => $cfg->maxSize,
-							'allowedMimeTypes' => $cfg->allowedMimeTypes,
-							'allowedExtensions' => $cfg->allowedExtensions,
-							'preserveExtension' => $cfg->preserveExtension,
-							'computeChecksum' => $req['checksum'],
-							'checksumAlgo' => $cfg->checksumAlgo,
-							'readDimensions' => $req['dimensions'],
-							'now' => $now ??= $this->clock->now(),
-						]);
-					} catch (UploadValidationException $exception) {
-						throw ValidationFailedException::fromErrors([$field => [$exception->getMessage()]]);
-					}
-
-					$stagedIndex = count($state['staged']);
-					$state['staged'][] = [
-						'disk' => $staged->disk,
-						'key' => $staged->key,
-						'sourceHash' => $recordHash,
-						'strategy' => $cfg->strategy,
-						'prepared' => null,
-					];
-
-					$prepared = $strategy->prepare($session, $collection, $staged, $cfg, $context);
-					$state['staged'][$stagedIndex]['prepared'] = $prepared;
-					$state['pending'][$recordHash][$field] = [
-						'staged' => $staged,
-						'prepared' => $prepared,
-						'strategy' => $cfg->strategy,
-					];
+				try {
+					$staged = $this->stager->stage($value, [
+						'disk' => $cfg->disk,
+						'directory' => $cfg->directory,
+						'maxSize' => $cfg->maxSize,
+						'allowedMimeTypes' => $cfg->allowedMimeTypes,
+						'allowedExtensions' => $cfg->allowedExtensions,
+						'preserveExtension' => $cfg->preserveExtension,
+						'computeChecksum' => $req['checksum'],
+						'checksumAlgo' => $cfg->checksumAlgo,
+						'readDimensions' => $req['dimensions'],
+						'now' => $now ??= $this->clock->now(),
+					]);
+				} catch (UploadValidationException $exception) {
+					throw ValidationFailedException::fromErrors([$field => [$exception->getMessage()]]);
 				}
+
+				$stagedIndex = count($state->staged);
+				$state->staged[] = [
+					'disk' => $staged->disk,
+					'key' => $staged->key,
+					'sourceHash' => $recordHash,
+					'strategy' => $cfg->strategy,
+					'prepared' => null,
+				];
+
+				$prepared = $strategy->prepare($session, $collection, $staged, $cfg, $context);
+				$state->staged[$stagedIndex]['prepared'] = $prepared;
+				$state->pending[$recordHash][$field] = [
+					'staged' => $staged,
+					'prepared' => $prepared,
+					'strategy' => $cfg->strategy,
+				];
 			}
-		} finally {
-			$this->states[$context] = $state;
 		}
 	}
 
 	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
 	{
 		$effect = $draft->get($id);
-		$state = $this->states[$context] ?? $this->emptyState();
-		$configs = UploadFieldOptions::parseAll($options);
 		$hash = $effect->record?->getStateHash();
+		$state = $this->states[$context->flushId ?? $context] ??= new UploadFlushState();
+		$configs = UploadFieldOptions::parseAll($options);
 
 		if ($effect->operation === RowEffectOperation::Delete) {
 			if ($hash !== null) {
@@ -129,14 +129,13 @@ final class FileUpload extends Behavior
 					$strategy = $this->strategy($cfg->strategy);
 					$captured = $strategy->captureCleanup($effect->collection, $previous, $cfg);
 					if ($captured !== null) {
-						$state['cleanupOnDelete'][$hash][$field] = [
+						$state->cleanupOnDelete[$hash][$field] = [
 							'strategy' => $cfg->strategy,
 							'options' => $cfg,
 							'captured' => $captured,
 						];
 					}
 				}
-				$this->states[$context] = $state;
 			}
 
 			return;
@@ -157,7 +156,7 @@ final class FileUpload extends Behavior
 			if (isset($needsPrevious[$field]) && $hash !== null) {
 				$captured = $strategy->captureCleanup($effect->collection, $previous, $cfg);
 				if ($captured !== null) {
-					$state['cleanupOnUpdate'][$hash][$field] = [
+					$state->cleanupOnUpdate[$hash][$field] = [
 						'strategy' => $cfg->strategy,
 						'options' => $cfg,
 						'captured' => $captured,
@@ -165,7 +164,7 @@ final class FileUpload extends Behavior
 				}
 			}
 
-			$pending = $hash !== null ? ($state['pending'][$hash][$field] ?? null) : null;
+			$pending = $hash !== null ? ($state->pending[$hash][$field] ?? null) : null;
 			if ($pending !== null) {
 				$updates = array_replace(
 					$updates,
@@ -184,7 +183,6 @@ final class FileUpload extends Behavior
 			}
 		}
 
-		$this->states[$context] = $state;
 		if ($updates !== []) {
 			$draft->replace($id, $effect->withValues($updates));
 		}
@@ -197,7 +195,7 @@ final class FileUpload extends Behavior
 			return;
 		}
 
-		foreach ($state['staged'] as $staged) {
+		foreach ($state->staged as $staged) {
 			$this->stager->deleteSilently($staged['disk'], $staged['key']);
 		}
 	}
@@ -216,7 +214,7 @@ final class FileUpload extends Behavior
 			}
 		}
 
-		foreach ($state['staged'] as $staged) {
+		foreach ($state->staged as $staged) {
 			$write = $appliedByHash[$staged['sourceHash']] ?? null;
 			if ($write === null || $write->operation === RowEffectOperation::Delete) {
 				if ($staged['prepared'] !== null) {
@@ -227,14 +225,14 @@ final class FileUpload extends Behavior
 		}
 
 		$cleanups = [];
-		foreach ($state['cleanupOnUpdate'] as $hash => $fields) {
+		foreach ($state->cleanupOnUpdate as $hash => $fields) {
 			$write = $appliedByHash[$hash] ?? null;
 			if ($write === null || $write->operation !== RowEffectOperation::Update) {
 				continue;
 			}
 			foreach ($fields as $field => $entry) {
 				// SoftDeletes converts Delete into Update(deleted_at); preserve files unless the upload field changed.
-				if (($write->removesRecord && ! array_key_exists($field, $write->values)) || ! array_key_exists($field, $write->values)) {
+				if (! array_key_exists($field, $write->values)) {
 					continue;
 				}
 				if ($this->strategy($entry['strategy'])->shouldCleanupAfterUpdate($write, $entry['captured'], $entry['options'])) {
@@ -243,7 +241,7 @@ final class FileUpload extends Behavior
 			}
 		}
 
-		foreach ($state['cleanupOnDelete'] as $hash => $fields) {
+		foreach ($state->cleanupOnDelete as $hash => $fields) {
 			$write = $appliedByHash[$hash] ?? null;
 			if ($write === null || $write->operation !== RowEffectOperation::Delete) {
 				continue;
@@ -289,7 +287,11 @@ final class FileUpload extends Behavior
 
 		$key = $effect->record?->getKey();
 		if ($missing !== [] && $key !== null) {
-			$query = $this->runtime->get()->query($effect->collection);
+			$query = $this->runtime->get()
+				->withoutAuthorization()
+				->withoutBehaviors()
+				->withScopes(ScopeSet::empty())
+				->query($effect->collection);
 			$query->select(...array_map($query->field(...), $missing));
 			$row = $query->fetchOne($key);
 			if (is_array($row)) {
@@ -308,30 +310,11 @@ final class FileUpload extends Behavior
 		return $this->container->get($strategyClass);
 	}
 
-	/**
-	 * @return array{staged: list<array<string, mixed>>, pending: array<string, array<string, array<string, mixed>>>, cleanupOnUpdate: array<string, array<string, array<string, mixed>>>, cleanupOnDelete: array<string, array<string, array<string, mixed>>>}
-	 */
-	private function emptyState(): array
+	private function popState(OperationContext $context): ?UploadFlushState
 	{
-		return [
-			'staged' => [],
-			'pending' => [],
-			'cleanupOnUpdate' => [],
-			'cleanupOnDelete' => [],
-		];
-	}
-
-	/**
-	 * @return array<string, mixed>|null
-	 */
-	private function popState(OperationContext $context): ?array
-	{
-		if (! isset($this->states[$context])) {
-			return null;
-		}
-
-		$state = $this->states[$context];
-		unset($this->states[$context]);
+		$key = $context->flushId ?? $context;
+		$state = $this->states[$key] ?? null;
+		unset($this->states[$key]);
 
 		return $state;
 	}

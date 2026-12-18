@@ -6,8 +6,8 @@ namespace ON\RestApi\Middleware;
 
 use Laminas\Diactoros\Response\EmptyResponse;
 use Laminas\Diactoros\Response\JsonResponse;
-use ON\Auth\Exception\AccessDeniedException;
 use ON\Data\Mapper\Representation\WireRepresentation;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Http\Exception\InvalidMultipartFormDataException;
 use ON\Http\MultipartFormDataParser;
 use ON\RestApi\Action\RestActionRouter;
@@ -72,7 +72,7 @@ class RestMiddleware implements MiddlewareInterface
 		} catch (RestApiError $e) {
 			$response = $this->errorResponse($e);
 		} catch (AccessDeniedException $e) {
-			$error = $e->getCode() === 401
+			$error = $e->isGuest()
 				? RestApiError::unauthenticated()
 				: RestApiError::forbidden();
 			$response = $this->errorResponse($error);

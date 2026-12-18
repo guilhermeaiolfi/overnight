@@ -4,18 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\ON\GraphQL\Support;
 
-use ON\Auth\AllowAllPolicy;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\DefinitionMetadata;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Mapper\ConversionGateway;
-use ON\DataIntegration\BehaviorResolver;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
+use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\DataIntegration\Container\DataRuntimeFactory;
-use ON\DataIntegration\Definition\Registry;
 use ON\DataIntegration\ExecutedWriteValidator;
-use ON\DataIntegration\QueryScopePlanner;
 use ON\GraphQL\GraphQLOverrides;
 use ON\GraphQL\GraphQLRegistryGenerator;
 use ON\GraphQL\Resolver\SqlResolver;
@@ -25,9 +27,9 @@ use RuntimeException;
 
 trait GraphQLTestFixtures
 {
-	protected function createUserCollection(Registry $registry): void
+	protected function createUserCollection(Definitions $definitions): void
 	{
-		$registry->collection('user')
+		$definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('name', 'string')->type('string')->nullable(true)->end()
@@ -35,9 +37,9 @@ trait GraphQLTestFixtures
 			->end();
 	}
 
-	protected function createPostCollection(Registry $registry): void
+	protected function createPostCollection(Definitions $definitions): void
 	{
-		$registry->collection('post')
+		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('user_id', 'int')->type('int')->nullable(false)->end()
@@ -45,11 +47,11 @@ trait GraphQLTestFixtures
 			->end();
 	}
 
-	protected function createUserWithPostsRelation(Registry $registry): void
+	protected function createUserWithPostsRelation(Definitions $definitions): void
 	{
-		$this->createPostCollection($registry);
+		$this->createPostCollection($definitions);
 
-		$userCollection = $registry->collection('user');
+		$userCollection = $definitions->collection('user');
 		$userCollection->primaryKey('id');
 		$userCollection->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end();
 		$userCollection->field('name', 'string')->type('string')->nullable(true)->end();
@@ -60,9 +62,9 @@ trait GraphQLTestFixtures
 			->end();
 	}
 
-	protected function createFullSchema(Registry $registry): void
+	protected function createFullSchema(Definitions $definitions): void
 	{
-		$registry->collection('comment')
+		$definitions->collection('comment')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('post_id', 'int')->type('int')->nullable(false)->end()
@@ -70,7 +72,7 @@ trait GraphQLTestFixtures
 			->field('author', 'string')->type('string')->nullable(true)->end()
 			->end();
 
-		$postCollection = $registry->collection('post');
+		$postCollection = $definitions->collection('post');
 		$postCollection->primaryKey('id');
 		$postCollection->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end();
 		$postCollection->field('user_id', 'int')->type('int')->nullable(false)->end();
@@ -82,7 +84,7 @@ trait GraphQLTestFixtures
 			->outerKey('post_id')
 			->end();
 
-		$userCollection = $registry->collection('user');
+		$userCollection = $definitions->collection('user');
 		$userCollection->primaryKey('id');
 		$userCollection->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end();
 		$userCollection->field('name', 'string')->type('string')->nullable(true)->end();
@@ -148,14 +150,36 @@ trait GraphQLTestFixtures
 		]);
 	}
 
-	protected function allowAllCollections(Registry $registry, ?ContainerInterface $container = null): void
+	protected function allowAllCollections(Definitions $definitions): void
 	{
-		foreach ($registry->getCollections() as $collection) {
-			if ($collection->metadata('overnight.policy') === null) {
-				$registry->collection($collection->getName())->policy(AllowAllPolicy::class);
+		foreach ($definitions->getCollections() as $collection) {
+			$raw = $collection->exportDefinition();
+			if (($raw['values']['pendingPolicy'] ?? null) === null && $collection->getMetadata(DefinitionMetadata::POLICY) === null) {
+				$collection->policy(AllowAllPolicy::class);
 			}
 		}
-		$registry->compile($container ?? $this->createTestContainer());
+	}
+
+	/**
+	 * @param array<string, object> $services
+	 */
+	protected function buildRegistry(Definitions $definitions, array $services = [], bool $allowAllByDefault = true): Registry
+	{
+		if ($allowAllByDefault) {
+			$this->allowAllCollections($definitions);
+		}
+
+		return $definitions->build(new ContainerServiceResolver($this->createTestContainer($services)));
+	}
+
+	/**
+	 * @param array<string, object> $services
+	 */
+	protected function resolveRegistry(Registry|Definitions $registry, array $services = [], bool $allowAllByDefault = true): Registry
+	{
+		return $registry instanceof Definitions
+			? $this->buildRegistry($registry, $services, $allowAllByDefault)
+			: $registry;
 	}
 
 	/**
@@ -188,39 +212,43 @@ trait GraphQLTestFixtures
 		};
 	}
 
-	protected function createDataRuntime(SqliteTestDatabase $database): DataRuntime
+	/**
+	 * @param array<string, object> $services
+	 */
+	protected function createDataRuntime(SqliteTestDatabase $database, array $services = [], ?BehaviorResolver $behaviors = null): DataRuntime
 	{
+		$resolver = new ContainerServiceResolver($this->createTestContainer($services));
+		$behaviors ??= new BehaviorResolver($resolver);
+
 		return (new SqlRuntimeFactory())->create(
 			DataRuntimeFactory::connectionFromDatabase($database),
 			ConversionGateway::createDefault(),
-		);
+		)->withServices($resolver)->withBehaviors($behaviors);
 	}
 
 	/**
 	 * @param array<string, object> $services
 	 */
 	protected function createSqlResolver(
-		Registry $registry,
+		Registry|Definitions $registry,
 		SqliteTestDatabase $database,
 		?CollectionValidator $validator = null,
 		array $services = [],
 		bool $allowAllByDefault = true,
+		?DataRuntime $runtime = null,
 	): SqlResolver {
-		if ($allowAllByDefault) {
-			$this->allowAllCollections($registry);
-		}
-		$runtime = $this->createDataRuntime($database);
-		$container = $this->createTestContainer($services + [DataRuntime::class => $runtime]);
-		$policies = new PolicyResolver($container);
-		$behaviors = new BehaviorResolver($container);
+		$this->resolveRegistry($registry, $services, $allowAllByDefault);
+		$runtime ??= $this->createDataRuntime($database, $services);
+		$resolver = new ContainerServiceResolver($this->createTestContainer($services + [DataRuntime::class => $runtime]));
+		$runtime = $runtime->withServices($resolver);
+		$policies = new PolicyResolver($resolver);
+		$authorization = new PolicyGate($policies);
 
 		return new SqlResolver(
 			$runtime,
-			new PolicyGate($policies),
-			$policies,
-			$behaviors,
-			new QueryScopePlanner($behaviors, $policies),
 			new ExecutedWriteValidator($validator ?? new CollectionValidator()),
+			$authorization,
+			$policies,
 		);
 	}
 
@@ -228,34 +256,36 @@ trait GraphQLTestFixtures
 	 * @param array<string, object> $services
 	 */
 	protected function createGenerator(
-		Registry $registry,
+		Registry|Definitions $registry,
 		?SqliteTestDatabase $database = null,
 		?CollectionValidator $validator = null,
 		array $services = [],
 		bool $allowAllByDefault = true,
 		?GraphQLOverrides $overrides = null,
+		?DataRuntime $runtime = null,
 	): GraphQLRegistryGenerator {
-		if ($allowAllByDefault) {
-			$this->allowAllCollections($registry);
+		$registry = $this->resolveRegistry($registry, $services, $allowAllByDefault);
+		if ($runtime === null && $database !== null) {
+			$runtime = $this->createDataRuntime($database, $services);
 		}
-		$runtime = $database !== null ? $this->createDataRuntime($database) : null;
-		$container = $this->createTestContainer(
+		$resolver = new ContainerServiceResolver($this->createTestContainer(
 			$services + ($runtime !== null ? [DataRuntime::class => $runtime] : [])
-		);
-		$policies = new PolicyResolver($container);
+		));
+		if ($runtime !== null) {
+			$runtime = $runtime->withServices($resolver);
+		}
+		$behaviors = $runtime !== null ? $runtime->getBehaviors() : new BehaviorResolver($resolver);
+		$policies = new PolicyResolver($resolver);
 		$authorization = new PolicyGate($policies);
-		$behaviors = new BehaviorResolver($container);
-		$resolver = $runtime !== null
+		$sqlResolver = $runtime !== null
 			? new SqlResolver(
 				$runtime,
+				new ExecutedWriteValidator($validator ?? new CollectionValidator()),
 				$authorization,
 				$policies,
-				$behaviors,
-				new QueryScopePlanner($behaviors, $policies),
-				new ExecutedWriteValidator($validator ?? new CollectionValidator()),
 			)
 			: null;
 
-		return new GraphQLRegistryGenerator($registry, $resolver, $authorization, $policies, $behaviors, overrides: $overrides);
+		return new GraphQLRegistryGenerator($registry, $sqlResolver, $authorization, $policies, $behaviors, overrides: $overrides);
 	}
 }

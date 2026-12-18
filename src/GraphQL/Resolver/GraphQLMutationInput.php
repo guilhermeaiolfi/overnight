@@ -18,7 +18,7 @@ use Throwable;
 
 /**
  * Validates and normalizes GraphQL mutation inputs and primary-key IDs into PHP representation
- * suitable for PolicyGate authorization and WriteGraph staging.
+ * suitable for ON\Data Session writes.
  */
 final class GraphQLMutationInput
 {
@@ -46,8 +46,7 @@ final class GraphQLMutationInput
 	}
 
 	/**
-	 * Validate and normalize nested create-only relation payloads after root PolicyGate
-	 * and Behavior::handle() have run.
+	 * Normalize nested create-only relations before staging the session write.
 	 *
 	 * @param array<string, mixed> $operationData
 	 * @return array<string, mixed>

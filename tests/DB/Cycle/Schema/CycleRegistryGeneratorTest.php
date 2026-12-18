@@ -18,9 +18,10 @@ use FilesystemIterator;
 use ON\Application;
 use ON\Config\ConfigExtension;
 use ON\Container\ContainerExtension;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\Plugin\CycleCollectionPlugin;
+use ON\Data\Definition\Plugin\CyclePlugin;
 use ON\Data\Definition\Registry as DataRegistry;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -44,11 +45,11 @@ final class CycleRegistryGeneratorTest extends TestCase
 {
 	public function testScalarCollectionMetadataAndFields(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('users')
 			->table('app_users')
 			->database('tenant')
-			->extend(CycleCollectionPlugin::class)
+			->extend(CyclePlugin::class)
 			->entity(UserEntity::class)
 			->mapper(Mapper::class)
 			->repository(UserRepository::class)
@@ -99,7 +100,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testUnsetMapperDefaultsToStdMapper(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('user')
 			->table('users')
 			->primaryKey('id')
@@ -107,18 +108,18 @@ final class CycleRegistryGeneratorTest extends TestCase
 			->field('email', 'string')->end()
 			->end();
 
-		$this->assertNull($registry->getCollection('user')->getPlugin(CycleCollectionPlugin::class));
+		$this->assertNull($registry->getCollection('user')->getPlugin(CyclePlugin::class));
 
 		$entity = $this->compile($registry)->getEntity('user');
 
 		$this->assertSame(StdMapper::class, $entity->getMapper());
 		$this->assertSame(stdClass::class, $entity->getClass());
-		$this->assertNull($registry->getCollection('user')->getPlugin(CycleCollectionPlugin::class));
+		$this->assertNull($registry->getCollection('user')->getPlugin(CyclePlugin::class));
 	}
 
 	public function testCompositePrimaryKey(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('membership')
 			->table('membership')
 			->primaryKey('tenant_id', 'user_id')
@@ -141,7 +142,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testManualIntPrimaryKeyIsNotGenerated(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('article')
 			->table('article')
 			->primaryKey('id')
@@ -158,7 +159,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testAutoIncrementIntPrimaryKeyIsGenerated(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('article')
 			->table('article')
 			->primaryKey('id')
@@ -173,7 +174,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testSerialPrimaryKeyIsGenerated(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('article')
 			->table('article')
 			->primaryKey('id')
@@ -188,7 +189,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testCompositeKeyWithOneExplicitlyGeneratedComponent(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('shard_row')
 			->table('shard_row')
 			->primaryKey('shard_id', 'id')
@@ -206,7 +207,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testBasicRelations(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('user')
 			->table('user')
 			->primaryKey('id')
@@ -265,7 +266,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testNonNullableBelongsToRelationCompilesToBelongsTo(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('user')
 			->table('user')
 			->primaryKey('id')
@@ -291,7 +292,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testManyToManyRelation(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('post')
 			->table('post')
 			->primaryKey('id')
@@ -333,7 +334,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testCompositeManyToManyRelation(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('tenant_user')
 			->table('tenant_user')
 			->primaryKey('tenant_id', 'user_id')
@@ -378,11 +379,11 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testExportRestoreProducesIdenticalCycleMetadata(): void
 	{
-		$fluent = new DataRegistry();
+		$fluent = new Definitions();
 		$fluent->collection('user')
 			->table('users')
 			->database('default')
-			->extend(CycleCollectionPlugin::class)
+			->extend(CyclePlugin::class)
 			->entity(stdClass::class)
 			->mapper(StdMapper::class)
 			->end()
@@ -404,17 +405,18 @@ final class CycleRegistryGeneratorTest extends TestCase
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->end()
 			->end();
 
-		$restored = new DataRegistry($fluent->all());
+		$built = $fluent->build();
+		$restored = DataRegistry::fromArray($built->toArray());
 
 		$this->assertSame(
-			$this->meaningfulCycleSnapshot($this->compile($fluent)),
+			$this->meaningfulCycleSnapshot($this->compile($built)),
 			$this->meaningfulCycleSnapshot($this->compile($restored)),
 		);
 	}
 
 	public function testFieldTypeHandlerAndStringLength(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('event')
 			->table('event')
 			->field('starts_at', DateTimeFieldType::class)->end()
@@ -440,7 +442,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(CustomStorageFieldType::class);
 
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('note')
 			->table('note')
 			->field('body_by_alias', 'custom_note_body')->end()
@@ -458,7 +460,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(NoStorageFieldType::class);
 
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('note')
 			->table('note')
 			->field('payload', 'custom_no_storage')->end()
@@ -472,7 +474,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testStringFieldDefaultsToMaxLength255(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('user')
 			->table('user')
 			->field('email', 'string')->end()
@@ -485,7 +487,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testNonStringFieldTypeIsUnchanged(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('post')
 			->table('post')
 			->field('content', 'text')->maxLength(255)->end()
@@ -498,7 +500,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testUnknownFieldTypeThrows(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('user')
 			->table('user')
 			->field('status', 'status_enum')->end()
@@ -512,7 +514,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testUnknownClassFieldTypeThrows(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('user')
 			->table('user')
 			->field('status', stdClass::class)->end()
@@ -526,7 +528,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 
 	public function testRelationsWithoutPersistencePlannerAreSkippedInCycleSchema(): void
 	{
-		$registry = new DataRegistry();
+		$registry = new Definitions();
 		$registry->collection('user')
 			->table('user')
 			->primaryKey('id')
@@ -589,8 +591,9 @@ final class CycleRegistryGeneratorTest extends TestCase
 		}
 	}
 
-	private function compile(DataRegistry $registry, ?ConversionGateway $gateway = null): CycleRegistry
+	private function compile(Definitions|DataRegistry $registry, ?ConversionGateway $gateway = null): CycleRegistry
 	{
+		$builtRegistry = $registry instanceof Definitions ? $registry->build() : $registry;
 		$manager = new DatabaseManager(new DatabaseConfig([
 			'default' => 'default',
 			'databases' => [
@@ -605,7 +608,7 @@ final class CycleRegistryGeneratorTest extends TestCase
 		]));
 
 		$cycleRegistry = new CycleRegistry($manager);
-		(new CycleRegistryGenerator($registry, $gateway))->run($cycleRegistry);
+		(new CycleRegistryGenerator($builtRegistry, $gateway))->run($cycleRegistry);
 
 		return $cycleRegistry;
 	}

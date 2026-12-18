@@ -5,21 +5,22 @@ declare(strict_types=1);
 namespace ON\DataIntegration\Behavior\Upload;
 
 use InvalidArgumentException;
-use ON\Auth\CollectionPolicyInterface;
+use ON\Data\DataRuntimeProvider;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\DeleteCommand;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Session;
+use ON\Data\Policy\CollectionPolicyInterface;
+use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\Container\DataRuntimeProvider;
-use ON\DataIntegration\Definition\Collection as ManagedCollection;
-use ON\DataIntegration\OperationContext;
 use ON\Storage\StagedUpload;
 use ON\Storage\StorageManager;
 use RuntimeException;
@@ -52,11 +53,11 @@ class CollectionUploadStrategy extends AbstractUploadStrategy
 	) {
 	}
 
-	public function define(CollectionInterface $collection, UploadFieldOptions $options): void
+	public function define(Collection $collection, UploadFieldOptions $options): void
 	{
 		$cfg = $this->parseConfig($options);
-		$registry = $collection->getRegistry();
-		$target = $registry->getCollection($cfg['targetCollection']);
+		$definitions = $collection->getDefinitions();
+		$target = $definitions->getCollection($cfg['targetCollection']);
 
 		if ($target === null) {
 			$shouldCreate = ($options->raw['createTarget'] ?? false) === true
@@ -93,7 +94,7 @@ class CollectionUploadStrategy extends AbstractUploadStrategy
 			}
 		}
 
-		$collection->getField($options->field)->metadata('upload', true);
+		$collection->field($options->field)->metadata('upload', true);
 
 		if ($cfg['relation'] !== null && ! $collection->hasRelation($cfg['relation'])) {
 			$field = $collection->getField($options->field);
@@ -199,7 +200,11 @@ class CollectionUploadStrategy extends AbstractUploadStrategy
 			$select[] = $diskCol;
 		}
 
-		$query = $this->runtime->get()->query($target);
+		$query = $this->runtime->get()
+			->withoutAuthorization()
+			->withoutBehaviors()
+			->withScopes(ScopeSet::empty())
+			->query($target);
 		$query->select(...array_map($query->field(...), $select));
 		$query->where(x()->eq($query->field($targetPk), $value));
 		$row = $query->limit(1)->fetchOne();
@@ -331,7 +336,7 @@ class CollectionUploadStrategy extends AbstractUploadStrategy
 		];
 	}
 
-	private function createTargetCollection(CollectionInterface $source, string $name, UploadFieldOptions $options): CollectionInterface
+	private function createTargetCollection(Collection $source, string $name, UploadFieldOptions $options): Collection
 	{
 		$idType = $options->raw['targetIdType'] ?? 'int';
 		if (! in_array($idType, ['int', 'string'], true)) {
@@ -343,7 +348,7 @@ class CollectionUploadStrategy extends AbstractUploadStrategy
 			throw new InvalidArgumentException('FileUpload targetPolicy must implement ' . CollectionPolicyInterface::class . '.');
 		}
 
-		$target = $source->getRegistry()->collection($name)->primaryKey('id');
+		$target = $source->getDefinitions()->collection($name)->primaryKey('id');
 		if ($idType === 'int') {
 			$target->field('id', 'int')->autoIncrement(true)->end();
 		} else {
@@ -376,17 +381,10 @@ class CollectionUploadStrategy extends AbstractUploadStrategy
 			is_array($options->raw['targetUploadOptions'] ?? null) ? $options->raw['targetUploadOptions'] : [],
 		);
 
-		if ($target instanceof ManagedCollection) {
-			if ($targetPolicy !== null) {
-				$target->policy($targetPolicy);
-			}
-			$target->use(FileUpload::class, $targetUploadOptions);
-		} else {
-			if ($targetPolicy !== null) {
-				$target->metadata('overnight.policy', $targetPolicy);
-			}
-			$target->metadata('overnight.behaviors', [FileUpload::class => $targetUploadOptions]);
+		if ($targetPolicy !== null) {
+			$target->policy($targetPolicy);
 		}
+		$target->use(FileUpload::class, $targetUploadOptions);
 
 		return $target;
 	}

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi\Support;
 
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\RestApi\Support\PrimaryKey;
@@ -18,16 +19,16 @@ final class OnDataMetadataCompatibilityTest extends TestCase
 
 	protected function setUp(): void
 	{
-		$this->registry = new Registry();
+		$definitions = new Definitions();
 
-		$this->registry->collection('user')
+		$definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('email', 'string')->end()
 			->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->end()
 			->end();
 
-		$this->registry->collection('post')
+		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('user_id', 'int')->end()
@@ -42,24 +43,26 @@ final class OnDataMetadataCompatibilityTest extends TestCase
 				->end()
 			->end();
 
-		$this->registry->collection('tag')
+		$definitions->collection('tag')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end()
 			->end();
 
-		$this->registry->collection('post_tag')
+		$definitions->collection('post_tag')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
 
-		$this->registry->collection('product')
+		$definitions->collection('product')
 			->primaryKey('region_id', 'sku')
 			->field('region_id', 'int')->end()
 			->field('sku', 'string')->end()
 			->field('name', 'string')->end()
 			->end();
+
+		$this->registry = $definitions->build();
 	}
 
 	public function testCollectionLookup(): void

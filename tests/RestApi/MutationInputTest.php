@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\RestApi\Support\MutationInput;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\RestApi\Support\RestApiTestFixtures;
@@ -15,8 +15,9 @@ final class MutationInputTest extends TestCase
 
 	public function testSplitNodeInputSeparatesScalarsAndRelations(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$collection = $registry->getCollection('post');
 
 		[$scalar, $relations] = MutationInput::splitNodeInput($collection, [

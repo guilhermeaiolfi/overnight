@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration\Command;
 
-use ON\DataIntegration\Definition\DefinitionCache;
 use ON\DataIntegration\Definition\DefinitionRegistryProvider;
 use Psr\Container\ContainerInterface;
 use Symfony\Component\Console\Command\Command;
@@ -14,7 +13,6 @@ use Symfony\Component\Console\Output\OutputInterface;
 final class DefinitionsWarmupCommand extends Command
 {
 	public function __construct(
-		private readonly DefinitionCache $cache,
 		private readonly DefinitionRegistryProvider $provider,
 		private readonly ContainerInterface $container,
 	) {
@@ -30,7 +28,6 @@ final class DefinitionsWarmupCommand extends Command
 
 	protected function execute(InputInterface $input, OutputInterface $output): int
 	{
-		$this->cache->clear();
 		$this->provider->warm($this->container);
 		$output->writeln('ON\Data definitions cache warmed.');
 

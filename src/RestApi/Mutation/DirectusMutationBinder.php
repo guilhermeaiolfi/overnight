@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace ON\RestApi\Mutation;
 
 use DateTimeInterface;
-use ON\Auth\Action;
-use ON\Auth\PolicyGate;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\HasManyRelation;
@@ -15,10 +13,12 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Relation\RelationEditor;
 use ON\Data\ORM\Session;
-use ON\DataIntegration\OperationContext;
+use ON\Data\Policy\PolicyGate;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Mutation\Payload\DirectusMutation;
 use ON\RestApi\Mutation\Payload\PayloadPath;
@@ -428,7 +428,7 @@ final class DirectusMutationBinder
 		$relation = $mutation->relation();
 		$collection = $relation->getCollection();
 		$baseline = ($mutation->update !== [] || $mutation->delete !== [])
-			? $this->baselines->loadToMany($session, $ownerRecord, $relation, $scopedRuntime)
+			? $this->baselines->seed($session, $ownerRecord, $relation, $scopedRuntime)
 			: RelationBaseline::empty();
 		$editor = $session->relation($ownerRecord, $relation->getName());
 		$bound = [];

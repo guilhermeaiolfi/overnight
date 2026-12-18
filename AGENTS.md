@@ -73,10 +73,10 @@ src/
 
 ## ORM Definition Conventions
 
-Fluent builder pattern with `->end()` to navigate back up:
+Fluent builder pattern on mutable `ON\Data\Definition\Definitions` with `->end()` to navigate back up, compiled via `$definitions->build($services)` into a sealed `ON\Data\Definition\Registry`:
 
 ```php
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->autoIncrement(true)->end()
     ->field('name', 'string')->validation('required|max:255')->end()
@@ -86,7 +86,7 @@ $registry->collection('user')
     ->end();
 ```
 
-Register collections via `DataDefinitionConfigureEvent` (`ON\DataIntegration\Init\Event`). Sole registry: `ON\Data\Definition\Registry`.
+Register collections via `DataDefinitionConfigureEvent` (`ON\DataIntegration\Init\Event`, payload `$event->definitions`). Sealed runtime registry: `ON\Data\Definition\Registry` (cached via `DefinitionCache` v2 and restored with `Registry::fromArray()`). Build/runtime services resolve through `ON\DataIntegration\Container\ContainerServiceResolver` (`ServiceResolverInterface`).
 
 Key rules:
 - `innerKey` = key on the **source** entity (the one defining the relation); `outerKey` = key on the **target** entity (Cycle ORM convention)
@@ -114,7 +114,8 @@ Key rules:
 ## Code Style & Patterns
 
 - **Validation**: `somnambulist/validation` with pipe syntax on field definitions, not in resolvers
-- **Behavior boundaries**: Keep every action, permission, flag, and branch needed by only one behavior inside that behavior. Core code must remain independent of individual behaviors. Use the shared definition, scope, operation, and flush hooks. If a hook is insufficient, extend it in a behavior-independent way and demonstrate it with a test behavior.
+- **Behavior boundaries**: Keep every action, permission, flag, and branch needed by only one behavior inside that behavior. Core code must remain independent of individual behaviors. Use the shared `ON\Data\{Operation,Policy,Behavior}` definition, scope, operation, and flush hooks. If a hook is insufficient, extend it in a behavior-independent way and demonstrate it with a test behavior.
+- **Unified data runtime**: Use `ON\Data\DataRuntime::query()` and `Session` everywhere (the legacy `RepositoryManager` layer is removed). The raw `DataRuntime` is trusted; always derive `$runtime->forUser($actor)` (including `forUser(null)` for guests) at external boundaries. Register runtime-only behaviors (such as `RevisionAddon`) via `BehaviorResolver::registerForCollection()` without mutating the sealed `Registry`.
 
 ## Database Layer
 

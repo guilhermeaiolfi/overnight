@@ -11,10 +11,10 @@ use GraphQL\Type\Definition\WrappingType;
 use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use ON\Application;
-use ON\Auth\AllowAllPolicy;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\StorageType;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\Definition\Registry;
 use ON\GraphQL\CachedGraphQLRegistryGenerator;
 use ON\GraphQL\GraphQLRegistryGenerator;
 use ON\GraphQL\Type\UploadType;
@@ -48,33 +48,33 @@ final class GraphQLFileUploadTest extends TestCase
 
 	public function testUploadTypeIsInputOnlyAcrossMetadataAndLegacyTypesAndSchemaIsValid(): void
 	{
-		$registry = new Registry();
-		$registry->collection('doc')
+		$definitions = new Definitions();
+		$definitions->collection('doc')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('folder_id', 'int')->nullable(true)->end()
 			->field('cover', 'string')->nullable(true)->filterable(true)->metadata('upload', true)->end()
 			->field('asset_id', 'int')->nullable(true)->filterable(true)->metadata('upload', true)->end();
 
-		$registry->collection('folder')
+		$definitions->collection('folder')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->hasMany('docs', 'doc')->innerKey('id')->outerKey('folder_id')->end();
 
-		$registry->collection('override')
+		$definitions->collection('override')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('avatar', 'string')->nullable(true)->filterable(true)->metadata('gql::inputType', 'Upload')->end()
 			->field('badge', 'string')->nullable(true)->metadata('gql::inputType', 'ID')->end();
 
-		$registry->collection('legacy')
+		$definitions->collection('legacy')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('doc_upload', 'upload')->nullable(true)->filterable(true)->end()
 			->field('int_upload', 'file')->dataType(StorageType::int())->nullable(false)->filterable(true)->end()
 			->field('uuid_upload', 'image')->dataType(StorageType::uuid())->nullable(true)->filterable(true)->end();
 
-		$schema = (new GraphQLRegistryGenerator($registry))->generate();
+		$schema = (new GraphQLRegistryGenerator($definitions->build()))->generate();
 		$schema->assertValid();
 
 		$docType = $schema->getType('Doc');
@@ -123,39 +123,49 @@ final class GraphQLFileUploadTest extends TestCase
 		}
 	}
 
-	public function testCachedGeneratorInvalidatesWhenUploadMetadataInputTypeOrDataTypeChanges(): void
+	public function testCachedGeneratorHashChangesWhenUploadMetadataInputTypeOrDataTypeChanges(): void
 	{
-		$registry = new Registry();
-		$collection = $registry->collection('doc')
+		$hashOf = static fn (Definitions $definitions): array => (static function () use ($definitions): array {
+			$generator = new class ($definitions->build()) extends CachedGraphQLRegistryGenerator {
+				public function fingerprint(): string
+				{
+					return $this->computeRegistryHash();
+				}
+			};
+
+			return [$generator->fingerprint(), $generator->generate()];
+		})();
+
+		$definitions = new Definitions();
+		$collection = $definitions->collection('doc')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('cover', 'string')->nullable(true)->end()
 			->field('extra', 'string')->nullable(true)->end()
 			->field('legacy', 'upload')->nullable(true)->end();
 
-		$generator = new CachedGraphQLRegistryGenerator($registry);
-		$schema1 = $generator->generate();
+		[$hash1, $schema1] = $hashOf($definitions);
 		$docInput1 = $schema1->getType('DocInput');
 		$this->assertInstanceOf(InputObjectType::class, $docInput1);
 		$this->assertSame('String', $docInput1->getField('cover')->getType()->name);
 
-		$collection->getField('cover')->metadata('upload', true);
-		$schema2 = $generator->generate();
-		$this->assertNotSame($schema1, $schema2);
+		$collection->field('cover')->metadata('upload', true);
+		[$hash2, $schema2] = $hashOf($definitions);
+		$this->assertNotSame($hash1, $hash2);
 		$docInput2 = $schema2->getType('DocInput');
 		$this->assertInstanceOf(InputObjectType::class, $docInput2);
 		$this->assertInstanceOf(UploadType::class, $docInput2->getField('cover')->getType());
 
-		$collection->getField('extra')->metadata('gql::inputType', 'Upload');
-		$schema3 = $generator->generate();
-		$this->assertNotSame($schema2, $schema3);
+		$collection->field('extra')->metadata('gql::inputType', 'Upload');
+		[$hash3, $schema3] = $hashOf($definitions);
+		$this->assertNotSame($hash2, $hash3);
 		$docInput3 = $schema3->getType('DocInput');
 		$this->assertInstanceOf(InputObjectType::class, $docInput3);
 		$this->assertInstanceOf(UploadType::class, $docInput3->getField('extra')->getType());
 
-		$collection->getField('legacy')->dataType(StorageType::int());
-		$schema4 = $generator->generate();
-		$this->assertNotSame($schema3, $schema4);
+		$collection->field('legacy')->dataType(StorageType::int());
+		[$hash4, $schema4] = $hashOf($definitions);
+		$this->assertNotSame($hash3, $hash4);
 		$docOut4 = $schema4->getType('Doc');
 		$this->assertInstanceOf(ObjectType::class, $docOut4);
 		$this->assertSame('Int', $docOut4->getField('legacy')->getType()->name);
@@ -174,7 +184,7 @@ final class GraphQLFileUploadTest extends TestCase
 						'local' => ['driver' => 'local', 'root' => $storageDir],
 					],
 				])
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					// Mode 1
 					$registry->collection('doc')
 						->policy(AllowAllPolicy::class)

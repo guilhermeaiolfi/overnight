@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\RestApi;
 
 use DI\ContainerBuilder;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\RestApi\Action\Directus\BatchUpdateAction;
 use ON\RestApi\Action\Directus\CreateAction;
@@ -58,7 +59,7 @@ final class RestActionInjectionTest extends TestCase
 		$builder = new ContainerBuilder();
 		$builder->useAutowiring(true);
 		$builder->addDefinitions([
-			Registry::class => static fn (): Registry => new Registry(),
+			Registry::class => static fn (): Registry => (new Definitions())->build(),
 			RestApiConfig::class => static fn (): RestApiConfig => new RestApiConfig([]),
 			MutationCoordinator::class => static fn () => $mutations,
 			RestIdentityResolver::class => static fn (): RestIdentityResolver => $identity,

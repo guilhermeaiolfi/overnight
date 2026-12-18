@@ -6,7 +6,7 @@ namespace Tests\ON\DataIntegration;
 
 use InvalidArgumentException;
 use LogicException;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use PHPUnit\Framework\TestCase;
 
@@ -14,18 +14,20 @@ final class RelationDefinitionTest extends TestCase
 {
 	public function testSingleKeyRelationPreservesLegacyFieldAccess(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->end();
 
-		$relation = $registry->collection('post')
+		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('user_id', 'int')->end()
 			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->end()
-			->getRelations()->get('author');
+			->end();
+
+		$relation = $definitions->build()->getCollection('post')->getRelations()->get('author');
 
 		$this->assertSame(['user_id'], $relation->getInnerKeys());
 		$this->assertSame(['id'], $relation->getOuterKeys());
@@ -35,21 +37,23 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testCompositeRelationLegacyFieldAccessThrows(): void
 	{
-		$registry = new Registry();
-		$registry->collection('page')
+		$definitions = new Definitions();
+		$definitions->collection('page')
 			->primaryKey('tenant_id', 'slug')
 			->field('tenant_id', 'int')->end()
 			->field('slug', 'string')->end()
 			->end();
 
-		$relation = $registry->collection('article')
+		$definitions->collection('article')
 			->field('tenant_id', 'int')->end()
 			->field('page_slug', 'string')->end()
 			->belongsTo('page', 'page')
 				->innerKey(['tenant_id', 'page_slug'])
 				->outerKey(['tenant_id', 'slug'])
 			->end()
-			->getRelations()->get('page');
+			->end();
+
+		$relation = $definitions->build()->getCollection('article')->getRelations()->get('page');
 
 		$this->assertSame(['tenant_id', 'page_slug'], $relation->getInnerKeys());
 		$this->assertSame(['tenant_id', 'slug'], $relation->getOuterKeys());
@@ -61,8 +65,8 @@ final class RelationDefinitionTest extends TestCase
 
 	public function testInvalidCompositeRelationDefinitionIsRejected(): void
 	{
-		$registry = new Registry();
-		$registry->collection('page')
+		$definitions = new Definitions();
+		$definitions->collection('page')
 			->primaryKey('tenant_id', 'slug')
 			->field('tenant_id', 'int')->end()
 			->field('slug', 'string')->end()
@@ -71,44 +75,50 @@ final class RelationDefinitionTest extends TestCase
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('key count mismatch');
 
-		$registry->collection('article')
+		$definitions->collection('article')
 			->field('tenant_id', 'int')->end()
 			->field('page_slug', 'string')->end()
 			->belongsTo('page', 'page')
 				->innerKey(['tenant_id'])
-				->outerKey(['tenant_id', 'slug']);
+				->outerKey(['tenant_id', 'slug'])
+			->end()
+			->end();
+
+		$definitions->build();
 	}
 
 	public function testCompositeManyToManyThroughKeysAreNormalized(): void
 	{
-		$registry = new Registry();
-		$registry->collection('article')
+		$definitions = new Definitions();
+		$definitions->collection('article')
 			->primaryKey('tenant_id', 'slug')
 			->field('tenant_id', 'int')->end()
 			->field('slug', 'string')->end()
 			->end();
-		$registry->collection('tag')
+		$definitions->collection('tag')
 			->primaryKey('tenant_id', 'slug')
 			->field('tenant_id', 'int')->end()
 			->field('slug', 'string')->end()
 			->end();
-		$registry->collection('article_tag')
+		$definitions->collection('article_tag')
 			->field('article_tenant_id', 'int')->end()
 			->field('article_slug', 'string')->end()
 			->field('tag_tenant_id', 'int')->end()
 			->field('tag_slug', 'string')->end()
 			->end();
 
-		$relation = $registry->getCollection('article')
-			->relation('tags', M2MRelation::class)
-			->collection('tag')
+		$definitions->collection('article')
+			->manyToMany('tags', 'tag')
 			->innerKey(['tenant_id', 'slug'])
 			->outerKey(['tenant_id', 'slug'])
 			->through('article_tag')
 				->innerKey(['article_tenant_id', 'article_slug'])
 				->outerKey(['tag_tenant_id', 'tag_slug'])
-				->end();
+				->end()
+			->end();
 
+		$relation = $definitions->build()->getCollection('article')->getRelation('tags');
+		$this->assertInstanceOf(M2MRelation::class, $relation);
 		$this->assertSame(['tenant_id', 'slug'], $relation->getInnerKeys());
 		$this->assertSame(['tenant_id', 'slug'], $relation->getOuterKeys());
 		$this->assertSame(['article_tenant_id', 'article_slug'], $relation->getThrough()->getInnerKeys());

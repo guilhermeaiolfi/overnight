@@ -18,7 +18,7 @@ use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\Exception\FieldException;
 use ON\Data\Definition\Field\Field;
 use ON\Data\Definition\Field\FieldInterface;
-use ON\Data\Definition\Plugin\CycleCollectionPlugin;
+use ON\Data\Definition\Plugin\CyclePlugin;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
@@ -112,7 +112,7 @@ final class CycleRegistryGenerator implements GeneratorInterface
 
 	private function convertEntityBaseAttributes(CollectionInterface $collection, Entity $entity): void
 	{
-		$cycle = $collection->getPlugin(CycleCollectionPlugin::class);
+		$cycle = $collection->getPlugin(CyclePlugin::class);
 		$entity->setRole($collection->getName());
 		$entity->setClass($cycle?->getEntity() ?? stdClass::class);
 		// ON\Data leaves mapper unset (null). Prefer StdMapper for classless/stdClass

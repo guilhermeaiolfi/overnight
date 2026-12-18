@@ -16,9 +16,9 @@ This document describes how to define entities (collections) in the Overnight fr
 
 ---
 
-## Registry - Entry Point
+## Definitions & Registry - Entry Points
 
-The `Registry` class is the main entry point for defining collections (entities). In a running application, resolve it from the container (`Registry::class`). It is provided by `DefinitionRegistryProvider`, which emits `DataDefinitionConfigureEvent` on a cold cache miss (or whenever the app is in debug mode) and otherwise loads `data-definitions.php`.
+`ON\Data` separates **mutable schema authoring** (`ON\Data\Definition\Definitions`) from **sealed runtime consumption** (`ON\Data\Definition\Registry`). In a running application, resolve the sealed `Registry` from the container (`Registry::class`). It is provided by `DefinitionRegistryProvider`, which emits `DataDefinitionConfigureEvent` with a `Definitions` instance on a cold cache miss (or whenever the app is in debug mode or the cached file is stale), compiles it via `$definitions->build($services)`, and otherwise restores `data-definitions.php` via `Registry::fromArray()`.
 
 ### Event-Based Registration (Recommended)
 
@@ -36,7 +36,7 @@ final class AppDefinitionsExtension extends AbstractExtension
     public function register(Init $init): void
     {
         $init->on(DataDefinitionConfigureEvent::class, function (DataDefinitionConfigureEvent $event): void {
-            $event->registry
+            $event->definitions
                 ->collection('user')
                 ->primaryKey('id')
                 ->field('id', 'int')->autoIncrement(true)->end()
@@ -51,19 +51,24 @@ See [ON\Data Definition Architecture](ondata-cycle-schema-migration.md) for cold
 
 ### Manual Initialization
 
-If you are using the Registry in a standalone script or test:
+If you are authoring definitions in a standalone script or test:
 
 ```php
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 
-$registry = new Registry();
-$collection = $registry->collection('user');
+$definitions = new Definitions();
+$definitions->collection('user')
+    ->primaryKey('id')
+    ->field('id', 'int')->end()
+    ->end();
+
+$registry = $definitions->build();
 ```
 
 ### Getting a Collection
 
 ```php
-// Returns ?CollectionInterface (null if not found)
+// Returns ?CollectionInterface (read-only sealed runtime contract; null if not found)
 $collection = $registry->getCollection('user');
 ```
 
@@ -74,13 +79,13 @@ $collection = $registry->getCollection('user');
 A Collection represents a database table/entity:
 
 ```php
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->autoIncrement(true)->end()
     ->field('name', 'string')->end()
     ->field('email', 'string')->end()
     ->table('users')                    // custom table name (optional)
-    ->extend(\ON\Data\Definition\Plugin\CycleCollectionPlugin::class)
+    ->extend(\ON\Data\Definition\Plugin\CyclePlugin::class)
         ->entity(EntityClass::class)
         ->end()
     ->database('default')               // database name (optional)
@@ -99,12 +104,12 @@ $registry->collection('user')
 | `source(?string)` | Source class | `null` |
 | `hidden(bool)` | Hide from schema generation | `false` |
 
-Cycle-specific settings belong to `CycleCollectionPlugin`, entered with `extend()` and closed with `end()`. It provides `entity()`, `mapper()`, `repository()`, and `scope()`. The schema generator reads the plugin through `getPlugin()` and preserves it across registry export and restoration. With no plugin, the generated entity uses `stdClass` and `Cycle\ORM\Mapper\StdMapper`, with no custom repository or scope. Reading schema metadata does not attach a plugin to the collection.
+Cycle-specific settings belong to `CyclePlugin`, entered with `extend()` and closed with `end()`. It provides `entity()`, `mapper()`, `repository()`, and `scope()`. The schema generator reads the plugin through `getPlugin()` and preserves it across registry export and restoration. With no plugin, the generated entity uses `stdClass` and `Cycle\ORM\Mapper\StdMapper`, with no custom repository or scope. Reading schema metadata does not attach a plugin to the collection.
 
 Composite keys:
 
 ```php
-$registry->collection('user_role')
+$definitions->collection('user_role')
     ->primaryKey('user_id', 'role_id')
     ->field('user_id', 'int')->end()
     ->field('role_id', 'int')->end()
@@ -129,7 +134,7 @@ $collection->hasRelation('posts'); // bool
 A Field represents a database column. Primary-key membership is declared on the **collection** via `primaryKey(...)`, not on the field.
 
 ```php
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')
         ->autoIncrement(true)
@@ -176,7 +181,7 @@ $registry->collection('user')
 Fields support validation rules using `somnambulist/validation` pipe syntax:
 
 ```php
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->end()
     ->field('name', 'string')->validation('required|max:255')->end()
@@ -233,7 +238,7 @@ You can set `->type()` to a class implementing `ON\Data\Mapper\FieldTypeInterfac
 ```php
 use ON\Data\Mapper\Field\DateTimeFieldType;
 
-$registry->collection('event')
+$definitions->collection('event')
     ->primaryKey('id')
     ->field('id', 'int')->end()
     ->field('starts_at', 'datetime')->type(DateTimeFieldType::class)->end()
@@ -309,14 +314,14 @@ Think of it from the perspective of the entity you're writing the definition on:
 The `Collection` class provides shorthand methods for defining relations without importing relation classes:
 
 ```php
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->end()
     ->hasMany('posts', 'post')       // HasManyRelation
     ->hasOne('profile', 'profile')   // HasOneRelation
     ->end();
 
-$registry->collection('post')
+$definitions->collection('post')
     ->primaryKey('id')
     ->field('id', 'int')->end()
     ->belongsTo('author', 'user')    // BelongsToRelation
@@ -330,7 +335,7 @@ Each method takes the relation name and target collection name, and returns the 
 A user has many posts. The FK (`user_id`) lives on the **target** (post), so it's the `outerKey`:
 
 ```php
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->end()
     ->hasMany('posts', 'post')
@@ -346,7 +351,7 @@ $registry->collection('user')
 A user has one profile. The FK (`user_id`) lives on the **target** (profile), so it's the `outerKey`:
 
 ```php
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->end()
     ->hasOne('profile', 'profile')
@@ -362,7 +367,7 @@ $registry->collection('user')
 A post belongs to a user. The FK (`user_id`) lives on the **source** (post), so it's the `innerKey`:
 
 ```php
-$registry->collection('post')
+$definitions->collection('post')
     ->primaryKey('id')
     ->field('id', 'int')->end()
     ->field('user_id', 'int')->end()
@@ -378,7 +383,7 @@ $registry->collection('post')
 A post has many tags through a pivot table. The `through()` defines the junction table with its own inner/outer keys:
 
 ```php
-$registry->collection('post')
+$definitions->collection('post')
     ->primaryKey('id')
     ->field('id', 'int')->end()
     ->manyToMany('tags', 'tag')
@@ -422,7 +427,7 @@ The fluent builder follows this pattern:
 
 ```php
 // CORRECT - use ->end() to navigate back
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->end()                     // returns to Collection
     ->field('name', 'string')->end()                // returns to Collection
@@ -431,7 +436,7 @@ $registry->collection('user')
     ->end();                                         // returns to Registry
 
 // WRONG - missing ->end() leaves you in wrong context
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')  // stuck in Field!
 ```
@@ -450,17 +455,18 @@ The Metadata system allows storing custom data on Collection, Field, or Relation
 
 ### API
 
-The `metadata()` method is both getter and setter:
+Use `metadata()` / `removeMetadata()` during authoring (`Definitions`), and `getMetadata()` / `hasMetadata()` on both authoring nodes and sealed runtime nodes (`Registry`, `CollectionInterface`, `FieldInterface`, `RelationInterface`):
 
 ```php
-// Set metadata (returns $this for chaining)
+// Set metadata during authoring (returns $this for chaining)
 $object->metadata('key', 'value');
 
-// Get metadata (pass only the key)
-$value = $object->metadata('key');
+// Get metadata (with optional default)
+$value = $object->getMetadata('key');
+$value = $object->getMetadata('key', 'default_value');
 
-// Get metadata with fallback
-$value = $object->metadata('key') ?? 'default_value';
+// Check existence (distinguishes explicit null from absent keys)
+$exists = $object->hasMetadata('key');
 ```
 
 ### Usage with GraphQL
@@ -469,7 +475,7 @@ GraphQL override metadata stores **plain cacheable string identifiers** (never c
 
 ```php
 // 1. Plain cacheable metadata in DataDefinitionConfigureEvent
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->end()
     ->field('email', 'string')
@@ -534,13 +540,13 @@ Register definitions from an extension listener (or build a `Registry` manually 
 ```php
 <?php
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 
 // Inside DataDefinitionConfigureEvent listener:
-$registry = $event->registry; // or: new Registry() in tests
+$definitions = $event->definitions; // or: new Definitions() in tests
 
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->autoIncrement(true)->end()
     ->field('name', 'string')->maxLength(255)->validation('required|max:255')->end()
@@ -555,7 +561,7 @@ $registry->collection('user')
         ->nullable(true)->cascade(true)->end()
     ->end();
 
-$registry->collection('post')
+$definitions->collection('post')
     ->primaryKey('id')
     ->field('id', 'int')->autoIncrement(true)->end()
     ->field('title', 'string')->maxLength(255)->validation('required|max:255')->end()

@@ -5,20 +5,21 @@ declare(strict_types=1);
 namespace Tests\ON\Auth;
 
 use Laminas\Diactoros\Response\JsonResponse;
-use ON\Auth\AbstractPolicy;
-use ON\Auth\Action;
 use ON\Auth\AuthenticationServiceInterface;
 use ON\Auth\AuthorizationServiceInterface;
-use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PolicyGate;
 use ON\Container\Init\Event\ContainerConfigureEvent;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\AbstractPolicy;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use function ON\Data\Query\x;
+use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
-use ON\DataIntegration\OperationContext;
-use ON\DataIntegration\RepositoryManager;
 use ON\Extension\AbstractExtension;
 use ON\Init\Attribute\On;
 use ON\Router\RouterExtension;
@@ -39,22 +40,35 @@ final class ApplicationAuthorizationTest extends TestCase
 		$app->actingAs(43)->getJson('/acl')->assertForbidden();
 	}
 
-	public function testRepositoryUsesTheApplicationAclThroughTheRegisteredPolicy(): void
+	public function testRuntimeUsesTheApplicationAclThroughTheRegisteredPolicy(): void
 	{
 		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
 			->withSqlite()->withExtension(AclBindings::class)->withExtension(NewsPermissions::class));
 		$app->pdo()->exec("INSERT INTO news_article (id, team) VALUES (1, 'north'), (2, 'south')");
 		$editor = ['id' => 42, 'team' => 'north'];
 		$news = $app->registry()->getCollection('news_article');
-		$gate = $app->service(PolicyGate::class);
+		$gate = new PolicyGate(new PolicyResolver(new ContainerServiceResolver($app->container())));
 		$this->assertTrue($gate->can(new OperationContext($news, Action::List, $editor)));
 		$this->assertFalse($gate->can(new OperationContext($news, Action::Get, $editor)));
-		$repository = $app->service(RepositoryManager::class);
-		$this->assertSame([['id' => 1]], $repository->list('news_article', ['id'], $editor));
+		$runtime = $app->dataRuntime();
+		$query = $runtime->forUser($editor)->query($news);
+		$this->assertSame([['id' => 1]], $query->select($query->field('id'))->fetchAll());
 
-		$this->expectException(AccessDeniedException::class);
-		$this->expectExceptionCode(403);
-		$repository->list('news_article', ['id'], ['id' => 43, 'team' => 'north']);
+		try {
+			$deniedQuery = $runtime->forUser(['id' => 43, 'team' => 'north'])->query($news);
+			$deniedQuery->select($deniedQuery->field('id'))->fetchAll();
+			$this->fail('Expected AccessDeniedException for unauthorized user.');
+		} catch (AccessDeniedException $e) {
+			$this->assertFalse($e->isGuest());
+		}
+
+		try {
+			$guestQuery = $runtime->forUser(null)->query($news);
+			$guestQuery->select($guestQuery->field('id'))->fetchAll();
+			$this->fail('Expected AccessDeniedException for guest.');
+		} catch (AccessDeniedException $e) {
+			$this->assertTrue($e->isGuest());
+		}
 	}
 }
 
@@ -94,7 +108,7 @@ final class NewsPermissions extends AbstractExtension
 	#[On]
 	public function collections(DataDefinitionConfigureEvent $event): void
 	{
-		$event->registry->collection('news_article')
+		$event->definitions->collection('news_article')
 			->policy(NewsAccess::class)
 			->primaryKey('id')
 			->field('id', 'int')->end()

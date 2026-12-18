@@ -10,10 +10,10 @@ use ON\Data\Definition\Field\Generator\When;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
+use ON\Data\Operation\WriteValidatorInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FieldGeneratorApplier;
 use ON\Data\ORM\Persistence\FlushDraft;
-use ON\Data\ORM\Persistence\FlushPlanTransformerInterface;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Record\ValueRef;
@@ -21,8 +21,11 @@ use ON\Validation\CollectionValidator;
 use ON\Validation\ValidationFailedException;
 use Throwable;
 
-/** Check collection field rules after generated values and relation keys resolve, while rollback is possible. */
-final readonly class ExecutedWriteValidator
+/**
+ * Validates collection field rules on transformed drafts (when early draft validation is enabled)
+ * and on executed receipts inside beforeCommit after generated values and relation keys resolve.
+ */
+final readonly class ExecutedWriteValidator implements WriteValidatorInterface
 {
 	private FieldGeneratorApplier $fieldGenerators;
 
@@ -37,36 +40,42 @@ final readonly class ExecutedWriteValidator
 	}
 
 	/**
-	 * Compose an inner FlushPlanTransformerInterface (such as FlushHooks) with
-	 * pre-SQL available-field validation over the transformed draft.
+	 * Create a per-request WriteValidatorInterface decorator that applies value preparation
+	 * (such as restoring submitted date strings) and path-aware validation error mapping.
 	 *
 	 * @param (Closure(array<string, mixed>, ?string): array<string, mixed>)|null $prepareValues
 	 * @param (Closure(ValidationFailedException, ?string): Throwable)|null $mapException
 	 */
-	public function wrapTransformer(
-		FlushPlanTransformerInterface $inner,
+	public function decorate(
 		?Closure $prepareValues = null,
 		?Closure $mapException = null,
-	): FlushPlanTransformerInterface {
-		$self = $this;
+	): WriteValidatorInterface {
+		if ($prepareValues === null && $mapException === null) {
+			return $this;
+		}
 
-		return new readonly class ($inner, $self, $prepareValues, $mapException) implements FlushPlanTransformerInterface {
+		$validator = $this;
+
+		return new readonly class ($validator, $prepareValues, $mapException) implements WriteValidatorInterface {
 			/**
 			 * @param (Closure(array<string, mixed>, ?string): array<string, mixed>)|null $prepareValues
 			 * @param (Closure(ValidationFailedException, ?string): Throwable)|null $mapException
 			 */
 			public function __construct(
-				private FlushPlanTransformerInterface $inner,
 				private ExecutedWriteValidator $validator,
 				private ?Closure $prepareValues,
 				private ?Closure $mapException,
 			) {
 			}
 
-			public function transform(FlushDraft $draft): void
+			public function validateDraft(FlushDraft $draft): void
 			{
-				$this->inner->transform($draft);
 				$this->validator->validateDraft($draft, $this->prepareValues, $this->mapException);
+			}
+
+			public function validateFlushResult(FlushResult $result): void
+			{
+				$this->validator->validateFlushResult($result, $this->prepareValues, $this->mapException);
 			}
 		};
 	}

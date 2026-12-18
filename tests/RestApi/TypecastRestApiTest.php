@@ -6,7 +6,7 @@ namespace Tests\ON\RestApi;
 
 use DateTimeImmutable;
 use DateTimeInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -21,8 +21,9 @@ final class TypecastRestApiTest extends TestCase
 
 	public function testGetReturnsDatetimeAsPhpObject(): void
 	{
-		$registry = new Registry();
-		$this->createPostCollection($registry);
+		$definitions = new Definitions();
+		$this->createPostCollection($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createTestDatabase();
 		$service = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 
@@ -34,8 +35,9 @@ final class TypecastRestApiTest extends TestCase
 
 	public function testGetCanReturnRawStorageValues(): void
 	{
-		$registry = new Registry();
-		$this->createPostCollection($registry);
+		$definitions = new Definitions();
+		$this->createPostCollection($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createTestDatabase();
 		$service = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 
@@ -48,8 +50,9 @@ final class TypecastRestApiTest extends TestCase
 
 	public function testSerializeReturnsIso8601ForDatetimeFields(): void
 	{
-		$registry = new Registry();
-		$this->createPostCollection($registry);
+		$definitions = new Definitions();
+		$this->createPostCollection($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createTestDatabase();
 		$service = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 
@@ -65,8 +68,9 @@ final class TypecastRestApiTest extends TestCase
 
 	public function testSerializeMethodReturnsWireFormatArray(): void
 	{
-		$registry = new Registry();
-		$this->createPostCollection($registry);
+		$definitions = new Definitions();
+		$this->createPostCollection($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createTestDatabase();
 		$service = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 
@@ -82,8 +86,9 @@ final class TypecastRestApiTest extends TestCase
 
 	public function testCreatePersistsStorageFormatFromPhpDatetime(): void
 	{
-		$registry = new Registry();
-		$this->createPostCollection($registry);
+		$definitions = new Definitions();
+		$this->createPostCollection($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = new PdoSqliteTestDatabase([
 			'post' => [
 				'columns' => [
@@ -115,8 +120,9 @@ final class TypecastRestApiTest extends TestCase
 
 	public function testUnserializeConvertsApiDatetimeToPhpObject(): void
 	{
-		$registry = new Registry();
-		$this->createPostCollection($registry);
+		$definitions = new Definitions();
+		$this->createPostCollection($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createTestDatabase();
 		$service = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 

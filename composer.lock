@@ -68,12 +68,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/guilhermeaiolfi/overnight-data.git",
-                "reference": "b2940d676d5326fd24b6741adc3149f410953481"
+                "reference": "251502cc128fc039046b1a15e043144b5774232a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/b2940d676d5326fd24b6741adc3149f410953481",
-                "reference": "b2940d676d5326fd24b6741adc3149f410953481",
+                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/251502cc128fc039046b1a15e043144b5774232a",
+                "reference": "251502cc128fc039046b1a15e043144b5774232a",
                 "shasum": ""
             },
             "require": {
@@ -84,6 +84,12 @@
                 "phpbench/phpbench": "^1.4",
                 "phpstan/phpstan": "^1.12",
                 "phpunit/phpunit": "^11.5"
+            },
+            "suggest": {
+                "ext-intl": "Required for ON\\Data\\Behavior\\Slug Unicode normalization (alternatively install symfony/polyfill-intl-normalizer).",
+                "ext-mbstring": "Required for ON\\Data\\Behavior\\Slug multibyte lowercasing and truncation (alternatively install symfony/polyfill-mbstring).",
+                "symfony/polyfill-intl-normalizer": "Pure-PHP alternative to ext-intl for ON\\Data\\Behavior\\Slug.",
+                "symfony/polyfill-mbstring": "Pure-PHP alternative to ext-mbstring for ON\\Data\\Behavior\\Slug."
             },
             "default-branch": true,
             "type": "library",
@@ -138,6 +144,9 @@
                 "bench:mapping:history": [
                     "php benchmark/mapping_bench.php history"
                 ],
+                "bench:definition": [
+                    "php benchmark/definition_registry_bench.php"
+                ],
                 "check": [
                     "@test",
                     "@analyse",
@@ -158,7 +167,7 @@
                 "source": "https://github.com/guilhermeaiolfi/overnight-data/tree/master",
                 "issues": "https://github.com/guilhermeaiolfi/overnight-data/issues"
             },
-            "time": "2026-12-16T13:41:18+00:00"
+            "time": "2026-12-18T14:18:21+00:00"
         },
         {
             "name": "illuminate/collections",

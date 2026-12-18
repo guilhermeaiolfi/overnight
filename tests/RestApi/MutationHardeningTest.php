@@ -5,17 +5,18 @@ declare(strict_types=1);
 namespace Tests\ON\RestApi;
 
 use Closure;
-use ON\Auth\AbstractPolicy;
-use ON\Auth\Exception\AccessDeniedException;
+use ON\Data\Behavior\Behavior;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Key;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Exception\SyncException;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\DataIntegration\Behavior;
-use ON\DataIntegration\OperationContext;
+use ON\Data\Policy\AbstractPolicy;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Mutation\Payload\DirectusPayloadParser;
@@ -293,8 +294,9 @@ final class MutationHardeningTest extends TestCase
 
 	public function testDuplicateImplicitScalarIdentitiesRejected(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$parser = new DirectusPayloadParser();
 
 		try {
@@ -311,8 +313,9 @@ final class MutationHardeningTest extends TestCase
 
 	public function testDuplicateImplicitScalarAndObjectRejected(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$parser = new DirectusPayloadParser();
 
 		try {
@@ -328,16 +331,17 @@ final class MutationHardeningTest extends TestCase
 
 	public function testDuplicateExplicitUpdateAndDeleteRejected(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$registry->collection('post_attachment')
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$definitions->collection('post_attachment')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('post_id', 'int')->type('int')->nullable(false)->end()
 			->field('title', 'string')->type('string')->nullable(true)->end()
 			->end();
-		$registry->getCollection('post')->hasMany('attachments', 'post_attachment')
+		$definitions->collection('post')->hasMany('attachments', 'post_attachment')
 			->innerKey('id')->outerKey('post_id')->end();
+		$registry = $this->buildRegistry($definitions);
 
 		$parser = new DirectusPayloadParser();
 
@@ -384,12 +388,13 @@ final class MutationHardeningTest extends TestCase
 
 	public function testCompositeKeyFieldOrderNormalizesForDuplicateDetection(): void
 	{
-		$registry = new Registry();
-		$registry->collection('junction')
+		$definitions = new Definitions();
+		$definitions->collection('junction')
 			->primaryKey('left_id', 'right_id')
 			->field('left_id', 'int')->type('int')->nullable(false)->end()
 			->field('right_id', 'int')->type('int')->nullable(false)->end()
 			->end();
+		$registry = $this->buildRegistry($definitions);
 
 		$collection = $registry->getCollection('junction');
 		$first = new Key($collection, ['left_id' => 1, 'right_id' => 2]);
@@ -401,9 +406,10 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBehaviorTransformScalarChangePersists(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$registry->getCollection('user')->metadata('overnight.behaviors', [ForceUserNameBehavior::class => []]);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$definitions->collection('user')->use(ForceUserNameBehavior::class);
+		$registry = $this->buildRegistry($definitions);
 
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
@@ -419,21 +425,21 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBehaviorTransformCanPersistScalarAbsentFromCreatePayload(): void
 	{
-		$registry = new Registry();
-		$this->createUserCollection($registry);
+		$definitions = new Definitions();
+		$this->createUserCollection($definitions);
 
-		$registry->collection('article')
+		$definitions->collection('article')
 			->table('article')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('title', 'string')->type('string')->nullable(false)->end()
 			->field('createdby_id', 'int')->type('int')->column('createdby')->nullable(false)->end()
-			->end();
-		$registry->getCollection('article')->belongsTo('createdby', 'user')
-			->innerKey('createdby_id')
-			->outerKey('id')
-			->end();
-		$registry->getCollection('article')->metadata('overnight.behaviors', [StampArticleCreatorBehavior::class => []]);
+			->belongsTo('createdby', 'user')
+				->innerKey('createdby_id')
+				->outerKey('id')
+				->end()
+			->use(StampArticleCreatorBehavior::class);
+		$registry = $this->buildRegistry($definitions);
 
 		$db = new PdoSqliteTestDatabase([
 			'user' => [
@@ -474,11 +480,13 @@ final class MutationHardeningTest extends TestCase
 
 	public function testDeniedPolicySkipsFlushAndAfterCommit(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
 		$recorder = new HardeningWriteRecorderBehavior();
-		$registry->getCollection('user')->metadata('overnight.policy', DenyUserCreatePolicy::class);
-		$registry->getCollection('user')->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
+		$definitions->collection('user')
+			->policy(DenyUserCreatePolicy::class)
+			->use(HardeningWriteRecorderBehavior::class);
+		$registry = $this->buildRegistry($definitions, services: [HardeningWriteRecorderBehavior::class => $recorder]);
 
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
@@ -497,12 +505,13 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBehaviorHandleTransformAndAfterCommitRunForParentAndChild(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
 		$recorder = new HardeningWriteRecorderBehavior();
 
-		$registry->getCollection('user')->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
-		$registry->getCollection('post')->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
+		$definitions->collection('user')->use(HardeningWriteRecorderBehavior::class);
+		$definitions->collection('post')->use(HardeningWriteRecorderBehavior::class);
+		$registry = $this->buildRegistry($definitions, services: [HardeningWriteRecorderBehavior::class => $recorder]);
 
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
@@ -526,8 +535,9 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBatchRollsBackWhenLaterItemHasMissingRelatedIdentity(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
 		$coordinator = $this->coordinator($registry, $runtime);
@@ -559,10 +569,11 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBatchNoAfterCommitOnFailure(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
 		$recorder = new HardeningWriteRecorderBehavior();
-		$registry->getCollection('post')->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
+		$definitions->collection('post')->use(HardeningWriteRecorderBehavior::class);
+		$registry = $this->buildRegistry($definitions, services: [HardeningWriteRecorderBehavior::class => $recorder]);
 
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
@@ -595,8 +606,9 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBatchItemUpdatesRelatedThenAnotherRootReferencesIt(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
 		$coordinator = $this->coordinator($registry, $runtime);
@@ -633,8 +645,9 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBatchRetainedAndExplicitPatchesToTheSameFieldConflict(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
 		$tag = $registry->getCollection('tag');
@@ -652,8 +665,9 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBatchExplicitDeleteOfAnAlreadyRemovedMemberFailsAtTheSecondPath(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
 
@@ -674,14 +688,15 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBatchRepeatingAnExclusiveOmissionDeletesOnce(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$definitions->collection('user')->hasMany('posts')->exclusive(true);
+		$recorder = new HardeningWriteRecorderBehavior();
+		$definitions->collection('post')->use(HardeningWriteRecorderBehavior::class);
+		$registry = $this->buildRegistry($definitions, services: [HardeningWriteRecorderBehavior::class => $recorder]);
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
 		$user = $registry->getCollection('user');
-		$user->getRelations()->get('posts')->exclusive(true);
-		$recorder = new HardeningWriteRecorderBehavior();
-		$registry->getCollection('post')->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
 		$this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder])->batchUpdate($user, [
 			['identity' => 1, 'input' => ['posts' => [1]]],
@@ -696,8 +711,9 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBatchItemDeletesRelatedThenAnotherRootReferencingItFailsCleanly(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createFullDatabase();
 		$items = $this->createItems($registry, $db);
 		$coordinator = $this->coordinator($registry, $items);
@@ -731,8 +747,9 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBatchTwoRootsAssignSameRelatedItem(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createFullDatabase();
 		$items = $this->createItems($registry, $db);
 		$coordinator = $this->coordinator($registry, $items);
@@ -759,8 +776,9 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBatchCannotReferenceIdentityCreatedByEarlierRootInSameBatch(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createFullDatabase();
 		$items = $this->createItems($registry, $db);
 		$coordinator = $this->coordinator($registry, $items);
@@ -795,14 +813,15 @@ final class MutationHardeningTest extends TestCase
 
 	public function testBelongsToBareReferencesDoNotUpdateTargetWhileEditsDo(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$recorder = new HardeningWriteRecorderBehavior();
+		$definitions->collection('user')->use(HardeningWriteRecorderBehavior::class);
+		$registry = $this->buildRegistry($definitions, services: [HardeningWriteRecorderBehavior::class => $recorder]);
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
 		$post = $registry->getCollection('post');
 		$user = $registry->getCollection('user');
-		$recorder = new HardeningWriteRecorderBehavior();
-		$user->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
 		$coordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 		$coordinator->update($post, 1, ['author' => 2]);
@@ -817,14 +836,15 @@ final class MutationHardeningTest extends TestCase
 
 	public function testManyToManyBareReferencesDoNotUpdateTargetWhileEditsDo(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$recorder = new HardeningWriteRecorderBehavior();
+		$definitions->collection('tag')->use(HardeningWriteRecorderBehavior::class);
+		$registry = $this->buildRegistry($definitions, services: [HardeningWriteRecorderBehavior::class => $recorder]);
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
 		$post = $registry->getCollection('post');
 		$tag = $registry->getCollection('tag');
-		$recorder = new HardeningWriteRecorderBehavior();
-		$tag->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
 		$coordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 		$coordinator->update($post, 1, ['tags' => [1, 3]]);
@@ -838,13 +858,16 @@ final class MutationHardeningTest extends TestCase
 
 	public function testHasManyRetainedBareRefsAreSilentWhileReparentAndNullableUnlinkEnforceChildUpdatePolicy(): void
 	{
-		$registry = new Registry();
-		$this->createUserCollection($registry);
-		$this->createPostCollection($registry);
+		$definitions = new Definitions();
+		$this->createUserCollection($definitions);
+		$this->createPostCollection($definitions);
+		$definitions->collection('post')->field('user_id')->nullable(true);
+		$definitions->collection('user')->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->nullable(true)->end();
+		$recorder = new HardeningWriteRecorderBehavior();
+		$definitions->collection('post')->use(HardeningWriteRecorderBehavior::class);
+		$registry = $this->buildRegistry($definitions, services: [HardeningWriteRecorderBehavior::class => $recorder]);
 		$user = $registry->getCollection('user');
 		$post = $registry->getCollection('post');
-		$post->getField('user_id')->nullable(true);
-		$user->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->nullable(true)->end();
 
 		$db = new PdoSqliteTestDatabase([
 			'user' => [
@@ -864,8 +887,6 @@ final class MutationHardeningTest extends TestCase
 			],
 		]);
 		$runtime = $this->createItems($registry, $db);
-		$recorder = new HardeningWriteRecorderBehavior();
-		$post->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
 		$coordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 		$coordinator->update($user, 1, ['posts' => [1, 2]]);
@@ -879,17 +900,19 @@ final class MutationHardeningTest extends TestCase
 		$this->assertSame(1, (int) $this->findRow($runtime, $post, 3)['user_id']);
 
 		// Child update policy can deny both reparenting and nullable unlinking.
-		$post->metadata('overnight.policy', DenyChildUpdatePolicy::class);
-		$strictCoordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
+		$definitions->collection('post')->policy(DenyChildUpdatePolicy::class);
+		$strictRegistry = $this->buildRegistry($definitions, services: [HardeningWriteRecorderBehavior::class => $recorder]);
+		$strictUser = $strictRegistry->getCollection('user');
+		$strictCoordinator = $this->coordinator($strictRegistry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 
 		try {
-			$strictCoordinator->update($user, 1, ['posts' => [1, 2, 3]]);
+			$strictCoordinator->update($strictUser, 1, ['posts' => [1, 2, 3]]);
 			$this->fail('Expected AccessDeniedException on reparent');
 		} catch (AccessDeniedException) {
 		}
 
 		try {
-			$strictCoordinator->update($user, 1, ['posts' => [1]]);
+			$strictCoordinator->update($strictUser, 1, ['posts' => [1]]);
 			$this->fail('Expected AccessDeniedException on unlink');
 		} catch (AccessDeniedException) {
 		}
@@ -897,17 +920,19 @@ final class MutationHardeningTest extends TestCase
 
 	public function testHasOneBareReferenceAndExclusiveOrNullableLifecycle(): void
 	{
-		$registry = new Registry();
-		$this->createUserCollection($registry);
-		$registry->collection('profile')
+		$definitions = new Definitions();
+		$this->createUserCollection($definitions);
+		$definitions->collection('profile')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('user_id', 'int')->type('int')->nullable(true)->end()
 			->field('displayName', 'string')->type('string')->column('display_name')->nullable(true)->end()
-			->end();
+			->use(HardeningWriteRecorderBehavior::class);
+		$definitions->collection('user')->hasOne('profile', 'profile')->innerKey('id')->outerKey('user_id')->nullable(true)->end();
+		$recorder = new HardeningWriteRecorderBehavior();
+		$registry = $this->buildRegistry($definitions, services: [HardeningWriteRecorderBehavior::class => $recorder]);
 		$user = $registry->getCollection('user');
 		$profile = $registry->getCollection('profile');
-		$user->hasOne('profile', 'profile')->innerKey('id')->outerKey('user_id')->nullable(true)->end();
 
 		$db = new PdoSqliteTestDatabase([
 			'user' => [
@@ -927,8 +952,6 @@ final class MutationHardeningTest extends TestCase
 			],
 		]);
 		$runtime = $this->createItems($registry, $db);
-		$recorder = new HardeningWriteRecorderBehavior();
-		$profile->metadata('overnight.behaviors', [HardeningWriteRecorderBehavior::class => []]);
 
 		$coordinator = $this->coordinator($registry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 
@@ -952,24 +975,28 @@ final class MutationHardeningTest extends TestCase
 		$this->assertNull($this->findRow($runtime, $profile, 2)['user_id']);
 
 		// Exclusive has-one: retained scalar edit updates without deleting; replacing/clearing deletes previous.
-		$user->getRelations()->get('profile')->exclusive(true);
+		$definitions->collection('user')->hasOne('profile')->exclusive(true);
+		$exclusiveRegistry = $this->buildRegistry($definitions, services: [HardeningWriteRecorderBehavior::class => $recorder]);
+		$exclusiveUser = $exclusiveRegistry->getCollection('user');
+		$exclusiveProfile = $exclusiveRegistry->getCollection('profile');
+		$exclusiveCoordinator = $this->coordinator($exclusiveRegistry, $runtime, [HardeningWriteRecorderBehavior::class => $recorder]);
 		$recorder->reset();
-		$coordinator->update($user, 2, ['profile' => ['id' => 3, 'displayName' => 'Jane Edited']]);
+		$exclusiveCoordinator->update($exclusiveUser, 2, ['profile' => ['id' => 3, 'displayName' => 'Jane Edited']]);
 		$this->assertSame([3], $recorder->updatedIds('profile'));
 		$this->assertSame([], $recorder->deletedIds('profile'));
-		$this->assertSame('Jane Edited', $this->findRow($runtime, $profile, 3)['displayName']);
-		$this->assertSame(2, (int) $this->findRow($runtime, $profile, 3)['user_id']);
+		$this->assertSame('Jane Edited', $this->findRow($runtime, $exclusiveProfile, 3)['displayName']);
+		$this->assertSame(2, (int) $this->findRow($runtime, $exclusiveProfile, 3)['user_id']);
 
 		$recorder->reset();
-		$coordinator->update($user, 2, ['profile' => ['id' => 1]]);
+		$exclusiveCoordinator->update($exclusiveUser, 2, ['profile' => ['id' => 1]]);
 		$this->assertSame([1], $recorder->updatedIds('profile'));
 		$this->assertSame([3], $recorder->deletedIds('profile'));
-		$this->assertNull($this->findRow($runtime, $profile, 3));
+		$this->assertNull($this->findRow($runtime, $exclusiveProfile, 3));
 
 		$recorder->reset();
-		$coordinator->update($user, 2, ['profile' => null]);
+		$exclusiveCoordinator->update($exclusiveUser, 2, ['profile' => null]);
 		$this->assertSame([1], $recorder->deletedIds('profile'));
-		$this->assertNull($this->findRow($runtime, $profile, 1));
+		$this->assertNull($this->findRow($runtime, $exclusiveProfile, 1));
 	}
 
 	/**
@@ -977,8 +1004,9 @@ final class MutationHardeningTest extends TestCase
 	 */
 	private function ops(): array
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createFullDatabase();
 		$items = $this->createItems($registry, $db);
 
@@ -998,16 +1026,17 @@ final class MutationHardeningTest extends TestCase
 	 */
 	private function twoParentAttachmentOps(bool $singleParent = false): array
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$registry->collection('post_attachment')
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$definitions->collection('post_attachment')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('post_id', 'int')->type('int')->nullable(false)->end()
 			->field('title', 'string')->type('string')->nullable(true)->end()
 			->end();
-		$registry->getCollection('post')->hasMany('attachments', 'post_attachment')
+		$definitions->collection('post')->hasMany('attachments', 'post_attachment')
 			->innerKey('id')->outerKey('post_id')->end();
+		$registry = $this->buildRegistry($definitions);
 
 		$rows = [
 			['id' => 10, 'post_id' => 1, 'title' => 'Keep'],

@@ -11,6 +11,17 @@ use ON\Cache\CacheExtension;
 use ON\Config\ConfigExtension;
 use ON\Console\ConsoleExtension;
 use ON\Container\ContainerExtension;
+use ON\Container\Init\Event\ContainerConfigureEvent;
+use ON\Data\Behavior\Auditable;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\Behavior\Slug;
+use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\DefinitionMetadata;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Exception\InvalidDefinitionDataException;
+use ON\Data\Definition\Exception\SealedDefinitionException;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\FieldTypeInterface;
@@ -23,15 +34,21 @@ use ON\Data\Mapper\Resolution\BranchNodeResolutionInterface;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
 use ON\Data\Mapper\Resolver\NodeResolverInterface;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Support\ServiceResolverInterface;
 use ON\DataIntegration\Command\DefinitionsClearCommand;
 use ON\DataIntegration\Command\DefinitionsWarmupCommand;
+use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\DataIntegration\DataExtension;
 use ON\DataIntegration\Definition\DefinitionCache;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\Extension\AbstractExtension;
+use ON\Init\Attribute\After;
+use ON\Init\Attribute\On;
 use ON\Init\Init;
 use ON\Init\InitException;
 use PHPUnit\Framework\TestCase;
+use Psr\Container\ContainerInterface;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
@@ -50,6 +67,8 @@ final class DefinitionRegistryProviderTest extends TestCase
 		$this->projectDir = $this->createProjectDir();
 		DataDefinitionProbeExtension::reset();
 		FailingDataDefinitionExtension::reset();
+		DslDefinitionProbeExtension::reset();
+		OfflineDatabaseProbeExtension::reset();
 	}
 
 	protected function tearDown(): void
@@ -59,37 +78,44 @@ final class DefinitionRegistryProviderTest extends TestCase
 		Mapping::resetDefaultGateway();
 		DataDefinitionProbeExtension::reset();
 		FailingDataDefinitionExtension::reset();
+		DslDefinitionProbeExtension::reset();
+		OfflineDatabaseProbeExtension::reset();
 		ConfiguredDataResolver::reset();
 		$this->removeDirectory($this->projectDir);
 	}
 
-	public function testColdBuildDispatchesBuildEventWritesCacheAndReturnsRestoredRegistry(): void
+	public function testColdBuildDispatchesBuildEventWritesVersionedCacheAndReturnsSealedRegistry(): void
 	{
 		$app = $this->createApplication(debug: false);
 		$container = $app->ext('container')->getContainer();
 
 		$registry = $container->get(Registry::class);
 		$cache = $container->get(DefinitionCache::class);
-		$cachedDefinitions = require $cache->getFile();
+		$rawCacheFile = require $cache->getFile();
 
 		$this->assertInstanceOf(Registry::class, $registry);
+		$this->assertInstanceOf(ContainerServiceResolver::class, $container->get(ServiceResolverInterface::class));
 		$this->assertSame(1, DataDefinitionProbeExtension::$configureCalls);
 		$this->assertSame(1, DataDefinitionProbeExtension::$doneCalls);
 		$this->assertFileExists($cache->getFile());
 		$this->assertSame(['id'], $registry->getCollection('users')?->getPrimaryKey());
-		$this->assertSame($cachedDefinitions, $registry->all());
-		$this->assertSame($cachedDefinitions, (new Registry($cachedDefinitions))->all());
+		$this->assertSame(DefinitionCache::CACHE_VERSION, $rawCacheFile['version'] ?? null);
+		$this->assertSame($registry->toArray(), $rawCacheFile['registry'] ?? null);
+		$this->assertSame($registry->toArray(), $cache->load());
+		$this->assertSame($registry->toArray(), Registry::fromArray($cache->load())->toArray());
 		$this->assertStringStartsWith("<?php\n\nreturn array (", file_get_contents($cache->getFile()) ?: '');
+
+		$users = $registry->getCollection('users');
+		$this->assertInstanceOf(Collection::class, $users);
+		$this->expectException(SealedDefinitionException::class);
+		$users->field('extra', 'string');
 	}
 
 	public function testWarmBuildLoadsCacheAndSkipsBuildEvent(): void
 	{
 		$cacheFile = $this->projectDir . '/var/cache/data-definitions.php';
-		$this->writeProjectFiles();
-		if (! is_dir(dirname($cacheFile))) {
-			mkdir(dirname($cacheFile), 0777, true);
-		}
-		file_put_contents($cacheFile, "<?php\n\nreturn " . var_export($this->usersDefinitionArray('cached_users'), true) . ";\n");
+		$this->writeProjectFiles(debug: false);
+		(new DefinitionCache($cacheFile))->write($this->usersDefinitionArray('cached_users'));
 
 		$app = $this->createApplication(writeFiles: false, debug: false);
 		$registry = $app->ext('container')->getContainer()->get(Registry::class);
@@ -100,15 +126,109 @@ final class DefinitionRegistryProviderTest extends TestCase
 		$this->assertFalse($registry->hasCollection('users'));
 	}
 
-	public function testDebugModeIgnoresCachedDefinitionsAndRebuildsWithoutOverwritingCache(): void
+	public function testStaleLegacyUnversionedCacheIsRejectedAndRebuilt(): void
 	{
 		$cacheFile = $this->projectDir . '/var/cache/data-definitions.php';
-		$this->writeProjectFiles();
+		$this->writeProjectFiles(debug: false);
 		if (! is_dir(dirname($cacheFile))) {
 			mkdir(dirname($cacheFile), 0777, true);
 		}
-		$originalContent = "<?php\n\nreturn " . var_export($this->usersDefinitionArray('cached_users'), true) . ";\n";
-		file_put_contents($cacheFile, $originalContent);
+		// Legacy unversioned ON\DataIntegration\Definition\Registry::all() format
+		$legacy = [
+			'collections' => [
+				'stale_users' => [
+					'class' => 'ON\\DataIntegration\\Definition\\Collection',
+					'primaryKey' => ['id'],
+				],
+			],
+		];
+		file_put_contents($cacheFile, "<?php\n\nreturn " . var_export($legacy, true) . ";\n");
+
+		$app = $this->createApplication(writeFiles: false, debug: false);
+		$container = $app->ext('container')->getContainer();
+		$registry = $container->get(Registry::class);
+		$cache = $container->get(DefinitionCache::class);
+
+		$this->assertSame(1, DataDefinitionProbeExtension::$configureCalls);
+		$this->assertTrue($registry->hasCollection('users'));
+		$this->assertFalse($registry->hasCollection('stale_users'));
+		$this->assertSame($registry->toArray(), $cache->load());
+
+		// Subsequent warm boot succeeds cleanly from rebuilt canonical cache
+		DataDefinitionProbeExtension::reset();
+		$warmApp = $this->createApplication(writeFiles: false, debug: false);
+		$warmRegistry = $warmApp->ext('container')->getContainer()->get(Registry::class);
+		$this->assertSame(0, DataDefinitionProbeExtension::$configureCalls);
+		$this->assertSame($registry->toArray(), $warmRegistry->toArray());
+	}
+
+	public function testTruncatedCacheIsRebuiltOnBoot(): void
+	{
+		$app = $this->createApplication(debug: false);
+		$container = $app->ext('container')->getContainer();
+		$cache = $container->get(DefinitionCache::class);
+		$cache->write($this->usersDefinitionArray('stale_users'));
+		file_put_contents($cache->getFile(), '<?php return [');
+
+		$registry = $container->get(Registry::class);
+
+		self::assertSame(1, DataDefinitionProbeExtension::$configureCalls);
+		self::assertTrue($registry->hasCollection('users'));
+		self::assertSame($registry->toArray(), $cache->load());
+	}
+
+	public function testStaleFrameworkVersionOrInvalidEnvelopeCacheIsRejectedAndRebuilt(): void
+	{
+		$cacheFile = $this->projectDir . '/var/cache/data-definitions.php';
+		$this->writeProjectFiles(debug: false);
+		if (! is_dir(dirname($cacheFile))) {
+			mkdir(dirname($cacheFile), 0777, true);
+		}
+
+		$stalePayloads = [
+			'older framework version' => [
+				'version' => DefinitionCache::CACHE_VERSION - 1,
+				'registry' => $this->usersDefinitionArray('stale_v1'),
+			],
+			'wrong ondata kind' => [
+				'version' => DefinitionCache::CACHE_VERSION,
+				'registry' => [
+					'kind' => Definitions::FORMAT_KIND,
+					'version' => Registry::FORMAT_VERSION,
+					'collections' => [],
+				],
+			],
+			'wrong ondata version' => [
+				'version' => DefinitionCache::CACHE_VERSION,
+				'registry' => [
+					'kind' => Registry::FORMAT_KIND,
+					'version' => Registry::FORMAT_VERSION + 99,
+					'collections' => [],
+				],
+			],
+			'corrupted non-array' => 'not-an-array',
+		];
+
+		foreach ($stalePayloads as $label => $stalePayload) {
+			DataDefinitionProbeExtension::reset();
+			file_put_contents($cacheFile, "<?php\n\nreturn " . var_export($stalePayload, true) . ";\n");
+
+			$app = $this->createApplication(writeFiles: false, debug: false);
+			$container = $app->ext('container')->getContainer();
+			$registry = $container->get(Registry::class);
+
+			$this->assertSame(1, DataDefinitionProbeExtension::$configureCalls, "Expected rebuild for {$label}");
+			$this->assertTrue($registry->hasCollection('users'), "Expected live collection for {$label}");
+			$this->assertSame($registry->toArray(), $container->get(DefinitionCache::class)->load(), "Expected rewritten cache for {$label}");
+		}
+	}
+
+	public function testDebugModeIgnoresCachedDefinitionsAndRebuildsWithoutOverwritingCache(): void
+	{
+		$cacheFile = $this->projectDir . '/var/cache/data-definitions.php';
+		$this->writeProjectFiles(debug: true);
+		(new DefinitionCache($cacheFile))->write($this->usersDefinitionArray('cached_users'));
+		$originalContent = file_get_contents($cacheFile);
 
 		$app = $this->createApplication(writeFiles: false, debug: true);
 		$registry = $app->ext('container')->getContainer()->get(Registry::class);
@@ -136,23 +256,36 @@ final class DefinitionRegistryProviderTest extends TestCase
 		$this->writeProjectFiles();
 		$cache = new DefinitionCache($this->projectDir . '/var/cache/data-definitions.php');
 
+		$this->assertNull($cache->load());
+
 		$cache->clear();
 		$cache->write($this->usersDefinitionArray('users'));
 		$this->assertTrue($cache->exists());
+		$this->assertSame($this->usersDefinitionArray('users'), $cache->load());
 
 		$cache->clear();
 		$this->assertFalse($cache->exists());
+		$this->assertNull($cache->load());
 
 		// Second clear must not warn or throw
 		$cache->clear();
 		$this->assertFalse($cache->exists());
 	}
 
+	public function testDefinitionCacheWriteRejectsNonCanonicalPayload(): void
+	{
+		$this->writeProjectFiles();
+		$cache = new DefinitionCache($this->projectDir . '/var/cache/data-definitions.php');
+
+		$this->expectException(InvalidDefinitionDataException::class);
+		$cache->write(['collections' => []]);
+	}
+
 	public function testFailingDefinitionListenerDoesNotWriteCache(): void
 	{
 		$app = $this->createApplication(extraExtensions: [
 			FailingDataDefinitionExtension::class => [],
-		]);
+		], debug: false);
 		$container = $app->ext('container')->getContainer();
 		$cache = $container->get(DefinitionCache::class);
 
@@ -171,26 +304,110 @@ final class DefinitionRegistryProviderTest extends TestCase
 
 	public function testExportRestoreSymmetry(): void
 	{
-		$registry = new Registry();
-		DataDefinitionProbeExtension::defineUsers($registry);
+		$definitions = new Definitions();
+		DataDefinitionProbeExtension::defineUsers($definitions);
 
-		$exported = $registry->all();
-		$restored = new Registry($exported);
+		$registry = $definitions->build();
+		$exported = $registry->toArray();
+		$restored = Registry::fromArray($exported);
 
-		$this->assertSame($exported, $restored->all());
-		$this->assertSame($restored->all(), (new Registry($restored->all()))->all());
+		$this->assertSame($exported, $restored->toArray());
+		$this->assertSame($restored->toArray(), Registry::fromArray($restored->toArray())->toArray());
 	}
 
-	public function testAtomicCacheWriteCreatesPhpFileWithoutTemporarySiblings(): void
+	public function testAtomicCacheWriteCreatesVersionedPhpFileWithoutTemporarySiblings(): void
 	{
 		$this->writeProjectFiles();
 		$cache = new DefinitionCache($this->projectDir . '/var/cache/data-definitions.php');
+		$canonical = $this->usersDefinitionArray('users');
 
-		$cache->write($this->usersDefinitionArray('users'));
+		$cache->write($canonical);
 
 		$this->assertFileExists($cache->getFile());
-		$this->assertSame($this->usersDefinitionArray('users'), require $cache->getFile());
+		$this->assertSame([
+			'version' => DefinitionCache::CACHE_VERSION,
+			'registry' => $canonical,
+		], require $cache->getFile());
+		$this->assertSame($canonical, $cache->load());
 		$this->assertSame([], glob($cache->getFile() . '.*.tmp') ?: []);
+	}
+
+	public function testDslPolicyUseWithoutAndContainerServiceResolverRoundTripAcrossColdAndWarmBoot(): void
+	{
+		$coldApp = $this->createApplication(
+			extraExtensions: [DslDefinitionProbeExtension::class => []],
+			debug: false,
+		);
+		$coldRegistry = $coldApp->ext('container')->getContainer()->get(Registry::class);
+
+		$this->assertSame(1, DslDefinitionProbeExtension::$registryDefineCalls);
+		$this->assertSame(1, DslDefinitionProbeExtension::$registryAfterDefineCalls);
+		$this->assertSame(2, DslDefinitionProbeExtension::$behaviorDefineCalls);
+		$this->assertSame(2, DslDefinitionProbeExtension::$behaviorValidateCalls);
+
+		$posts = $coldRegistry->getCollection('posts');
+		$drafts = $coldRegistry->getCollection('drafts');
+		$this->assertNotNull($posts);
+		$this->assertNotNull($drafts);
+		$this->assertSame(AllowAllPolicy::class, $posts->getMetadata(DefinitionMetadata::POLICY));
+		$this->assertSame(
+			[DslProbeBehavior::class => ['field' => 'custom_stamp']],
+			$posts->getMetadata(DefinitionMetadata::BEHAVIORS),
+		);
+		$this->assertTrue($posts->hasField('custom_stamp'));
+		$this->assertFalse($posts->hasField('default_stamp'));
+		$this->assertNull($drafts->getMetadata(DefinitionMetadata::BEHAVIORS));
+		$this->assertFalse($drafts->hasField('default_stamp'));
+		$this->assertSame(
+			[DslProbeRegistryBehavior::class => ['tag' => 'enabled']],
+			$coldRegistry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS),
+		);
+		$this->assertSame('ok', $coldRegistry->getMetadata('dsl.afterDefine'));
+
+		// Warm boot restores compiled policy/behavior metadata without re-running build hooks
+		DslDefinitionProbeExtension::reset();
+		$warmApp = $this->createApplication(
+			writeFiles: false,
+			extraExtensions: [DslDefinitionProbeExtension::class => []],
+			debug: false,
+		);
+		$warmRegistry = $warmApp->ext('container')->getContainer()->get(Registry::class);
+
+		$this->assertSame(0, DslDefinitionProbeExtension::$registryDefineCalls);
+		$this->assertSame(0, DslDefinitionProbeExtension::$registryAfterDefineCalls);
+		$this->assertSame(0, DslDefinitionProbeExtension::$behaviorDefineCalls);
+		$this->assertSame(0, DslDefinitionProbeExtension::$behaviorValidateCalls);
+		$this->assertSame($coldRegistry->toArray(), $warmRegistry->toArray());
+		$this->assertSame(AllowAllPolicy::class, $warmRegistry->getCollection('posts')?->getMetadata(DefinitionMetadata::POLICY));
+		$this->assertSame(
+			[DslProbeBehavior::class => ['field' => 'custom_stamp']],
+			$warmRegistry->getCollection('posts')?->getMetadata(DefinitionMetadata::BEHAVIORS),
+		);
+		$this->assertSame(
+			[DslProbeRegistryBehavior::class => ['tag' => 'enabled']],
+			$warmRegistry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS),
+		);
+	}
+
+	public function testOfflineDefinitionBuildAndWarmupNeverOpenDatabaseConnection(): void
+	{
+		$app = $this->createApplication(
+			extraExtensions: [OfflineDatabaseProbeExtension::class => []],
+			debug: false,
+		);
+		$container = $app->ext('container')->getContainer();
+
+		$registry = $container->get(Registry::class);
+
+		$this->assertSame(0, OfflineDatabaseProbeExtension::$runtimeFactoryCalls);
+		$this->assertTrue($registry->hasCollection('articles'));
+		$this->assertTrue($registry->getCollection('articles')?->hasField('slug'));
+		$this->assertTrue($registry->hasCollection(Auditable::LOG_COLLECTION));
+
+		// CLI warmup must also stay strictly offline
+		$exitCode = (new CommandTester($container->get(DefinitionsWarmupCommand::class)))->execute([]);
+		$this->assertSame(Command::SUCCESS, $exitCode);
+		$this->assertSame(0, OfflineDatabaseProbeExtension::$runtimeFactoryCalls);
 	}
 
 	public function testContainerCanResolveDefinitionCommands(): void
@@ -202,17 +419,49 @@ final class DefinitionRegistryProviderTest extends TestCase
 		$this->assertInstanceOf(DefinitionsWarmupCommand::class, $container->get(DefinitionsWarmupCommand::class));
 	}
 
-	public function testDefinitionCommandsClearAndWarmCache(): void
+	public function testDefinitionCommandsClearAndWarmCacheIncludingOverStaleCache(): void
 	{
-		$app = $this->createApplication();
+		$app = $this->createApplication(debug: false);
 		$container = $app->ext('container')->getContainer();
 		$cache = $container->get(DefinitionCache::class);
 
+		if (! is_dir(dirname($cache->getFile()))) {
+			mkdir(dirname($cache->getFile()), 0777, true);
+		}
+		file_put_contents($cache->getFile(), "<?php\n\nreturn ['collections' => ['stale' => []]];\n");
+
 		$this->assertSame(Command::SUCCESS, (new CommandTester($container->get(DefinitionsWarmupCommand::class)))->execute([]));
 		$this->assertFileExists($cache->getFile());
+		$loaded = $cache->load();
+		$this->assertIsArray($loaded);
+		$this->assertTrue(Registry::fromArray($loaded)->hasCollection('users'));
+		$this->assertFalse(Registry::fromArray($loaded)->hasCollection('stale'));
 
 		$this->assertSame(Command::SUCCESS, (new CommandTester($container->get(DefinitionsClearCommand::class)))->execute([]));
 		$this->assertFileDoesNotExist($cache->getFile());
+	}
+
+	public function testFailedWarmupPreservesExistingValidCache(): void
+	{
+		$this->writeProjectFiles(debug: false);
+		$cacheFile = $this->projectDir . '/var/cache/data-definitions.php';
+		$canonical = $this->usersDefinitionArray('preserved_users');
+		(new DefinitionCache($cacheFile))->write($canonical);
+
+		$app = $this->createApplication(
+			writeFiles: false,
+			extraExtensions: [FailingDataDefinitionExtension::class => []],
+			debug: false,
+		);
+		$container = $app->ext('container')->getContainer();
+
+		try {
+			(new CommandTester($container->get(DefinitionsWarmupCommand::class)))->execute([]);
+			$this->fail('Expected InitException was not thrown.');
+		} catch (InitException) {
+		}
+
+		$this->assertSame($canonical, $container->get(DefinitionCache::class)->load());
 	}
 
 	public function testCacheExtensionRegistersDataDefinitionClearer(): void
@@ -330,13 +579,13 @@ PHP
 	 */
 	private function usersDefinitionArray(string $collection): array
 	{
-		$registry = new Registry();
-		$registry->collection($collection)
+		$definitions = new Definitions();
+		$definitions->collection($collection)
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('email', 'string')->end();
 
-		return $registry->all();
+		return $definitions->build()->toArray();
 	}
 
 	private function createProjectDir(): string
@@ -387,9 +636,9 @@ final class DataDefinitionProbeExtension extends AbstractExtension
 		self::$doneCalls = 0;
 	}
 
-	public static function defineUsers(Registry $registry): void
+	public static function defineUsers(Definitions $definitions): void
 	{
-		$registry->collection('users')
+		$definitions->collection('users')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('email', 'string')->end();
@@ -398,7 +647,7 @@ final class DataDefinitionProbeExtension extends AbstractExtension
 	public function onDataDefinitionConfigure(DataDefinitionConfigureEvent $event): void
 	{
 		self::$configureCalls++;
-		self::defineUsers($event->registry);
+		self::defineUsers($event->definitions);
 	}
 
 	public function onDataDefinitionConfigureDone(DataDefinitionConfigureEvent $event): void
@@ -426,6 +675,126 @@ final class FailingDataDefinitionExtension extends AbstractExtension
 		self::$configureCalls++;
 
 		throw new RuntimeException('definition listener failed');
+	}
+}
+
+final class DslProbeDependency
+{
+	public string $prefix = 'di';
+}
+
+final class DslProbeBehavior extends Behavior
+{
+	public function __construct(
+		private readonly DslProbeDependency $dependency,
+	) {
+	}
+
+	public function define(Collection $collection, array $options): void
+	{
+		DslDefinitionProbeExtension::$behaviorDefineCalls++;
+		$field = is_string($options['field'] ?? null) ? $options['field'] : 'default_stamp';
+		$collection->field($field, 'string')->default($this->dependency->prefix)->end();
+	}
+
+	public function validate(Collection $collection, array $options): void
+	{
+		DslDefinitionProbeExtension::$behaviorValidateCalls++;
+	}
+}
+
+final class DslProbeRegistryBehavior extends RegistryBehavior
+{
+	public function __construct(
+		private readonly DslProbeDependency $dependency,
+	) {
+	}
+
+	public function define(Definitions $definitions, array $options): void
+	{
+		DslDefinitionProbeExtension::$registryDefineCalls++;
+		$definitions->metadata('dsl.prefix', $this->dependency->prefix);
+	}
+
+	public function afterDefine(Definitions $definitions, array $options): void
+	{
+		DslDefinitionProbeExtension::$registryAfterDefineCalls++;
+		$definitions->metadata('dsl.afterDefine', 'ok');
+	}
+}
+
+final class DslDefinitionProbeExtension extends AbstractExtension
+{
+	public static int $registryDefineCalls = 0;
+	public static int $registryAfterDefineCalls = 0;
+	public static int $behaviorDefineCalls = 0;
+	public static int $behaviorValidateCalls = 0;
+
+	public static function reset(): void
+	{
+		self::$registryDefineCalls = 0;
+		self::$registryAfterDefineCalls = 0;
+		self::$behaviorDefineCalls = 0;
+		self::$behaviorValidateCalls = 0;
+	}
+
+	#[On]
+	public function onDataDefinitionConfigure(DataDefinitionConfigureEvent $event): void
+	{
+		$event->definitions
+			->use(DslProbeRegistryBehavior::class, ['tag' => 'enabled'])
+			->use(DslProbeBehavior::class, ['field' => 'default_stamp']);
+
+		$event->definitions->collection('posts')
+			->policy(AllowAllPolicy::class)
+			->use(DslProbeBehavior::class, ['field' => 'custom_stamp'])
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->end();
+
+		$event->definitions->collection('drafts')
+			->without(DslProbeBehavior::class)
+			->primaryKey('id')
+			->field('id', 'int')->end()
+			->end();
+	}
+}
+
+final class ExplodingDataRuntimeFactory
+{
+	public function __invoke(ContainerInterface $container): DataRuntime
+	{
+		OfflineDatabaseProbeExtension::$runtimeFactoryCalls++;
+
+		throw new RuntimeException('Offline definition build must never open a database connection.');
+	}
+}
+
+final class OfflineDatabaseProbeExtension extends AbstractExtension
+{
+	public static int $runtimeFactoryCalls = 0;
+
+	public static function reset(): void
+	{
+		self::$runtimeFactoryCalls = 0;
+	}
+
+	#[After]
+	public function onContainerConfigure(ContainerConfigureEvent $event): void
+	{
+		$event->containerConfig->addFactory(DataRuntime::class, ExplodingDataRuntimeFactory::class);
+	}
+
+	#[On]
+	public function onDataDefinitionConfigure(DataDefinitionConfigureEvent $event): void
+	{
+		$event->definitions->collection('articles')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('title', 'string')->end()
+			->use(Slug::class)
+			->use(Auditable::class)
+			->end();
 	}
 }
 

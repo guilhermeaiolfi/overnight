@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Query\Condition\ComparisonCondition;
 use ON\Data\Query\Condition\ComparisonOperator;
 use ON\Data\Query\Expression\AggregateExpression;
@@ -23,12 +23,12 @@ final class QueryParserTest extends TestCase
 
 	public function testDirectusRelationAliasesConfigureIndependentBranches(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$collection = $registry->getCollection('user');
 		$parser = $this->createQueryParser();
 
-		$context = new QueryContext();
 		$query = $parser->parse($collection, [
 			'fields' => 'id,name,published_posts.title',
 			'alias' => [
@@ -39,9 +39,8 @@ final class QueryParserTest extends TestCase
 					'_filter' => ['status' => ['_eq' => 'published']],
 				],
 			],
-		], $context);
+		], new QueryContext());
 
-		$this->assertTrue($context->hasNativeRelationAliases());
 		$posts = $query->relation('posts', as: 'published_posts');
 		$this->assertSame(['published_posts'], $posts->getPath());
 		$this->assertTrue($posts->isSelected());
@@ -53,8 +52,9 @@ final class QueryParserTest extends TestCase
 
 	public function testDirectusFunctionsAggregatesAndSearchBecomeSelectQuery(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$collection = $registry->getCollection('post');
 		$parser = $this->createQueryParser();
 
@@ -120,8 +120,9 @@ final class QueryParserTest extends TestCase
 
 	public function testDirectusNestedAliasesAreScopedByRelationPath(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$collection = $registry->getCollection('user');
 		$parser = $this->createQueryParser();
 
