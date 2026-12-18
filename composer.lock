@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "61e592e448834c82937d6a6de06587fa",
+    "content-hash": "4b6b39df7dd69c0c21a25110950ee5b1",
     "packages": [
         {
             "name": "fig/http-message-util",
@@ -64,16 +64,16 @@
         },
         {
             "name": "guilhermeaiolfi/overnight-data",
-            "version": "dev-t3/builtin-behaviors",
+            "version": "dev-master",
             "source": {
                 "type": "git",
                 "url": "https://github.com/guilhermeaiolfi/overnight-data.git",
-                "reference": "a23febea19820a3e1d0cbd63f66b4ae041502bba"
+                "reference": "251502cc128fc039046b1a15e043144b5774232a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/a23febea19820a3e1d0cbd63f66b4ae041502bba",
-                "reference": "a23febea19820a3e1d0cbd63f66b4ae041502bba",
+                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/251502cc128fc039046b1a15e043144b5774232a",
+                "reference": "251502cc128fc039046b1a15e043144b5774232a",
                 "shasum": ""
             },
             "require": {
@@ -91,6 +91,7 @@
                 "symfony/polyfill-intl-normalizer": "Pure-PHP alternative to ext-intl for ON\\Data\\Behavior\\Slug.",
                 "symfony/polyfill-mbstring": "Pure-PHP alternative to ext-mbstring for ON\\Data\\Behavior\\Slug."
             },
+            "default-branch": true,
             "type": "library",
             "extra": {
                 "branch-alias": {
@@ -163,10 +164,10 @@
                 "php"
             ],
             "support": {
-                "source": "https://github.com/guilhermeaiolfi/overnight-data/tree/t3/builtin-behaviors",
+                "source": "https://github.com/guilhermeaiolfi/overnight-data/tree/master",
                 "issues": "https://github.com/guilhermeaiolfi/overnight-data/issues"
             },
-            "time": "2026-12-18T13:47:44+00:00"
+            "time": "2026-12-18T14:18:21+00:00"
         },
         {
             "name": "illuminate/collections",
