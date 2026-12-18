@@ -15,6 +15,8 @@ use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\DataIntegration\Command\DefinitionsClearCommand;
 use ON\DataIntegration\Command\DefinitionsWarmupCommand;
@@ -22,6 +24,8 @@ use ON\DataIntegration\Container\BehaviorResolverFactory;
 use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\DataIntegration\Container\DataRuntimeFactory;
 use ON\DataIntegration\Container\DataRuntimeProviderFactory;
+use ON\DataIntegration\Container\PolicyGateFactory;
+use ON\DataIntegration\Container\PolicyResolverFactory;
 use ON\DataIntegration\Definition\DefinitionCache;
 use ON\DataIntegration\Definition\DefinitionCacheFactory;
 use ON\DataIntegration\Definition\DefinitionRegistryProvider;
@@ -45,6 +49,8 @@ final class DataExtension extends AbstractExtension
 			DefinitionCache::class => DefinitionCacheFactory::class,
 			ConversionGateway::class => ConversionGatewayFactory::class,
 			BehaviorResolver::class => BehaviorResolverFactory::class,
+			PolicyResolver::class => PolicyResolverFactory::class,
+			PolicyGate::class => PolicyGateFactory::class,
 			DataRuntime::class => DataRuntimeFactory::class,
 			DataRuntimeProvider::class => DataRuntimeProviderFactory::class,
 		]);
