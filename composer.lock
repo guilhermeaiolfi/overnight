@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "4b6b39df7dd69c0c21a25110950ee5b1",
+    "content-hash": "61e592e448834c82937d6a6de06587fa",
     "packages": [
         {
             "name": "fig/http-message-util",
@@ -64,16 +64,16 @@
         },
         {
             "name": "guilhermeaiolfi/overnight-data",
-            "version": "dev-master",
+            "version": "dev-t3/builtin-behaviors",
             "source": {
                 "type": "git",
                 "url": "https://github.com/guilhermeaiolfi/overnight-data.git",
-                "reference": "b2940d676d5326fd24b6741adc3149f410953481"
+                "reference": "f7a536b10ae25efebddb5460706d6803c8687327"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/b2940d676d5326fd24b6741adc3149f410953481",
-                "reference": "b2940d676d5326fd24b6741adc3149f410953481",
+                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/f7a536b10ae25efebddb5460706d6803c8687327",
+                "reference": "f7a536b10ae25efebddb5460706d6803c8687327",
                 "shasum": ""
             },
             "require": {
@@ -85,7 +85,12 @@
                 "phpstan/phpstan": "^1.12",
                 "phpunit/phpunit": "^11.5"
             },
-            "default-branch": true,
+            "suggest": {
+                "ext-intl": "Required for ON\\Data\\Behavior\\Slug Unicode normalization (alternatively install symfony/polyfill-intl-normalizer).",
+                "ext-mbstring": "Required for ON\\Data\\Behavior\\Slug multibyte lowercasing and truncation (alternatively install symfony/polyfill-mbstring).",
+                "symfony/polyfill-intl-normalizer": "Pure-PHP alternative to ext-intl for ON\\Data\\Behavior\\Slug.",
+                "symfony/polyfill-mbstring": "Pure-PHP alternative to ext-mbstring for ON\\Data\\Behavior\\Slug."
+            },
             "type": "library",
             "extra": {
                 "branch-alias": {
@@ -138,6 +143,9 @@
                 "bench:mapping:history": [
                     "php benchmark/mapping_bench.php history"
                 ],
+                "bench:definition": [
+                    "php benchmark/definition_registry_bench.php"
+                ],
                 "check": [
                     "@test",
                     "@analyse",
@@ -155,10 +163,10 @@
                 "php"
             ],
             "support": {
-                "source": "https://github.com/guilhermeaiolfi/overnight-data/tree/master",
+                "source": "https://github.com/guilhermeaiolfi/overnight-data/tree/t3/builtin-behaviors",
                 "issues": "https://github.com/guilhermeaiolfi/overnight-data/issues"
             },
-            "time": "2026-12-16T13:41:18+00:00"
+            "time": "2026-12-18T12:45:17+00:00"
         },
         {
             "name": "illuminate/collections",

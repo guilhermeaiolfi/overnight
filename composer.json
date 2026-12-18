@@ -29,7 +29,7 @@
         "laminas/laminas-stdlib": "^3.20",
         "mezzio/mezzio-helpers": "^5.18",
         "somnambulist/validation": "^1.13",
-        "guilhermeaiolfi/overnight-data": "~1.2.4@dev"
+        "guilhermeaiolfi/overnight-data": "dev-t3/builtin-behaviors"
       },
       "require-dev": {
         "cycle/orm": "^2.10.1",
