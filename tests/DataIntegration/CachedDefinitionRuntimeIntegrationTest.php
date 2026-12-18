@@ -67,7 +67,7 @@ final class CachedDefinitionRuntimeIntegrationTest extends TestCase
 		$this->assertSame(0, CachedDefinitionProbeExtension::$configureCalls);
 		$this->assertTrue($warmRegistry->hasCollection('user'));
 		$this->assertTrue($warmRegistry->hasCollection('post'));
-		$this->assertSame($coldRegistry->all(), $warmRegistry->all());
+		$this->assertSame($coldRegistry->toArray(), $warmRegistry->toArray());
 
 		$user = $warmRegistry->getCollection('user');
 		$post = $warmRegistry->getCollection('post');
@@ -177,14 +177,14 @@ final class CachedDefinitionProbeExtension extends AbstractExtension
 	{
 		self::$configureCalls++;
 
-		$event->registry->collection('user')
+		$event->definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('email', 'string')->end()
 			->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->end()
 			->end();
 
-		$event->registry->collection('post')
+		$event->definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'primary')->autoIncrement(true)->end()
 			->field('user_id', 'int')->end()
@@ -199,13 +199,13 @@ final class CachedDefinitionProbeExtension extends AbstractExtension
 				->end()
 			->end();
 
-		$event->registry->collection('tag')
+		$event->definitions->collection('tag')
 			->primaryKey('id')
 			->field('id', 'primary')->autoIncrement(true)->end()
 			->field('name', 'string')->end()
 			->end();
 
-		$event->registry->collection('post_tag')
+		$event->definitions->collection('post_tag')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end()

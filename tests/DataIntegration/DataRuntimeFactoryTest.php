@@ -13,7 +13,7 @@ use Cycle\Database\Driver\DriverInterface;
 use DI\Container;
 use ON\Application;
 use ON\Data\DataRuntime;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\DataIntegration\Container\DataRuntimeFactory;
 use ON\DB\Cycle\CycleDatabase;
@@ -63,13 +63,14 @@ final class DataRuntimeFactoryTest extends TestCase
 		$runtime = (new DataRuntimeFactory())($container);
 		$this->assertInstanceOf(DataRuntime::class, $runtime);
 
-		$registry = new Registry();
-		$registry->collection('item')
+		$definitions = new Definitions();
+		$definitions->collection('item')
 			->table('item')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$query = $runtime->query($registry->getCollection('item'));
 		$this->assertTrue($query->isExecutable());
@@ -104,13 +105,14 @@ final class DataRuntimeFactoryTest extends TestCase
 
 		$runtime = (new DataRuntimeFactory())($container);
 
-		$registry = new Registry();
-		$registry->collection('item')
+		$definitions = new Definitions();
+		$definitions->collection('item')
 			->table('item')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$scopedNames = $store->scoped(function () use ($manager, $runtime, $registry): array {
 			$scopedDb = $manager->getDatabase();
@@ -181,13 +183,14 @@ final class DataRuntimeFactoryTest extends TestCase
 		$runtime = (new DataRuntimeFactory())($container);
 		$this->assertInstanceOf(DataRuntime::class, $runtime);
 
-		$registry = new Registry();
-		$registry->collection('item')
+		$definitions = new Definitions();
+		$definitions->collection('item')
 			->table('item')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$query = $runtime->query($registry->getCollection('item'));
 		$this->assertTrue($query->isExecutable());

@@ -73,10 +73,10 @@ src/
 
 ## ORM Definition Conventions
 
-Fluent builder pattern with `->end()` to navigate back up:
+Fluent builder pattern on mutable `ON\Data\Definition\Definitions` with `->end()` to navigate back up, compiled via `$definitions->build($services)` into a sealed `ON\Data\Definition\Registry`:
 
 ```php
-$registry->collection('user')
+$definitions->collection('user')
     ->primaryKey('id')
     ->field('id', 'int')->autoIncrement(true)->end()
     ->field('name', 'string')->validation('required|max:255')->end()
@@ -86,7 +86,7 @@ $registry->collection('user')
     ->end();
 ```
 
-Register collections via `DataDefinitionConfigureEvent` (`ON\DataIntegration\Init\Event`). Sole registry: `ON\Data\Definition\Registry`.
+Register collections via `DataDefinitionConfigureEvent` (`ON\DataIntegration\Init\Event`, payload `$event->definitions`). Sealed runtime registry: `ON\Data\Definition\Registry` (cached via `DefinitionCache` v2 and restored with `Registry::fromArray()`). Build/runtime services resolve through `ON\DataIntegration\Container\ContainerServiceResolver` (`ServiceResolverInterface`).
 
 Key rules:
 - `innerKey` = key on the **source** entity (the one defining the relation); `outerKey` = key on the **target** entity (Cycle ORM convention)

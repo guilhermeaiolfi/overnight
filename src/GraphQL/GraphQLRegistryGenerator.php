@@ -210,12 +210,12 @@ class GraphQLRegistryGenerator
 		$fieldName = $field->getName();
 		$target = $this->describeField($field);
 
-		$overrideTypeId = GraphQLOverrides::parseMetadataId($field->metadata('gql::type'), 'gql::type', $target);
+		$overrideTypeId = GraphQLOverrides::parseMetadataId($field->getMetadata('gql::type'), 'gql::type', $target);
 		$graphqlType = $overrideTypeId === null
 			? $this->mapOrmTypeToGraphQL($field, forInput: false)
 			: $this->resolveTypeOverride($overrideTypeId, forInput: false, target: $target, metadataKey: 'gql::type');
 
-		$customResolver = $this->resolveCustomResolver($field->metadata('gql::resolver'), 'gql::resolver', $target);
+		$customResolver = $this->resolveCustomResolver($field->getMetadata('gql::resolver'), 'gql::resolver', $target);
 		$column = $field->getColumn();
 
 		return [
@@ -256,7 +256,7 @@ class GraphQLRegistryGenerator
 		}
 
 		$target = $this->describeRelation($relation);
-		$customResolver = $this->resolveCustomResolver($relation->metadata('gql::resolver'), 'gql::resolver', $target);
+		$customResolver = $this->resolveCustomResolver($relation->getMetadata('gql::resolver'), 'gql::resolver', $target);
 
 		return [
 			'type' => $type,
@@ -306,14 +306,14 @@ class GraphQLRegistryGenerator
 
 		if ($forInput) {
 			$target = $this->describeField($field);
-			$inputOverrideId = GraphQLOverrides::parseMetadataId($field->metadata('gql::inputType'), 'gql::inputType', $target);
+			$inputOverrideId = GraphQLOverrides::parseMetadataId($field->getMetadata('gql::inputType'), 'gql::inputType', $target);
 			if ($inputOverrideId !== null) {
 				$graphqlType = $this->resolveTypeOverride($inputOverrideId, forInput: true, target: $target, metadataKey: 'gql::inputType');
 
 				return $isNonNull && ! $graphqlType instanceof NonNull ? Type::nonNull($graphqlType) : $graphqlType;
 			}
 
-			if ($field->metadata('upload') === true || in_array($type, ['file', 'image', 'upload'], true)) {
+			if ($field->getMetadata('upload') === true || in_array($type, ['file', 'image', 'upload'], true)) {
 				$graphqlType = $this->getUploadType();
 				$this->registerNamedCustomType($graphqlType);
 
@@ -321,7 +321,7 @@ class GraphQLRegistryGenerator
 			}
 		}
 
-		$enumValues = $field->metadata('enum');
+		$enumValues = $field->getMetadata('enum');
 		if (is_array($enumValues)) {
 			$graphqlType = $this->buildEnumType($field, $enumValues);
 		} else {
@@ -394,7 +394,7 @@ class GraphQLRegistryGenerator
 			}
 
 			foreach ($collection->getFields() as $field) {
-				if ($field->isHidden() || ! is_array($field->metadata('enum'))) {
+				if ($field->isHidden() || ! is_array($field->getMetadata('enum'))) {
 					continue;
 				}
 
@@ -498,7 +498,7 @@ class GraphQLRegistryGenerator
 			$collectionTarget = "collection '{$collection->getName()}'";
 
 			$findAllResolver = $this->resolveCustomResolver(
-				$collection->metadata('gql::resolver::findAll'),
+				$collection->getMetadata('gql::resolver::findAll'),
 				'gql::resolver::findAll',
 				$collectionTarget,
 			);
@@ -517,7 +517,7 @@ class GraphQLRegistryGenerator
 			];
 
 			$findByIdResolver = $this->resolveCustomResolver(
-				$collection->metadata('gql::resolver::findById'),
+				$collection->getMetadata('gql::resolver::findById'),
 				'gql::resolver::findById',
 				$collectionTarget,
 			);
@@ -611,8 +611,8 @@ class GraphQLRegistryGenerator
 
 		$collectionTarget = "collection '{$collection->getName()}'";
 		$usesBuiltInNestedCreate = $forUpdate
-			? GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::update'), 'gql::resolver::update', $collectionTarget) === null
-			: GraphQLOverrides::parseMetadataId($collection->metadata('gql::resolver::create'), 'gql::resolver::create', $collectionTarget) === null;
+			? GraphQLOverrides::parseMetadataId($collection->getMetadata('gql::resolver::update'), 'gql::resolver::update', $collectionTarget) === null
+			: GraphQLOverrides::parseMetadataId($collection->getMetadata('gql::resolver::create'), 'gql::resolver::create', $collectionTarget) === null;
 
 		foreach ($collection->getRelations() as $relationName => $relation) {
 			if ($usesBuiltInNestedCreate && ! NestedCreateRelations::supports($relation)) {
@@ -663,7 +663,7 @@ class GraphQLRegistryGenerator
 			$collectionTarget = "collection '{$collection->getName()}'";
 
 			$createResolver = $this->resolveCustomResolver(
-				$collection->metadata('gql::resolver::create'),
+				$collection->getMetadata('gql::resolver::create'),
 				'gql::resolver::create',
 				$collectionTarget,
 			);
@@ -682,7 +682,7 @@ class GraphQLRegistryGenerator
 			];
 
 			$updateResolver = $this->resolveCustomResolver(
-				$collection->metadata('gql::resolver::update'),
+				$collection->getMetadata('gql::resolver::update'),
 				'gql::resolver::update',
 				$collectionTarget,
 			);
@@ -704,7 +704,7 @@ class GraphQLRegistryGenerator
 			];
 
 			$deleteResolver = $this->resolveCustomResolver(
-				$collection->metadata('gql::resolver::delete'),
+				$collection->getMetadata('gql::resolver::delete'),
 				'gql::resolver::delete',
 				$collectionTarget,
 			);

@@ -32,11 +32,12 @@ use ON\Console\ConsoleExtension;
 use ON\Container\ContainerExtension;
 use ON\Data\Database\Schema\SchemaSynchronizer;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
 use ON\DataIntegration\Container\DataRuntimeFactory;
 use ON\DataIntegration\DataExtension;
-use ON\DataIntegration\Definition\Registry;
 use ON\DB\DatabaseExtension;
 use ON\DB\DatabaseInterface;
 use ON\DB\DatabaseManager;
@@ -114,7 +115,7 @@ final class TestApplication
 	 * @param array<string, string> $paths
 	 * @param array<class-string<ExtensionInterface>, array<string, mixed>> $extensions
 	 * @param list<callable(ConfigExtension, Application): void> $configCallbacks
-	 * @param list<callable(Registry, Application): void> $collectionCallbacks
+	 * @param list<callable(Definitions, Application): void> $collectionCallbacks
 	 * @param list<callable(RouterExtension, Application): void> $routeCallbacks
 	 * @param list<callable(PipelineExtension, Application): void> $pipelineCallbacks
 	 * @param list<mixed> $consoleCommands
@@ -216,7 +217,7 @@ final class TestApplication
 	 * @param array<string, string> $paths
 	 * @param array<class-string<ExtensionInterface>, array<string, mixed>> $extensions
 	 * @param list<callable(ConfigExtension, Application): void> $configCallbacks
-	 * @param list<callable(Registry, Application): void> $collectionCallbacks
+	 * @param list<callable(Definitions, Application): void> $collectionCallbacks
 	 * @param list<callable(RouterExtension, Application): void> $routeCallbacks
 	 * @param list<callable(PipelineExtension, Application): void> $pipelineCallbacks
 	 * @param list<mixed> $consoleCommands

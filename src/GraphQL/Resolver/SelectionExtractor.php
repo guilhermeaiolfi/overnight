@@ -133,7 +133,7 @@ final class SelectionExtractor
 				continue;
 			}
 
-			if (GraphQLOverrides::parseMetadataId($relation->metadata('gql::resolver'), 'gql::resolver', "relation '{$collection->getName()}.{$name}'") !== null) {
+			if (GraphQLOverrides::parseMetadataId($relation->getMetadata('gql::resolver'), 'gql::resolver', "relation '{$collection->getName()}.{$name}'") !== null) {
 				$customRelations[] = $name;
 
 				continue;

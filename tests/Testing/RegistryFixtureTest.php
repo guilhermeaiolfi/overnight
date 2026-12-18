@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Tests\ON\Testing;
 
 use DateTimeImmutable;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Field\SqlDefault;
-use ON\DataIntegration\Definition\Registry;
 use ON\Testing\TestCase;
 use PDOException;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -100,14 +100,14 @@ final class RegistryFixtureTest extends TestCase
 	private function bootFixtureApp(): void
 	{
 		$this->bootApp(static function ($builder): void {
-			$builder->withCollections(static function (Registry $registry): void {
-				$registry->collection('owner')
+			$builder->withCollections(static function (Definitions $definitions): void {
+				$definitions->collection('owner')
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
 					->field('name', 'string')->validation('required')->end()
 					->end();
 
-				$registry->collection('item')
+				$definitions->collection('item')
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
 					->field('uid', 'string')->generator(UuidGenerator::class)->end()

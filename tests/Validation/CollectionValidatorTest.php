@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Validation;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Validation\CollectionValidator;
 use ON\Validation\ValidationFailedException;
 use PHPUnit\Framework\TestCase;
@@ -14,14 +14,15 @@ final class CollectionValidatorTest extends TestCase
 {
 	public function testFieldRuleShorthandOverridesAppDefault(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->field('name', 'string')->type('string')->nullable(true)
 				->validation('required|min:3', [
 					'min' => 'Name must be at least :min characters.',
 				])
 				->end()
 			->end();
+		$registry = $definitions->build();
 
 		$validator = new CollectionValidator([
 			'rule.min' => 'Generic minimum is :min.',
@@ -40,12 +41,13 @@ final class CollectionValidatorTest extends TestCase
 
 	public function testAppDefaultOverridesLibraryMessage(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->field('email', 'string')->type('string')->nullable(true)
 				->validation('required')
 				->end()
 			->end();
+		$registry = $definitions->build();
 
 		$validator = new CollectionValidator([
 			'rule.required' => 'The :attribute field is required.',
@@ -64,14 +66,15 @@ final class CollectionValidatorTest extends TestCase
 
 	public function testFieldLevelFallbackMessageIsUsed(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->field('email', 'string')->type('string')->nullable(true)
 				->validation('required|email', [
 					'email' => 'Please provide a valid email address.',
 				])
 				->end()
 			->end();
+		$registry = $definitions->build();
 
 		$validator = new CollectionValidator();
 
@@ -88,8 +91,8 @@ final class CollectionValidatorTest extends TestCase
 
 	public function testPartialValidationSkipsAbsentFields(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->field('name', 'string')->type('string')->nullable(true)
 				->validation('required|min:3')
 				->end()
@@ -97,6 +100,7 @@ final class CollectionValidatorTest extends TestCase
 				->validation('required')
 				->end()
 			->end();
+		$registry = $definitions->build();
 
 		$validator = new CollectionValidator();
 
@@ -106,8 +110,8 @@ final class CollectionValidatorTest extends TestCase
 
 	public function testSkipPrimaryKeyMatchesGraphqlBehavior(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)
 				->validation('required')
@@ -116,6 +120,7 @@ final class CollectionValidatorTest extends TestCase
 				->validation('required|min:3')
 				->end()
 			->end();
+		$registry = $definitions->build();
 
 		$validator = new CollectionValidator();
 
@@ -134,8 +139,8 @@ final class CollectionValidatorTest extends TestCase
 
 	public function testFullMessageKeysArePassedThrough(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->field('email', 'string')->type('string')->nullable(true)
 				->validation('required', [
 					'email:required' => 'Email is mandatory.',
@@ -143,6 +148,7 @@ final class CollectionValidatorTest extends TestCase
 				])
 				->end()
 			->end();
+		$registry = $definitions->build();
 
 		$validator = new CollectionValidator([
 			'rule.required' => 'Generic required message.',
@@ -161,19 +167,20 @@ final class CollectionValidatorTest extends TestCase
 
 	public function testReusesValidationFactoryWithoutLeakingPerFieldMessages(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user_custom')
+		$definitions = new Definitions();
+		$definitions->collection('user_custom')
 			->field('email', 'string')->type('string')->nullable(true)
 				->validation('required', [
 					'required' => 'Custom user email required.',
 				])
 				->end()
 			->end();
-		$registry->collection('user_default')
+		$definitions->collection('user_default')
 			->field('email', 'string')->type('string')->nullable(true)
 				->validation('required')
 				->end()
 			->end();
+		$registry = $definitions->build();
 
 		$validator = new CollectionValidator([
 			'rule.required' => 'Default required for :attribute.',

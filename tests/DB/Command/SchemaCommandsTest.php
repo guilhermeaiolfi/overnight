@@ -9,7 +9,7 @@ use DI\Container;
 use FilesystemIterator;
 use ON\Application;
 use ON\Console\ConsoleExtension;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\DB\Command\MigrateDownCommand;
@@ -63,19 +63,20 @@ final class SchemaCommandsTest extends TestCase
 		$container->set(DatabaseConfig::class, $dbConfig);
 		$manager = new DatabaseManager($dbConfig, $container, new DatabaseStore());
 
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('email', 'string')->end()
 			->field('legacy', 'string')->nullable(true)->end()
 			->end();
-		$registry->collection('metric')
+		$definitions->collection('metric')
 			->database('analytics')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$nonDebugApp = $this->createMock(Application::class);
 		$nonDebugApp->method('isDebug')->willReturn(false);
@@ -107,12 +108,13 @@ final class SchemaCommandsTest extends TestCase
 		$this->assertNotFalse($analyticsPdo->query("SELECT name FROM sqlite_master WHERE type='table' AND name='metric'")->fetchColumn());
 
 		// Now switch to debug app and remove 'legacy' column to trigger destructive drop protection.
-		$registryWithoutLegacy = new Registry();
-		$registryWithoutLegacy->collection('user')
+		$definitionsWithoutLegacy = new Definitions();
+		$definitionsWithoutLegacy->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('email', 'string')->end()
 			->end();
+		$registryWithoutLegacy = $definitionsWithoutLegacy->build();
 
 		$debugApp = $this->createMock(Application::class);
 		$debugApp->method('isDebug')->willReturn(true);
@@ -144,12 +146,13 @@ final class SchemaCommandsTest extends TestCase
 		$container->set(DatabaseConfig::class, $dbConfig);
 		$manager = new DatabaseManager($dbConfig, $container, new DatabaseStore());
 
-		$registry = new Registry();
-		$registry->collection('post')
+		$definitions = new Definitions();
+		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->maxLength(100)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$app = $this->createMock(Application::class);
 		$app->method('isDebug')->willReturn(true);
@@ -207,8 +210,12 @@ final class SchemaCommandsTest extends TestCase
 		$this->assertSame(Command::SUCCESS, $statusTester->execute([]));
 		$this->assertStringContainsString('database is in sync', $statusTester->getDisplay());
 
-		// Mutate registry (change column maxLength -> triggers SQLite 12-step rebuild) and generate second reversible migration.
-		$registry->getCollection('post')->getField('title')->maxLength(255)->nullable(true);
+		// Mutate definitions (change column maxLength -> triggers SQLite 12-step rebuild) and generate second reversible migration.
+		$definitions->collection('post')->field('title')->maxLength(255)->nullable(true);
+		$updatedRegistry = $definitions->build();
+		$diffCommand = new SchemaDiffCommand($manager, $dbConfig, $updatedRegistry, $gateway, $app);
+		$diffTester = new CommandTester($diffCommand);
+		$statusCommand->setRegistry($updatedRegistry, $gateway);
 		// Ensure second file gets a distinct timestamp/name and runs as batch 2.
 		$this->assertSame(Command::SUCCESS, $diffTester->execute(['name' => 'alter_post', '--reversible' => true]));
 		$alterFiles = glob($migrationsDir . '/*_alter_post.php') ?: [];
@@ -246,12 +253,13 @@ final class SchemaCommandsTest extends TestCase
 		$emptyContainer->set(DatabaseConfig::class, $emptyDbConfig);
 		$emptyManager = new DatabaseManager($emptyDbConfig, $emptyContainer, new DatabaseStore());
 
-		$registry = new Registry();
-		$registry->collection('article')
+		$definitions = new Definitions();
+		$definitions->collection('article')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->maxLength(120)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$app = $this->createMock(Application::class);
 		$app->method('isDebug')->willReturn(true);
@@ -451,7 +459,7 @@ final class SchemaCommandProbeExtension extends AbstractExtension
 	public function register(Init $init): void
 	{
 		$init->on(DataDefinitionConfigureEvent::class, static function (DataDefinitionConfigureEvent $event): void {
-			$event->registry->collection('note')
+			$event->definitions->collection('note')
 				->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('body', 'string')->end()

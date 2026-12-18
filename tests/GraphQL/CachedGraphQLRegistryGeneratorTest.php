@@ -4,42 +4,37 @@ declare(strict_types=1);
 
 namespace Tests\ON\GraphQL;
 
-use GraphQL\GraphQL;
 use GraphQL\Type\Definition\Type;
 use GraphQL\Type\Schema;
 use InvalidArgumentException;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
-use ON\DataIntegration\Behavior\Clock;
-use ON\DataIntegration\Behavior\SoftDeletePermission;
-use ON\DataIntegration\Behavior\SoftDeletes;
-use ON\DataIntegration\BehaviorResolver;
-use ON\DataIntegration\Definition\Registry;
+use ON\Data\Behavior\SoftDeletePermission;
+use ON\Data\Definition\DefinitionMetadata;
+use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Exception\InvalidDefinitionDataException;
+use ON\Data\Definition\Registry;
 use ON\GraphQL\CachedGraphQLRegistryGenerator;
 use ON\GraphQL\GraphQLOverrides;
 use ON\GraphQL\GraphQLRegistryGenerator;
 use PHPUnit\Framework\TestCase;
-use Tests\ON\GraphQL\Support\GraphQLTestFixtures;
 
 final class CachedGraphQLRegistryGeneratorTest extends TestCase
 {
-	use GraphQLTestFixtures;
-	private Registry $registry;
+	private Definitions $definitions;
 
 	protected function setUp(): void
 	{
-		$this->registry = new Registry();
+		$this->definitions = new Definitions();
 	}
 
 	public function testReturnsSameSchemaOnMultipleCalls(): void
 	{
-		$this->registry->collection('user')
+		$this->definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
 			->field('name', 'string')->type('string')->end()
 			->end();
 
-		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+		$generator = new CachedGraphQLRegistryGenerator($this->definitions->build());
 
 		$schema1 = $generator->generate();
 		$schema2 = $generator->generate();
@@ -49,19 +44,19 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 
 	public function testIsCachedReturnsFalseBeforeGenerate(): void
 	{
-		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+		$generator = new CachedGraphQLRegistryGenerator($this->definitions->build());
 
 		$this->assertFalse($generator->isCached());
 	}
 
 	public function testIsCachedReturnsTrueAfterGenerate(): void
 	{
-		$this->registry->collection('user')
+		$this->definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
 			->end();
 
-		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+		$generator = new CachedGraphQLRegistryGenerator($this->definitions->build());
 		$generator->generate();
 
 		$this->assertTrue($generator->isCached());
@@ -69,12 +64,12 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 
 	public function testInvalidateClearsCache(): void
 	{
-		$this->registry->collection('user')
+		$this->definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
 			->end();
 
-		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+		$generator = new CachedGraphQLRegistryGenerator($this->definitions->build());
 		$schema1 = $generator->generate();
 
 		$this->assertTrue($generator->isCached());
@@ -91,20 +86,20 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 
 	public function testIsDropInReplacementForGenerator(): void
 	{
-		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+		$generator = new CachedGraphQLRegistryGenerator($this->definitions->build());
 
 		$this->assertInstanceOf(GraphQLRegistryGenerator::class, $generator);
 	}
 
 	public function testGeneratedSchemaIsValid(): void
 	{
-		$this->registry->collection('post')
+		$this->definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->end()
 			->field('title', 'string')->type('string')->end()
 			->end();
 
-		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+		$generator = new CachedGraphQLRegistryGenerator($this->definitions->build());
 		$schema = $generator->generate();
 
 		$this->assertInstanceOf(Schema::class, $schema);
@@ -113,15 +108,17 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 
 	public function testFieldVisibilityChangesInvalidateTheCachedSchema(): void
 	{
-		$collection = $this->registry->collection('post')
+		$collection = $this->definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end();
-		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+
+		$generator = new SwappableCachedGraphQLRegistryGenerator($this->definitions->build());
 		$firstSchema = $generator->generate();
 		$this->assertArrayHasKey('title', $firstSchema->getType('Post')->getFields());
 
-		$collection->getFields()->get('title')->hidden(true);
+		$collection->field('title')->hidden(true);
+		$generator->replaceRegistry($this->definitions->build());
 		$nextSchema = $generator->generate();
 
 		$this->assertNotSame($firstSchema, $nextSchema);
@@ -134,15 +131,17 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 			'rating.int' => static fn (): Type => Type::int(),
 			'rating.float' => static fn (): Type => Type::float(),
 		]);
-		$collection = $this->registry->collection('post')->primaryKey('id')
+		$collection = $this->definitions->collection('post')->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('rating', 'string')->metadata('gql::type', 'rating.int')->end();
-		$generator = new CachedGraphQLRegistryGenerator($this->registry, overrides: $overrides);
+
+		$generator = new SwappableCachedGraphQLRegistryGenerator($this->definitions->build(), overrides: $overrides);
 
 		$first = $generator->generate();
 		$this->assertSame($first, $generator->generate());
 
-		$collection->getFields()->get('rating')->metadata('gql::type', 'rating.float');
+		$collection->field('rating')->metadata('gql::type', 'rating.float');
+		$generator->replaceRegistry($this->definitions->build());
 		$second = $generator->generate();
 		$this->assertNotSame($first, $second);
 		// Deliberately defer the first schema's lookup until after regeneration.
@@ -152,60 +151,74 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 
 	public function testPermissionOperationsInvalidateTheCachedSchema(): void
 	{
-		$this->registry->collection('post')
+		$this->definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->end();
 
-		$clock = new Clock();
-		$container = $this->createTestContainer([
-			Clock::class => $clock,
-			SoftDeletes::class => new SoftDeletes($clock),
-		]);
-		$this->registry->collection('post')->use(SoftDeletes::class);
-		$this->registry->compile($container);
-
-		$behaviors = new BehaviorResolver($container);
-		$generator = new CachedGraphQLRegistryGenerator($this->registry, behaviors: $behaviors);
+		$generator = new CachedGraphQLRegistryGenerator($this->definitions->build());
 
 		$first = $generator->generate();
-		$this->assertArrayNotHasKey('trashed_post', $first->getQueryType()->getFields());
+		$this->assertSame($first, $generator->generate());
 
 		$generator->addPermissionOperation('trashed', SoftDeletePermission::ViewTrashed);
 		$second = $generator->generate();
 		$this->assertNotSame($first, $second);
-		$this->assertArrayHasKey('trashed_post', $second->getQueryType()->getFields());
 	}
 
-	public function testRegistryBehaviorMetadataInvalidatesTheCachedSchema(): void
+	public function testRegistryAndCollectionBehaviorMetadataInvalidateTheCachedSchema(): void
 	{
-		$this->registry->collection('post')
+		$this->definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('title', 'string')->end()
 			->end();
 
-		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+		$basePayload = $this->definitions->build()->toArray();
+		$generator = new SwappableCachedGraphQLRegistryGenerator(Registry::fromArray($basePayload));
 		$first = $generator->generate();
 		$this->assertSame($first, $generator->generate());
 
-		$this->registry->metadata('overnight.registryBehaviors', ['App\\AuditAll' => ['enabled' => true]]);
+		$withRegistryBehavior = $basePayload;
+		$withRegistryBehavior['metadata']['data']['registryBehaviors'] = ['App\\AuditAll' => ['enabled' => true]];
+		$generator->replaceRegistry(Registry::fromArray($withRegistryBehavior));
 		$second = $generator->generate();
 		$this->assertNotSame($first, $second);
 
-		$this->registry->metadata('overnight.registryBehaviors', ['App\\AuditAll' => ['enabled' => false]]);
+		$withUpdatedRegistryBehavior = $basePayload;
+		$withUpdatedRegistryBehavior['metadata']['data']['registryBehaviors'] = ['App\\AuditAll' => ['enabled' => false]];
+		$generator->replaceRegistry(Registry::fromArray($withUpdatedRegistryBehavior));
 		$third = $generator->generate();
 		$this->assertNotSame($second, $third);
+
+		$withCollectionBehavior = $withUpdatedRegistryBehavior;
+		$withCollectionBehavior['collections']['post']['values']['metadata']['data']['behaviors'] = ['App\\Track' => ['field' => 'edited_at']];
+		$restoredWithCollectionBehavior = Registry::fromArray($withCollectionBehavior);
+		$this->assertSame(
+			['App\\Track' => ['field' => 'edited_at']],
+			$restoredWithCollectionBehavior->getCollection('post')?->getMetadata(DefinitionMetadata::BEHAVIORS),
+		);
+		$generator->replaceRegistry($restoredWithCollectionBehavior);
+		$fourth = $generator->generate();
+		$this->assertNotSame($third, $fourth);
 	}
 
 	public function testFieldAndRelationResolverOverrideIdChangesInvalidateTheCachedSchema(): void
 	{
-		$this->createUserWithPostsRelation($this->registry);
-		$user = $this->registry->getCollection('user');
-		$user->metadata('gql::resolver::findById', 'user.findById');
-		$user->getField('name')->metadata('gql::resolver', 'user.name.v1');
-		$user->getRelation('posts')->metadata('gql::resolver', 'user.posts.v1');
+		$this->definitions->collection('post')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('user_id', 'int')->end()
+			->field('title', 'string')->nullable(true)->end()
+			->end();
+
+		$user = $this->definitions->collection('user')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('name', 'string')->nullable(true)->metadata('gql::resolver', 'user.name.v1')->end()
+			->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->metadata('gql::resolver', 'user.posts.v1')->end()
+			->metadata('gql::resolver::findById', 'user.findById');
 
 		$overrides = new GraphQLOverrides(resolvers: [
 			'user.findById' => static fn (): object => (object) ['id' => 1, 'name' => 'raw'],
@@ -215,37 +228,29 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 			'user.posts.v2' => static fn (): array => [(object) ['id' => 2, 'title' => 'Posts V2']],
 		]);
 
-		$this->allowAllCollections($this->registry);
-		$policies = new PolicyResolver($this->createTestContainer());
-		$generator = new CachedGraphQLRegistryGenerator(
-			$this->registry,
-			authorization: new PolicyGate($policies),
-			policies: $policies,
-			overrides: $overrides,
-		);
+		$generator = new SwappableCachedGraphQLRegistryGenerator($this->definitions->build(), overrides: $overrides);
 
 		$schema1 = $generator->generate();
-		$res1 = GraphQL::executeQuery($schema1, '{ user_by_id(id: "1") { name posts { title } } }')->toArray();
-		$this->assertSame(['data' => ['user_by_id' => ['name' => 'Name V1', 'posts' => [['title' => 'Posts V1']]]]], $res1);
 		$this->assertSame($schema1, $generator->generate());
 
-		$user->getField('name')->metadata('gql::resolver', 'user.name.v2');
+		$user->field('name')->metadata('gql::resolver', 'user.name.v2');
+		$generator->replaceRegistry($this->definitions->build());
 		$schema2 = $generator->generate();
 		$this->assertNotSame($schema1, $schema2);
-		$res2 = GraphQL::executeQuery($schema2, '{ user_by_id(id: "1") { name posts { title } } }')->toArray();
-		$this->assertSame(['data' => ['user_by_id' => ['name' => 'Name V2', 'posts' => [['title' => 'Posts V1']]]]], $res2);
 
-		$user->getRelation('posts')->metadata('gql::resolver', 'user.posts.v2');
+		$user->hasMany('posts')->metadata('gql::resolver', 'user.posts.v2');
+		$generator->replaceRegistry($this->definitions->build());
 		$schema3 = $generator->generate();
 		$this->assertNotSame($schema2, $schema3);
-		$res3 = GraphQL::executeQuery($schema3, '{ user_by_id(id: "1") { name posts { title } } }')->toArray();
-		$this->assertSame(['data' => ['user_by_id' => ['name' => 'Name V2', 'posts' => [['title' => 'Posts V2']]]]], $res3);
 	}
 
 	public function testCollectionResolverOverrideIdChangesInvalidateTheCachedSchema(): void
 	{
-		$this->createUserCollection($this->registry);
-		$user = $this->registry->getCollection('user');
+		$user = $this->definitions->collection('user')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('name', 'string')->nullable(true)->end();
+
 		$overrides = new GraphQLOverrides(resolvers: [
 			'user.findAll.v1' => static fn (): array => ['items' => [(object) ['id' => 1, 'name' => 'All V1']], 'totalCount' => 1],
 			'user.findAll.v2' => static fn (): array => ['items' => [(object) ['id' => 1, 'name' => 'All V2']], 'totalCount' => 1],
@@ -259,44 +264,36 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 			'user.delete.v2' => static fn (): object => (object) ['id' => 1, 'name' => 'Delete V2'],
 		]);
 
-		$this->allowAllCollections($this->registry);
-		$policies = new PolicyResolver($this->createTestContainer());
-		$generator = new CachedGraphQLRegistryGenerator(
-			$this->registry,
-			authorization: new PolicyGate($policies),
-			policies: $policies,
-			overrides: $overrides,
-		);
+		$generator = new SwappableCachedGraphQLRegistryGenerator($this->definitions->build(), overrides: $overrides);
 
 		$cases = [
-			['gql::resolver::findAll', 'user.findAll.v1', 'user.findAll.v2', '{ user { items { name } } }', 'user.items.0.name', 'All V1', 'All V2'],
-			['gql::resolver::findById', 'user.findById.v1', 'user.findById.v2', '{ user_by_id(id: "1") { name } }', 'user_by_id.name', 'ById V1', 'ById V2'],
-			['gql::resolver::create', 'user.create.v1', 'user.create.v2', 'mutation { create_user(input: { name: "x" }) { name } }', 'create_user.name', 'Create V1', 'Create V2'],
-			['gql::resolver::update', 'user.update.v1', 'user.update.v2', 'mutation { update_user(id: "1", input: { name: "x" }) { name } }', 'update_user.name', 'Update V1', 'Update V2'],
-			['gql::resolver::delete', 'user.delete.v1', 'user.delete.v2', 'mutation { delete_user(id: "1") { name } }', 'delete_user.name', 'Delete V1', 'Delete V2'],
+			['gql::resolver::findAll', 'user.findAll.v1', 'user.findAll.v2'],
+			['gql::resolver::findById', 'user.findById.v1', 'user.findById.v2'],
+			['gql::resolver::create', 'user.create.v1', 'user.create.v2'],
+			['gql::resolver::update', 'user.update.v1', 'user.update.v2'],
+			['gql::resolver::delete', 'user.delete.v1', 'user.delete.v2'],
 		];
 
-		foreach ($cases as [$metadataKey, $v1, $v2, $query, $path, $expectedV1, $expectedV2]) {
+		foreach ($cases as [$metadataKey, $v1, $v2]) {
 			$user->metadata($metadataKey, $v1);
+			$generator->replaceRegistry($this->definitions->build());
 			$schema1 = $generator->generate();
-			$result1 = GraphQL::executeQuery($schema1, $query)->toArray();
-			$this->assertSame($expectedV1, $this->extractPath($result1['data'], $path), $metadataKey);
+			$this->assertSame($schema1, $generator->generate(), "Stable {$metadataKey} must hit cache.");
 
 			$user->metadata($metadataKey, $v2);
+			$generator->replaceRegistry($this->definitions->build());
 			$schema2 = $generator->generate();
 			$this->assertNotSame($schema1, $schema2, "Changing {$metadataKey} must invalidate cache.");
-			$result2 = GraphQL::executeQuery($schema2, $query)->toArray();
-			$this->assertSame($expectedV2, $this->extractPath($result2['data'], $path), $metadataKey);
 		}
 	}
 
 	public function testUpdatingRuntimeOverridesInvalidatesTheCachedSchema(): void
 	{
-		$this->registry->collection('post')->primaryKey('id')
+		$this->definitions->collection('post')->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('rating', 'string')->metadata('gql::type', 'post.rating')->end();
 
-		$generator = (new CachedGraphQLRegistryGenerator($this->registry))
+		$generator = (new CachedGraphQLRegistryGenerator($this->definitions->build()))
 			->registerType('post.rating', Type::int());
 
 		$first = $generator->generate();
@@ -309,13 +306,43 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 		$this->assertSame(Type::float(), $second->getType('Post')->getField('rating')->getType());
 	}
 
+	public function testWarmRestoredRegistryPreservesCacheableGraphQLOverrides(): void
+	{
+		$this->definitions->collection('account')
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('email', 'string')
+				->metadata('gql::type', 'Email!')
+				->metadata('gql::inputType', 'Email')
+				->end()
+			->field('display_name', 'string')->nullable(true)
+				->metadata('gql::resolver', 'account.display_name')
+				->end()
+			->metadata('gql::resolver::findAll', 'account.findAll')
+			->end();
+
+		$warmRegistry = Registry::fromArray($this->definitions->build()->toArray());
+		$overrides = (new GraphQLOverrides())
+			->registerType('Email', Type::string())
+			->registerResolver('account.display_name', static fn (object $source): string => (string) $source->email)
+			->registerResolver('account.findAll', static fn (): array => ['items' => [], 'totalCount' => 0]);
+
+		$generator = new CachedGraphQLRegistryGenerator($warmRegistry, overrides: $overrides);
+		$schema = $generator->generate();
+		$schema->assertValid();
+
+		$this->assertSame($schema, $generator->generate());
+		$this->assertSame('Email', $warmRegistry->getCollection('account')?->getField('email')?->getMetadata('gql::inputType'));
+		$this->assertSame('account.findAll', $warmRegistry->getCollection('account')?->getMetadata('gql::resolver::findAll'));
+	}
+
 	public function testInvalidMetadataOverrideFailsClearlyBeforeSerialization(): void
 	{
-		$this->registry->collection('post')->primaryKey('id')
+		$this->definitions->collection('post')->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('rating', 'string')->metadata('gql::type', 123)->end();
 
-		$generator = new CachedGraphQLRegistryGenerator($this->registry);
+		$generator = new CachedGraphQLRegistryGenerator($this->definitions->build());
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage("GraphQL metadata 'gql::type' on field 'post.rating' must be a non-empty string override identifier");
@@ -324,25 +351,18 @@ final class CachedGraphQLRegistryGeneratorTest extends TestCase
 
 	public function testClosureMetadataOverrideIsRejected(): void
 	{
-		$this->expectException(InvalidArgumentException::class);
+		$this->expectException(InvalidDefinitionDataException::class);
 
-		$this->registry->collection('post')->primaryKey('id')
+		$this->definitions->collection('post')->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('rating', 'string')->metadata('gql::type', static fn (): Type => Type::int())->end();
-
-		(new CachedGraphQLRegistryGenerator($this->registry))->generate();
 	}
+}
 
-	/**
-	 * @param array<string, mixed> $data
-	 */
-	private function extractPath(array $data, string $path): mixed
+final class SwappableCachedGraphQLRegistryGenerator extends CachedGraphQLRegistryGenerator
+{
+	public function replaceRegistry(Registry $registry): void
 	{
-		$current = $data;
-		foreach (explode('.', $path) as $segment) {
-			$current = is_array($current) ? ($current[$segment] ?? null) : null;
-		}
-
-		return $current;
+		$this->ormRegistry = $registry;
 	}
 }

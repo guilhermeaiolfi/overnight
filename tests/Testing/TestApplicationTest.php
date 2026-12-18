@@ -9,9 +9,9 @@ use function count;
 use Laminas\Diactoros\Response\JsonResponse;
 use LogicException;
 use ON\Application;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Mapping;
-use ON\DataIntegration\Definition\Registry;
 use ON\Router\RouterExtension;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\Preset\TestPresetInterface;
@@ -210,8 +210,8 @@ final class TestApplicationTest extends TestCase
 			Mapping::resetDefaultGateway();
 
 			$app = TestApplication::builder()
-				->withCollections(static function (Registry $registry): void {
-					$registry->collection('note')
+				->withCollections(static function (Definitions $definitions): void {
+					$definitions->collection('note')
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('body', 'string')->end()
@@ -237,8 +237,8 @@ final class TestApplicationTest extends TestCase
 			$builder
 				->withSqlite()
 				->withoutSchemaSync()
-				->withCollections(static function (Registry $registry): void {
-					$registry->collection('article')
+				->withCollections(static function (Definitions $definitions): void {
+					$definitions->collection('article')
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('title', 'string')->end()

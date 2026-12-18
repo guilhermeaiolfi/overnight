@@ -25,7 +25,7 @@ This example assumes an application with DataIntegration enabled. It uses an unr
 ### 1. Define Collections with Plain String Identifiers
 
 ```php
-use ON\Auth\AllowAllPolicy;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\Extension\AbstractExtension;
 use ON\Init\Attribute\On;
@@ -35,7 +35,7 @@ final class AppDefinitionsExtension extends AbstractExtension
     #[On]
     public function onConfigure(DataDefinitionConfigureEvent $event): void
     {
-        $event->registry->collection('user')
+        $event->definitions->collection('user')
             ->policy(AllowAllPolicy::class)
             ->primaryKey('id')
             ->field('id', 'int')->autoIncrement(true)->end()

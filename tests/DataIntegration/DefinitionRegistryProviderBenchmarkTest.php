@@ -139,7 +139,7 @@ final class DefinitionProbeExtension extends AbstractExtension
 	public function register(Init $init): void
 	{
 		$init->on(DataDefinitionConfigureEvent::class, function (DataDefinitionConfigureEvent $event): void {
-			$event->registry
+			$event->definitions
 				->collection('bench_probe')
 				->primaryKey('id')
 				->field('id', 'int')->end()
