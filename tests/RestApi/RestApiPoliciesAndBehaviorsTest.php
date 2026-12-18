@@ -144,6 +144,30 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 		$this->assertSame('Replacement payload', $this->testApp()->pdo()->query('SELECT caption FROM image WHERE id = 1')->fetchColumn());
 	}
 
+	public function testRestResolvesCollectionPolicyWithContainerDependencies(): void
+	{
+		$this->bootApp(static function (TestApplicationBuilder $builder): void {
+			$builder->with(RestApiPreset::class)
+				->fake(RestPolicyGrant::class, new RestPolicyGrant(allowedUserId: 42))
+				->withCollections(static function (Definitions $definitions): void {
+					$definitions->collection('note')
+						->policy(ContainerBackedRestPolicy::class)
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('title', 'string')->end();
+				});
+		});
+
+		$this->actingAs(new RestTestUser(7, 10));
+		$this->postJson('/items/note', ['title' => 'Denied'])->assertForbidden();
+
+		$this->actingAs(new RestTestUser(42, 10));
+		$this->postJson('/items/note', ['title' => 'Created'])
+			->assertOk()->assertJsonPath('data.title', 'Created');
+		$this->getJson('/items/note?fields=title')
+			->assertOk()->assertJsonPath('data.0.title', 'Created');
+	}
+
 	public function testReadableWritableFieldsCoversAndPolicyScopesAcrossReadsFiltersAggregatesAndWrites(): void
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
@@ -1337,5 +1361,24 @@ final class NestedArticleImagePolicy extends AbstractPolicy
 	public function update(OperationContext $context): bool
 	{
 		return $context->parent?->collection->getName() === 'article' && $context->relation === 'images';
+	}
+}
+
+final readonly class RestPolicyGrant
+{
+	public function __construct(public int $allowedUserId)
+	{
+	}
+}
+
+final class ContainerBackedRestPolicy extends AbstractPolicy
+{
+	public function __construct(private readonly RestPolicyGrant $grant)
+	{
+	}
+
+	public function before(OperationContext $context): ?bool
+	{
+		return $context->user instanceof RestTestUser && $context->user->numericId === $this->grant->allowedUserId;
 	}
 }
