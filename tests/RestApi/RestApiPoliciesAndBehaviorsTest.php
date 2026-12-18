@@ -116,19 +116,23 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
 						->field('title', 'string')->end()
-						->hasMany('images', 'image')->innerKey('id')->outerKey('article_id')->end();
+						->hasMany('images', 'image')->innerKey('id')->outerKey('article_id')->nullable(true)->end();
 					$definitions->collection('image')
 						->policy(NestedArticleImagePolicy::class)
+						->use(NormalizeImageCaption::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
-						->field('article_id', 'int')->end()
+						->field('article_id', 'int')->nullable(true)->end()
 						->field('caption', 'string')->end();
 				});
 		});
 
 		$this->fixtures()->seed([
 			'article' => [['id' => 1, 'title' => 'Article']],
-			'image' => [['id' => 1, 'article_id' => 1, 'caption' => 'Before']],
+			'image' => [
+				['id' => 1, 'article_id' => 1, 'caption' => 'Before'],
+				['id' => 2, 'article_id' => 1, 'caption' => 'Omitted'],
+			],
 		]);
 		$this->actingAs(new RestTestUser(7, 10));
 
@@ -136,12 +140,16 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 		$this->patchJson('/items/article/1', [
 			'images' => ['update' => [['id' => 1, 'caption' => 'Nested']]],
 		])->assertOk();
-		$this->assertSame('Nested', $this->testApp()->pdo()->query('SELECT caption FROM image WHERE id = 1')->fetchColumn());
+		$this->assertSame('NESTED', $this->testApp()->pdo()->query('SELECT caption FROM image WHERE id = 1')->fetchColumn());
 
 		$this->patchJson('/items/article/1', [
 			'images' => [['id' => 1, 'caption' => 'Replacement payload']],
 		])->assertOk();
-		$this->assertSame('Replacement payload', $this->testApp()->pdo()->query('SELECT caption FROM image WHERE id = 1')->fetchColumn());
+		$this->assertSame('REPLACEMENT PAYLOAD', $this->testApp()->pdo()->query('SELECT caption FROM image WHERE id = 1')->fetchColumn());
+		$this->assertNull($this->testApp()->pdo()->query('SELECT article_id FROM image WHERE id = 2')->fetchColumn());
+
+		$this->patchJson('/items/article/1', ['images' => ['delete' => [1]]])->assertOk();
+		$this->assertSame(0, (int) $this->testApp()->pdo()->query('SELECT COUNT(*) FROM image WHERE id = 1')->fetchColumn());
 	}
 
 	public function testRestResolvesCollectionPolicyWithContainerDependencies(): void
@@ -1356,8 +1364,25 @@ final class TypedAndLockedOwnerTaskPolicy extends AbstractPolicy
 	}
 }
 
+final class NormalizeImageCaption extends Behavior
+{
+	public function handle(OperationContext $context, Closure $next, array $options): mixed
+	{
+		if (isset($context->data['caption'])) {
+			$context->data['caption'] = strtoupper($context->data['caption']);
+		}
+
+		return $next();
+	}
+}
+
 final class NestedArticleImagePolicy extends AbstractPolicy
 {
+	public function delete(OperationContext $context): bool
+	{
+		return $this->update($context);
+	}
+
 	public function update(OperationContext $context): bool
 	{
 		return $context->parent?->collection->getName() === 'article' && $context->relation === 'images';

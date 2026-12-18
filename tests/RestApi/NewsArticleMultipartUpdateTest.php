@@ -10,9 +10,11 @@ use Laminas\Diactoros\UploadedFile;
 use ON\Application;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Definition\Definitions;
+use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\DataIntegration\Behavior\FileUpload;
 use ON\Storage\StorageExtension;
@@ -125,7 +127,7 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 		])->assertOk();
 
 		$stmt = $this->testApp()->pdo()->query(
-			'SELECT id, file_id, sequence, alt_text FROM news_article_file WHERE news_id = 1 ORDER BY sequence, id'
+			'SELECT id, file_id, sequence, alt_text, caption FROM news_article_file WHERE news_id = 1 ORDER BY sequence, id'
 		);
 		$rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 		$stmt->closeCursor();
@@ -137,6 +139,8 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 		$this->assertSame(1, (int) $rows[1]['sequence']);
 		$this->assertSame(10, (int) $rows[1]['id']);
 		$this->assertSame('Reordered', $rows[1]['alt_text']);
+		$this->assertSame('Kept', $rows[1]['caption']);
+		$this->assertSame(100, (int) $rows[1]['file_id']);
 
 		$this->assertPersistedFileUpload(1, 'cover.jpg', 'image-bytes');
 	}
@@ -275,7 +279,7 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 						->hasMany('images', 'news_article_file')->innerKey('id')->outerKey('news_id')->exclusive(true)->end();
 
 					$registry->collection('news_article_file')
-						->policy(AllowAllPolicy::class)
+						->policy(NewsArticleFilePolicy::class)
 						->use(FileUpload::class, [
 							'field' => 'file_id',
 							'targetCollection' => 'files',
@@ -367,5 +371,14 @@ final class NewsArticleImageBehavior extends Behavior
 		} elseif ($effect->operation === RowEffectOperation::Update && array_key_exists('sequence', $effect->values)) {
 			$draft->replace($id, $effect->withValue('sequence', max(0, (int) $effect->values['sequence'])));
 		}
+	}
+}
+
+final class NewsArticleFilePolicy extends AbstractPolicy
+{
+	public function before(OperationContext $context): ?bool
+	{
+		return $context->operation !== Action::Update
+			|| ($context->parent?->collection->getName() === 'news_article' && $context->relation === 'images');
 	}
 }

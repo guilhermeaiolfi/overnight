@@ -135,6 +135,8 @@ Implicit list = **final membership**. Listed existing items may be retained or n
 
 Explicit `update` / `delete` identities **must already belong** to the relation being mutated. Out-of-scope identities fail with `INVALID_RELATION_TARGET` before persistence.
 
+Both forms support editing an existing member through its parent. For example, a multipart article update can reorder a retained image by ID and upload a new image in the same list. The binder stages the retained image's scalar patch with `RelationEditor::update()`. Its policy and middleware receive the article as `$context->parent` and `images` as `$context->relation`. A direct image update has no parent. The relation planner handles omitted members and bare assignments.
+
 Missing related identities fail with `RELATED_NOT_FOUND` (payload path included). Duplicate identities in one relation payload fail with `DUPLICATE_RELATED_IDENTITY`.
 
 Internal architecture: [`src/RestApi/README.md`](../../src/RestApi/README.md).  
