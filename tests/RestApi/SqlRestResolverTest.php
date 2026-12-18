@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\RestApi;
 
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Mapper\Representation\WireRepresentation;
@@ -28,7 +28,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListReturnsItems(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -44,7 +44,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithFilter(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -61,7 +61,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testNestedRelationFiltersUseCollisionSafeAliases(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$registry->collection('node')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->end()
@@ -100,7 +100,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithSearch(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -121,7 +121,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithSort(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -138,7 +138,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithPagination(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -155,7 +155,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithPageParam(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -172,7 +172,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testLimitClamping(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$config = new RestApiConfig([
@@ -191,7 +191,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithFieldSelection(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -211,7 +211,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testExplicitEmptyFieldSelectionDoesNotExpandToAllVisibleFields(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -226,7 +226,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithoutExplicitFieldsUsesVisibleFields(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -239,7 +239,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithRelationLoading(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -267,7 +267,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testRelationOnlyFieldSelectionDoesNotExposeRootPrimaryKey(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$collection = $registry->getCollection('user');
@@ -287,7 +287,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithDeeplyNestedRelationLoading(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -321,7 +321,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithManyToManySharedTargetLoadsForEachParent(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -342,7 +342,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithManyToManyDeepPaginationAppliesToEachParent(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$posts = $registry->getCollection('post');
@@ -361,7 +361,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithFirstOfManyRelationUsesRelationOrdering(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$registry->getCollection('user')
 			->relation('latest_post', FirstOfManyRelation::class)
@@ -389,7 +389,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testReadOnlyRelationInputIsIgnoredByDefault(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$registry->getCollection('user')
 			->relation('latest_post', FirstOfManyRelation::class)
@@ -413,7 +413,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testReadOnlyRelationInputCanOptIntoErrors(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$registry->getCollection('user')
 			->relation('latest_post', FirstOfManyRelation::class)
@@ -438,7 +438,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testCompositeKeyHasManyLimitPartitionsByEveryRelationKey(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$product = $registry->collection('product');
 		$product->primaryKey('region_id', 'sku');
 		$product->field('region_id', 'int')->type('int')->nullable(false)->end();
@@ -510,7 +510,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testBelongsToRelationLoadsWithoutReturningUnrequestedForeignKey(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -528,7 +528,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testRepeatedRelationLoadsCanUseDifferentFieldSelections(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -557,7 +557,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithRelationAliasesAndIndependentDeepFilters(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$database = $this->createFullDatabase();
 		$users = $registry->getCollection('user');
@@ -596,7 +596,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithMeta(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -614,7 +614,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithBelongsToRelationFilterAndFilterCount(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 
@@ -634,7 +634,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testGetById(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -648,7 +648,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testGetNotFound(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -664,7 +664,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testCreate(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
 		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
@@ -686,8 +686,9 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testFilterCreateAndUpdateUseMappedColumns(): void
 	{
-		$registry = new Registry();
-		$this->createProfileCollection($registry);
+		$definitions = new Definitions();
+		$this->createProfileCollection($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createProfileDatabase();
 		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
 		$collection = $registry->getCollection('profile');
@@ -720,7 +721,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testMappedFieldSelectionReturnsFieldNames(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createProfileCollection($registry);
 		$db = $this->createProfileDatabase();
 
@@ -735,7 +736,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testDirectGetWithoutExplicitQueryReturnsVisibleFieldNames(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createProfileCollection($registry);
 		$db = $this->createProfileDatabase();
 
@@ -748,7 +749,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testMappedColumnNameIsRejectedOnWrite(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createProfileCollection($registry);
 		$db = $this->createProfileDatabase();
 		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
@@ -767,7 +768,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testUpdate(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
 		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
@@ -788,7 +789,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testDelete(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
 		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
@@ -803,7 +804,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testDeleteNotFound(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
 		$ops = $this->createDirectusOperations($registry, $this->createItems($registry, $db));
@@ -814,8 +815,9 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testBatchDeleteRemovesMultipleItems(): void
 	{
-		$registry = new Registry();
-		$this->createUserCollection($registry);
+		$definitions = new Definitions();
+		$this->createUserCollection($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createTestDatabase();
 		$coordinator = $this->createMutationCoordinator($registry, $this->createItems($registry, $db));
 
@@ -832,7 +834,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testHiddenFieldExclusion(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createUserCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -853,7 +855,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testSearchAndFilterCombine(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -870,7 +872,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithBelongsToRelationFilter(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -885,7 +887,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithManyToManyRelationFilter(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -904,7 +906,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testAggregateCount(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -919,7 +921,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testAggregateSumWithGroupBy(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -951,7 +953,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testAggregateDistinctFunctions(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -965,7 +967,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testAggregateWithFunctionGroupBy(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -986,7 +988,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testListWithDynamicVariableFilter(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createPostCollection($registry);
 		$db = $this->createTestDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -1008,7 +1010,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testNestedCreateHasMany(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -1043,7 +1045,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testUpdateCanAppendHasManyChild(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$registry->collection('asset')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->end()
@@ -1111,7 +1113,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testBelongsToRelationSurvivesWhenRelationNameCollidesWithForeignKeyColumn(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createUserCollection($registry);
 
 		$registry->collection('article')
@@ -1170,7 +1172,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testNestedCreateBelongsTo(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -1202,7 +1204,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testBidirectionalRelationConnectViaHasMany(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -1232,7 +1234,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testBidirectionalRelationConnectViaBelongsTo(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -1258,7 +1260,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testBidirectionalRelationNestedCreateFromBothDirections(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -1307,7 +1309,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testNestedM2MConnect(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -1338,7 +1340,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testNestedM2MCreateInlineTags(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -1371,7 +1373,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testNestedM2MDisconnect(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);
@@ -1398,7 +1400,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testNestedM2MConnectAndCreateWithStringPrimaryKeys(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 
 		$registry->collection('tag')
 			->primaryKey('id')
@@ -1495,7 +1497,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testNestedHasManyExplicitDelete(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 
 		$registry->collection('post_attachment')
@@ -1580,7 +1582,7 @@ final class SqlRestResolverTest extends TestCase
 
 	public function testTransactionRollbackOnFailure(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$this->createFullSchema($registry);
 		$db = $this->createFullDatabase();
 		$resolver = $this->createItems($registry, $db);

@@ -10,36 +10,37 @@ use InvalidArgumentException;
 use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use ON\Application;
-use ON\Auth\AbstractPolicy;
-use ON\Auth\Action;
-use ON\Auth\AllowAllPolicy;
-use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\TenantResolverInterface;
 use ON\Auth\User\StandardUser;
 use ON\Config\ConfigExtension;
+use ON\Data\Behavior\Auditable;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\Blameable;
+use ON\Data\Behavior\Clock;
+use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\Behavior\Slug;
+use ON\Data\Behavior\SoftDeletePermission;
+use ON\Data\Behavior\SoftDeletes;
+use ON\Data\Behavior\TenantResolverInterface;
+use ON\Data\Behavior\TenantScoped;
+use ON\Data\Behavior\Timestamps;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\UuidGenerator;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\ORM\Session;
+use ON\Data\Policy\AbstractPolicy;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use function ON\Data\Query\x;
-use ON\DataIntegration\Behavior;
-use ON\DataIntegration\Behavior\Auditable;
-use ON\DataIntegration\Behavior\Blameable;
-use ON\DataIntegration\Behavior\Clock;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\Behavior\Slug;
-use ON\DataIntegration\Behavior\SoftDeletePermission;
-use ON\DataIntegration\Behavior\SoftDeletes;
-use ON\DataIntegration\Behavior\TenantScoped;
-use ON\DataIntegration\Behavior\Timestamps;
-use ON\DataIntegration\Definition\Registry;
-use ON\DataIntegration\OperationContext;
-use ON\DataIntegration\RegistryBehavior;
 use ON\RestApi\Action\Directus\ListAction;
 use ON\RestApi\Addon\RevisionAddon;
 use ON\RestApi\Error\RestApiError;
@@ -74,7 +75,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry): void {
+				->withCollections(static function (Definitions $registry): void {
 					$registry->collection('secret')
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
@@ -109,7 +110,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('tag')
 						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
@@ -286,7 +287,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 						->addPermissionAction('trash.force', 'DELETE', '{collection}/{id}/force', SoftDeletePermission::ForceDelete)
 						->addPermissionAction('article.publish', 'POST', '{collection}/{id}/publish', RestPublishingPermission::Publish);
 				})
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('category')
 						->policy(AllowAllPolicy::class)
 						->use(TenantScoped::class)
@@ -431,7 +432,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 					RevisionAddon::class => ['table' => 'revisions', 'collections' => ['item']],
 				],
 			])
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('item')
 						->policy(AllowAllPolicy::class)
 						->use(Auditable::class, ['failSilently' => false])
@@ -475,7 +476,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('note')
 						->policy(AllowAllPolicy::class)
 						->use(Auditable::class, ['failSilently' => true])
@@ -506,7 +507,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 					$config->get(RestApiConfig::class)
 						->addPermissionAction('trash.restore', 'POST', '{collection}/{id}/restore', SoftDeletePermission::Restore);
 				})
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('doc')
 						->policy(RestoreOnlyDocPolicy::class)
 						->use(SoftDeletes::class)
@@ -538,7 +539,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 		$this->bootApp(static function (TestApplicationBuilder $builder) use ($recorder): void {
 			$builder->with(RestApiPreset::class)
 				->fake(FlushCommitRecorderBehavior::class, $recorder)
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('parent_item')
 						->policy(WriteOnlyParentPolicy::class)
 						->primaryKey('id')
@@ -581,7 +582,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('folder')
 						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
@@ -631,7 +632,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 							['permission' => RestPublishingPermission::Publish], // explicit permission arg must win
 						);
 				})
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('folder')
 						->policy(AllowAllPolicy::class)
 						->use(TenantScoped::class)
@@ -682,7 +683,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('ticket')
 						->policy(WriteOnlyTicketPolicy::class)
 						->use(DefaultTagBehavior::class)
@@ -711,7 +712,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(RestApiPreset::class)
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('owner')
 						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
@@ -774,7 +775,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 				->withExtension(StorageExtension::class, [
 					'disks' => ['local' => ['driver' => 'local', 'root' => $storageDir]],
 				])
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('doc')
 						->policy(AllowAllPolicy::class)
 						->use(FileUpload::class, ['field' => 'cover'])
@@ -820,7 +821,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 			{
 			}
 
-			public function define(Registry $registry, array $options): void
+			public function define(Definitions $registry, array $options): void
 			{
 				foreach ($registry->getCollections() as $collection) {
 					if (! $collection->hasField('env')) {
@@ -853,7 +854,7 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 		$this->bootApp(static function (TestApplicationBuilder $builder) use ($registryBehavior): void {
 			$builder->with(RestApiPreset::class)
 				->fake($registryBehavior::class, $registryBehavior)
-				->withCollections(static function (Registry $registry) use ($registryBehavior): void {
+				->withCollections(static function (Definitions $registry) use ($registryBehavior): void {
 					$registry->use($registryBehavior::class, ['env' => 'prod']);
 					$registry->collection('article')
 						->policy(AllowAllPolicy::class)
@@ -880,6 +881,72 @@ final class RestApiPoliciesAndBehaviorsTest extends TestCase
 			->assertJsonPath('data.env', 'prod');
 
 		$this->assertSame(['article:prod'], $committed);
+	}
+
+	public function testListWithMetaAndMutationsRunBehaviorLifecycleOnceWithoutDoubleHooks(): void
+	{
+		$hooks = [];
+		$counter = new class ($hooks) extends Behavior {
+			/** @param list<string> $hooks */
+			public function __construct(private array &$hooks)
+			{
+			}
+
+			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			{
+				$this->hooks[] = $context->operation->value;
+				if ($context->operation === Action::List) {
+					$context->data['maxId'] = 2;
+				}
+
+				return $next($context);
+			}
+
+			public function operationScope(OperationContext $context, ScopeContext $scope, array $options): ?Scope
+			{
+				$maxId = $context->data['maxId'] ?? null;
+
+				return $maxId === null ? null : new Scope('visible', static fn (FieldSourceInterface $row) => x()->lte($row->field('id'), $maxId));
+			}
+		};
+
+		$this->bootApp(static function (TestApplicationBuilder $builder) use ($counter): void {
+			$builder->with(RestApiPreset::class)
+				->fake($counter::class, $counter)
+				->withCollections(static function (Definitions $registry) use ($counter): void {
+					$registry->collection('article')
+						->policy(AllowAllPolicy::class)
+						->use($counter::class)
+						->primaryKey('id')
+						->field('id', 'int')->autoIncrement(true)->end()
+						->field('title', 'string')->end();
+				});
+		});
+
+		$this->fixtures()->seed([
+			'article' => [
+				['id' => 1, 'title' => 'First'],
+				['id' => 2, 'title' => 'Second'],
+				['id' => 3, 'title' => 'Hidden'],
+			],
+		]);
+
+		$this->getJson('/items/article?meta=total_count,filter_count&filter[title][_eq]=First')
+			->assertOk()
+			->assertJsonPath('meta.total_count', 2)
+			->assertJsonPath('meta.filter_count', 1);
+		$this->assertSame(['list'], $hooks);
+
+		$hooks = [];
+		$this->patchJson('/items/article/1', ['title' => 'Updated'])
+			->assertOk()
+			->assertJsonPath('data.title', 'Updated');
+		$this->assertSame(['update', 'get'], $hooks);
+
+		$hooks = [];
+		$this->deleteJson('/items/article/1')
+			->assertNoContent();
+		$this->assertSame(['delete'], $hooks);
 	}
 
 	private function removeDirectory(string $directory): void
@@ -1166,14 +1233,22 @@ final class NestedSyncBehavior extends Behavior
 	public function handle(OperationContext $context, Closure $next, array $options): mixed
 	{
 		if ($context->permission === NestedSyncPermission::Sync) {
-			$context->data = [
-				'items' => [
-					'update' => [['id' => 10, 'title' => 'Synced']],
-				],
-			];
+			$context->data = ['name' => 'Synced Folder'];
 		}
 
 		return $next();
+	}
+
+	public function beforeFlush(Session $session, OperationContext $context, array $registrations): void
+	{
+		if ($context->permission !== NestedSyncPermission::Sync) {
+			return;
+		}
+		$itemCol = $context->collection->getRegistry()->getCollection('folder_item');
+		if ($itemCol === null) {
+			return;
+		}
+		$session->update(['id' => 10, 'title' => 'Synced'], $itemCol);
 	}
 }
 

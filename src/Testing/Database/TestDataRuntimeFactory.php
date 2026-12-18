@@ -6,11 +6,14 @@ namespace ON\Testing\Database;
 
 use function in_array;
 use ON\Application;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Database\DatabaseFamily;
 use ON\Data\Database\Sql\Dialect\DialectFactory;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Support\ServiceResolverInterface;
+use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\DataIntegration\Database\DatabaseManagerConnection;
 use ON\DataIntegration\DataExtension;
 use ON\DB\DatabaseConfig;
@@ -60,10 +63,16 @@ final class TestDataRuntimeFactory
 			$dbConfig instanceof DatabaseConfig ? $dbConfig : null,
 		);
 		$gateway = $container->get(ConversionGateway::class);
+		$services = $container->has(ServiceResolverInterface::class)
+			? $container->get(ServiceResolverInterface::class)
+			: new ContainerServiceResolver($container);
+		$behaviors = $container->has(BehaviorResolver::class)
+			? $container->get(BehaviorResolver::class)
+			: new BehaviorResolver($services);
 
-		return (new SqlRuntimeFactory($insertReturning))->create(
-			$connection,
-			$gateway,
-		);
+		return (new SqlRuntimeFactory($insertReturning))
+			->create($connection, $gateway)
+			->withServices($services)
+			->withBehaviors($behaviors);
 	}
 }

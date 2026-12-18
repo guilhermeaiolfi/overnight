@@ -10,12 +10,12 @@ use Laminas\Diactoros\ServerRequest;
 use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use ON\Application;
-use ON\Auth\AbstractPolicy;
-use ON\Auth\AllowAllPolicy;
 use ON\Auth\User\StandardUser;
+use ON\Data\Definition\Definitions;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\AbstractPolicy;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\Definition\Registry;
-use ON\DataIntegration\OperationContext;
 use ON\RestApi\Action\RestActionRouter;
 use ON\RestApi\Middleware\RestMiddleware;
 use ON\Storage\StorageExtension;
@@ -50,7 +50,7 @@ final class RestMiddlewareTest extends TestCase
 
 	public function testListFieldsCanComeFromUriQueryString(): void
 	{
-		$this->bootRestApp(static function (Registry $registry, Application $app): void {
+		$this->bootRestApp(static function (Definitions $registry, Application $app): void {
 			$registry->collection('user')
 				->policy(AllowAllPolicy::class)
 				->primaryKey('id')
@@ -134,7 +134,7 @@ final class RestMiddlewareTest extends TestCase
 
 	public function testDirectusFilesEndpointStoresFileAndPopulatesMetadata(): void
 	{
-		$this->bootRestApp(static function (Registry $registry, Application $app): void {
+		$this->bootRestApp(static function (Definitions $registry, Application $app): void {
 			$registry->collection('files')
 				->policy(AllowAllPolicy::class)
 				->use(FileUpload::class, [
@@ -174,7 +174,7 @@ final class RestMiddlewareTest extends TestCase
 
 	public function testDeniedPolicyReturnsUnauthenticatedForGuestsAndForbiddenForUsers(): void
 	{
-		$this->bootRestApp(static function (Registry $registry, Application $app): void {
+		$this->bootRestApp(static function (Definitions $registry, Application $app): void {
 			$registry->collection('asset')
 				->policy(DenyAssetCreatePolicy::class)
 				->primaryKey('id')
@@ -276,7 +276,7 @@ final class RestMiddlewareTest extends TestCase
 
 	private function bootAssetApp(?bool $uploadRequired = null): void
 	{
-		$this->bootRestApp(static function (Registry $registry, Application $app) use ($uploadRequired): void {
+		$this->bootRestApp(static function (Definitions $registry, Application $app) use ($uploadRequired): void {
 			$registry->collection('asset')
 				->policy(CoveredAssetPolicy::class)
 				->primaryKey('id')

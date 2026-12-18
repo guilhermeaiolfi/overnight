@@ -17,13 +17,13 @@ final class GraphQLArchitectureGuardTest extends TestCase
 {
 	/** @var list<string> */
 	private const FORBIDDEN_FQCN_FRAGMENTS = [
-		'ON\\DataIntegration\\Behavior\\SoftDeletes',
-		'ON\\DataIntegration\\Behavior\\SoftDeletePermission',
-		'ON\\DataIntegration\\Behavior\\TenantScoped',
-		'ON\\DataIntegration\\Behavior\\Timestamps',
-		'ON\\DataIntegration\\Behavior\\Blameable',
-		'ON\\DataIntegration\\Behavior\\Slug',
-		'ON\\DataIntegration\\Behavior\\Auditable',
+		'ON\\Data\\Behavior\\SoftDeletes',
+		'ON\\Data\\Behavior\\SoftDeletePermission',
+		'ON\\Data\\Behavior\\TenantScoped',
+		'ON\\Data\\Behavior\\Timestamps',
+		'ON\\Data\\Behavior\\Blameable',
+		'ON\\Data\\Behavior\\Slug',
+		'ON\\Data\\Behavior\\Auditable',
 		'ON\\DataIntegration\\Behavior\\FileUpload',
 		'ON\\DataIntegration\\Behavior\\Upload\\',
 		'ON\\Storage\\',

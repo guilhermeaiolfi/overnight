@@ -4,16 +4,15 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Query\Parser;
 
-use ON\Auth\Action;
-use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
-use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\ValueExpressionInterface;
@@ -21,9 +20,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use function ON\Data\Query\x;
-use ON\DataIntegration\OperationContext;
 use ON\RestApi\Error\RestApiError;
-use ON\RestApi\Query\AuthorizedQueryPlan;
 use ON\RestApi\Query\Directus\DirectusFunctionParser;
 use ON\RestApi\Query\Directus\DirectusParameterParser;
 use ON\RestApi\Query\Directus\LiteralLike;
@@ -31,6 +28,7 @@ use ON\RestApi\Query\Directus\ParsedField;
 use ON\RestApi\Query\QueryContext;
 use ON\RestApi\Query\RestConditionTag;
 use Throwable;
+use UnitEnum;
 
 final class DirectusQueryParser implements QueryParserInterface
 {
@@ -48,124 +46,10 @@ final class DirectusQueryParser implements QueryParserInterface
 
 	public function __construct(
 		private readonly DataRuntime $runtime,
+		private readonly ?PolicyResolver $policies = null,
 		private readonly DirectusFunctionParser $functions = new DirectusFunctionParser(),
 		private readonly DirectusParameterParser $parameters = new DirectusParameterParser(),
 	) {
-	}
-
-	/**
-	 * Authorize every referenced collection, relation, field, filter, sort, groupBy,
-	 * and aggregate against PolicyGate and PolicyResolver before building the query.
-	 *
-	 * @param array<string, mixed> $parameters
-	 */
-	public function authorize(
-		OperationContext $rootContext,
-		array $parameters,
-		QueryContext $context,
-		PolicyGate $authorization,
-		PolicyResolver $policies,
-	): AuthorizedQueryPlan {
-		$authorization->authorize($rootContext);
-
-		$collection = $rootContext->collection;
-		$collections = [$collection];
-		$rootReadable = $policies->readableFields($rootContext);
-		$readableScalarsByScope = [
-			'' => array_values(array_intersect($collection->getVisibleFields(), $rootReadable)),
-		];
-		$relationResponseNamesByScope = [];
-		$authorizedScopes = [
-			'' => [$rootContext, $rootReadable],
-		];
-
-		$aliases = $this->parameters->normalizeAliases($parameters['alias'] ?? null);
-		$deep = $this->parameters->objectValue($parameters['deep'] ?? null, 'deep');
-
-		$this->authorizeDeepRelations(
-			$rootContext,
-			$rootReadable,
-			$deep,
-			$aliases,
-			'',
-			$context,
-			$authorization,
-			$policies,
-			$collections,
-			$readableScalarsByScope,
-			$relationResponseNamesByScope,
-			$authorizedScopes,
-		);
-
-		$aggregates = $this->parameters->objectValue($parameters['aggregate'] ?? null, 'aggregate');
-		$groupFields = $this->parameters->parseArrayValue($parameters['groupBy'] ?? null, 'groupBy');
-		$isAggregateRequest = $aggregates !== [] || $groupFields !== [];
-
-		if ($isAggregateRequest) {
-			foreach ($groupFields as $field) {
-				$field = (string) $field;
-				if ($field === '') {
-					continue;
-				}
-				$parsed = $this->functions->parse($field);
-				$this->requireAuthorizedField($collection, $parsed->field, $rootReadable, $rootContext->user);
-			}
-
-			foreach ($aggregates as $fields) {
-				foreach ($this->parameters->parseArrayValue($fields, 'aggregate') as $field) {
-					$field = (string) $field;
-					if ($field === '*') {
-						continue;
-					}
-					$parsed = $this->functions->parse($field);
-					$this->requireAuthorizedField($collection, $parsed->field, $rootReadable, $rootContext->user);
-				}
-			}
-		} else {
-			$fieldPaths = $this->parameters->fieldPaths($parameters['fields'] ?? null) ?? ['*'];
-			$this->authorizeSelection(
-				$rootContext,
-				$rootReadable,
-				$fieldPaths,
-				$aliases,
-				'',
-				$context,
-				$authorization,
-				$policies,
-				$collections,
-				$readableScalarsByScope,
-				$relationResponseNamesByScope,
-				$authorizedScopes,
-			);
-		}
-
-		foreach ($this->parameters->parseArrayValue($parameters['sort'] ?? null, 'sort') as $item) {
-			$item = trim((string) $item);
-			if ($item === '') {
-				continue;
-			}
-			$field = str_starts_with($item, '-') ? substr($item, 1) : $item;
-			$parsed = $this->functions->parse($field);
-			$this->requireAuthorizedField($collection, $parsed->field, $rootReadable, $rootContext->user);
-		}
-
-		$this->authorizeFilter(
-			$rootContext,
-			$rootReadable,
-			$parameters['filter'] ?? null,
-			$aliases,
-			'',
-			$context,
-			1,
-			$authorization,
-			$policies,
-			$collections,
-			$readableScalarsByScope,
-			$relationResponseNamesByScope,
-			$authorizedScopes,
-		);
-
-		return new AuthorizedQueryPlan($collections, $readableScalarsByScope, $relationResponseNamesByScope);
 	}
 
 	public function parse(
@@ -173,9 +57,10 @@ final class DirectusQueryParser implements QueryParserInterface
 		array $parameters,
 		QueryContext $context,
 		?DataRuntime $runtime = null,
-		?AuthorizedQueryPlan $plan = null,
+		?UnitEnum $permission = null,
+		?OperationContext $operation = null,
 	): SelectQuery {
-		$query = ($runtime ?? $this->runtime)->query($collection);
+		$query = ($runtime ?? $this->runtime)->query($collection, permission: $permission);
 
 		$aliases = $this->parameters->normalizeAliases($parameters['alias'] ?? null);
 		$deep = $this->parameters->objectValue($parameters['deep'] ?? null, 'deep');
@@ -189,9 +74,7 @@ final class DirectusQueryParser implements QueryParserInterface
 		} else {
 			$fieldPaths = $this->parameters->fieldPaths($parameters['fields'] ?? null);
 			if ($fieldPaths !== null) {
-				$this->applySelection($query, $fieldPaths, $aliases, $deep, '', $context, $plan);
-			} elseif ($plan !== null) {
-				$this->applySelection($query, ['*'], $aliases, $deep, '', $context, $plan);
+				$this->applySelection($query, $fieldPaths, $aliases, $deep, '', $context, $operation);
 			}
 		}
 
@@ -199,368 +82,27 @@ final class DirectusQueryParser implements QueryParserInterface
 		$sorts = $this->sortExpressions($query, $parameters['sort'] ?? null, 'sort');
 		if (! $isAggregateRequest && $sorts !== []) {
 			$query->orderBy(...$sorts);
+		} elseif ($isAggregateRequest && $sorts !== [] && $operation !== null && $this->policies !== null) {
+			$readable = $this->policies->readableFields($operation);
+			foreach ($this->parameters->parseArrayValue($parameters['sort'] ?? null, 'sort') as $item) {
+				$item = trim((string) $item);
+				if ($item === '') {
+					continue;
+				}
+				$field = str_starts_with($item, '-') ? substr($item, 1) : $item;
+				$parsed = $this->functions->parse($field);
+				if (! in_array($parsed->field, $readable, true)) {
+					throw AccessDeniedException::forUser($operation->user);
+				}
+			}
 		}
 
 		$this->applyFilter($query, $parameters['filter'] ?? null, $aliases, '', $context);
-		$this->applySearch($query, $parameters['search'] ?? null, '', $plan);
+		$this->applySearch($query, $parameters['search'] ?? null, $operation);
 		$this->applyPagination($query, ...$this->pagination($parameters, $context));
 		$context->setMeta($this->parameters->parseArrayValue($parameters['meta'] ?? [], 'meta'));
 
 		return $query;
-	}
-
-	/**
-	 * @param list<string> $nodeReadable
-	 * @param list<string> $fieldPaths
-	 * @param list<CollectionInterface> $collections
-	 * @param array<string, list<string>> $readableScalarsByScope
-	 * @param array<string, list<string>> $relationResponseNamesByScope
-	 * @param array<string, array{OperationContext, list<string>}> $authorizedScopes
-	 */
-	private function authorizeSelection(
-		OperationContext $nodeContext,
-		array $nodeReadable,
-		array $fieldPaths,
-		array $aliases,
-		string $scope,
-		QueryContext $context,
-		PolicyGate $authorization,
-		PolicyResolver $policies,
-		array &$collections,
-		array &$readableScalarsByScope,
-		array &$relationResponseNamesByScope,
-		array &$authorizedScopes,
-	): void {
-		$collection = $nodeContext->collection;
-		$relations = [];
-
-		foreach ($fieldPaths as $path) {
-			if ($path === '' || $path === '*') {
-				continue;
-			}
-
-			[$first, $rest] = array_pad(explode('.', $path, 2), 2, null);
-			if ($rest === null && $collection->hasField($first)) {
-				$this->requireAuthorizedField($collection, $first, $nodeReadable, $nodeContext->user);
-
-				continue;
-			}
-
-			if (! isset($relations[$first])) {
-				$relation = $this->findRelation($collection, $first, $aliases, $scope)
-					?? throw RestApiError::invalidField($first);
-				$relations[$first] = ['definition' => $relation, 'paths' => []];
-			}
-			$relations[$first]['paths'][] = $rest ?? '*';
-		}
-
-		foreach ($relations as $responseName => ['definition' => $relation, 'paths' => $subPaths]) {
-			$this->assertRelationDepth($scope, $context);
-			$childScope = $this->joinScope($scope, $responseName);
-			$relationResponseNamesByScope[$scope] ??= [];
-			if (! in_array($responseName, $relationResponseNamesByScope[$scope], true)) {
-				$relationResponseNamesByScope[$scope][] = $responseName;
-			}
-
-			[$childContext, $childReadable] = $this->authorizeRelation(
-				$nodeContext,
-				$nodeReadable,
-				$relation,
-				$childScope,
-				$authorization,
-				$policies,
-				$collections,
-				$readableScalarsByScope,
-				$authorizedScopes,
-			);
-
-			$this->authorizeSelection(
-				$childContext,
-				$childReadable,
-				$subPaths,
-				$aliases,
-				$childScope,
-				$context,
-				$authorization,
-				$policies,
-				$collections,
-				$readableScalarsByScope,
-				$relationResponseNamesByScope,
-				$authorizedScopes,
-			);
-		}
-	}
-
-	/**
-	 * @param list<string> $nodeReadable
-	 * @param list<CollectionInterface> $collections
-	 * @param array<string, list<string>> $readableScalarsByScope
-	 * @param array<string, list<string>> $relationResponseNamesByScope
-	 * @param array<string, array{OperationContext, list<string>}> $authorizedScopes
-	 */
-	private function authorizeDeepRelations(
-		OperationContext $nodeContext,
-		array $nodeReadable,
-		array $deep,
-		array $aliases,
-		string $scope,
-		QueryContext $context,
-		PolicyGate $authorization,
-		PolicyResolver $policies,
-		array &$collections,
-		array &$readableScalarsByScope,
-		array &$relationResponseNamesByScope,
-		array &$authorizedScopes,
-	): void {
-		$collection = $nodeContext->collection;
-
-		foreach ($deep as $name => $options) {
-			if (! is_string($name)) {
-				throw DirectusParameterParser::invalidParameter('deep', 'must map relation names to options');
-			}
-			if ($scope !== '' && isset(self::DEEP_OPTIONS[$name])) {
-				continue;
-			}
-
-			$this->assertRelationDepth($scope, $context);
-			$path = $this->joinScope($scope, $name);
-			$relation = $this->findRelation($collection, $name, $aliases, $scope)
-				?? throw RestApiError::invalidField($path);
-			$relationOptions = $this->parameters->objectValue($options, $path);
-
-			[$childContext, $childReadable] = $this->authorizeRelation(
-				$nodeContext,
-				$nodeReadable,
-				$relation,
-				$path,
-				$authorization,
-				$policies,
-				$collections,
-				$readableScalarsByScope,
-				$authorizedScopes,
-			);
-
-			if (isset($relationOptions['_filter'])) {
-				$this->authorizeFilter(
-					$childContext,
-					$childReadable,
-					$relationOptions['_filter'],
-					$aliases,
-					$path,
-					$context,
-					1,
-					$authorization,
-					$policies,
-					$collections,
-					$readableScalarsByScope,
-					$relationResponseNamesByScope,
-					$authorizedScopes,
-				);
-			}
-
-			if (isset($relationOptions['_sort'])) {
-				foreach ($this->parameters->parseArrayValue($relationOptions['_sort'], '_sort') as $item) {
-					$item = trim((string) $item);
-					if ($item === '') {
-						continue;
-					}
-					$field = str_starts_with($item, '-') ? substr($item, 1) : $item;
-					$parsed = $this->functions->parse($field);
-					$this->requireAuthorizedField($childContext->collection, $parsed->field, $childReadable, $childContext->user);
-				}
-			}
-
-			$this->authorizeDeepRelations(
-				$childContext,
-				$childReadable,
-				$relationOptions,
-				$aliases,
-				$path,
-				$context,
-				$authorization,
-				$policies,
-				$collections,
-				$readableScalarsByScope,
-				$relationResponseNamesByScope,
-				$authorizedScopes,
-			);
-		}
-	}
-
-	/**
-	 * @param list<string> $nodeReadable
-	 * @param list<CollectionInterface> $collections
-	 * @param array<string, list<string>> $readableScalarsByScope
-	 * @param array<string, list<string>> $relationResponseNamesByScope
-	 * @param array<string, array{OperationContext, list<string>}> $authorizedScopes
-	 */
-	private function authorizeFilter(
-		OperationContext $nodeContext,
-		array $nodeReadable,
-		mixed $filters,
-		array $aliases,
-		string $scope,
-		QueryContext $context,
-		int $depth,
-		PolicyGate $authorization,
-		PolicyResolver $policies,
-		array &$collections,
-		array &$readableScalarsByScope,
-		array &$relationResponseNamesByScope,
-		array &$authorizedScopes,
-	): void {
-		$filters = $this->parameters->objectValue($filters, 'filter');
-		if ($filters === []) {
-			return;
-		}
-		if ($depth > $context->maxFilterDepth) {
-			throw DirectusParameterParser::invalidParameter('filter', 'exceeds the configured nesting depth');
-		}
-
-		$collection = $nodeContext->collection;
-		foreach ($filters as $key => $value) {
-			if (! is_string($key) || ! is_array($value)) {
-				throw DirectusParameterParser::invalidParameter('filter', 'must map field names to filter objects');
-			}
-			if ($key === '_and' || $key === '_or') {
-				foreach ($value as $group) {
-					if (! is_array($group)) {
-						throw DirectusParameterParser::invalidParameter($key, 'must contain filter objects');
-					}
-					$this->authorizeFilter(
-						$nodeContext,
-						$nodeReadable,
-						$group,
-						$aliases,
-						$scope,
-						$context,
-						$depth + 1,
-						$authorization,
-						$policies,
-						$collections,
-						$readableScalarsByScope,
-						$relationResponseNamesByScope,
-						$authorizedScopes,
-					);
-				}
-
-				continue;
-			}
-
-			$relation = $this->findRelation($collection, $key, $aliases, $scope);
-			if ($relation === null && str_contains($key, '.')) {
-				[$key, $nestedKey] = explode('.', $key, 2);
-				$value = [$nestedKey => $value];
-				$relation = $this->findRelation($collection, $key, $aliases, $scope);
-			}
-
-			if ($relation !== null && ! $this->isOperatorArray($value)) {
-				$this->assertRelationDepth($scope, $context);
-				if ($relation instanceof FirstOfManyRelation) {
-					throw DirectusParameterParser::invalidParameter($key, 'does not support filtering by a first-of-many relation');
-				}
-
-				$childScope = $this->joinScope($scope, $key);
-				[$childContext, $childReadable] = $this->authorizeRelation(
-					$nodeContext,
-					$nodeReadable,
-					$relation,
-					$childScope,
-					$authorization,
-					$policies,
-					$collections,
-					$readableScalarsByScope,
-					$authorizedScopes,
-				);
-
-				$this->authorizeFilter(
-					$childContext,
-					$childReadable,
-					$value,
-					$aliases,
-					$childScope,
-					$context,
-					$depth + 1,
-					$authorization,
-					$policies,
-					$collections,
-					$readableScalarsByScope,
-					$relationResponseNamesByScope,
-					$authorizedScopes,
-				);
-
-				continue;
-			}
-
-			$parsed = $this->functions->parse($key);
-			$this->requireAuthorizedField($collection, $parsed->field, $nodeReadable, $nodeContext->user, filter: true);
-		}
-	}
-
-	/**
-	 * @param list<string> $parentReadable
-	 * @param list<CollectionInterface> $collections
-	 * @param array<string, list<string>> $readableScalarsByScope
-	 * @param array<string, array{OperationContext, list<string>}> $authorizedScopes
-	 * @return array{OperationContext, list<string>}
-	 */
-	private function authorizeRelation(
-		OperationContext $parentContext,
-		array $parentReadable,
-		RelationInterface $relation,
-		string $childScope,
-		PolicyGate $authorization,
-		PolicyResolver $policies,
-		array &$collections,
-		array &$readableScalarsByScope,
-		array &$authorizedScopes,
-	): array {
-		if (isset($authorizedScopes[$childScope])) {
-			return $authorizedScopes[$childScope];
-		}
-
-		$relationName = $relation->getName();
-		if (! in_array($relationName, $parentReadable, true)) {
-			throw new AccessDeniedException($parentContext->user);
-		}
-
-		$target = $relation->getCollection();
-		$childContext = new OperationContext(
-			$target,
-			$relation->getCardinality()->isMany() ? Action::List : Action::Get,
-			$parentContext->user,
-			parent: $parentContext,
-			relation: $relationName,
-		);
-		$authorization->authorize($childContext);
-
-		$collections[] = $target;
-		if ($relation instanceof MembershipCollectionsInterface) {
-			foreach ($relation->getMembershipCollections() as $membership) {
-				$collections[] = $membership;
-			}
-		}
-
-		$childReadable = $policies->readableFields($childContext);
-		$readableScalarsByScope[$childScope] = array_values(array_intersect($target->getVisibleFields(), $childReadable));
-
-		return $authorizedScopes[$childScope] = [$childContext, $childReadable];
-	}
-
-	/**
-	 * @param list<string> $readable
-	 */
-	private function requireAuthorizedField(
-		CollectionInterface $collection,
-		string $field,
-		array $readable,
-		mixed $user,
-		bool $filter = false,
-	): void {
-		$this->requireVisibleField($collection, $field, $filter);
-		if (! in_array($field, $readable, true)) {
-			throw new AccessDeniedException($user);
-		}
 	}
 
 	private function applyAggregateQuery(
@@ -619,7 +161,7 @@ final class DirectusQueryParser implements QueryParserInterface
 		array $deep,
 		string $scope,
 		QueryContext $context,
-		?AuthorizedQueryPlan $plan = null,
+		?OperationContext $operation = null,
 	): void {
 		$collection = $source->getCollection();
 		$selectAll = in_array('*', $fieldPaths, true);
@@ -646,31 +188,20 @@ final class DirectusQueryParser implements QueryParserInterface
 			$relations[$first]['paths'][] = $rest ?? '*';
 		}
 
-		if ($plan !== null && ($selectAll || ($source instanceof RelationRef && $fields === []))) {
-			$fields = array_merge($plan->readableScalars($scope), $fields);
-		}
-
 		$fields = array_values(array_unique($fields));
 		if ($source instanceof RelationRef) {
-			if ($fields !== []) {
-				$source->select(...$fields);
-			} elseif ($plan === null) {
+			if ($selectAll && $fields !== []) {
+				$source->select($source->all(), ...$fields);
+			} elseif ($selectAll) {
 				$source->load();
-			} elseif ($collection->hasPrimaryKey()) {
-				// Select PK internally so ORM hydration succeeds; export strips unreadable keys.
-				$source->select(...$collection->getPrimaryKey());
+			} elseif ($fields !== []) {
+				$source->select(...$fields);
 			} else {
 				$source->getSelections()->clearDefault();
 			}
 		} else {
-			if ($plan !== null) {
-				if ($fields !== []) {
-					$source->select(...array_map($source->field(...), $fields));
-				} elseif ($relations !== []) {
-					$source->getSelections()->clear();
-				} else {
-					$source->getSelections()->clearDefault();
-				}
+			if ($selectAll && $fields !== []) {
+				$source->select($source->all(), ...array_map($source->field(...), $fields));
 			} elseif (! $selectAll && $fields !== []) {
 				$source->select(...array_map($source->field(...), $fields));
 			} elseif (! $selectAll && $relations !== []) {
@@ -691,7 +222,7 @@ final class DirectusQueryParser implements QueryParserInterface
 				$deep,
 				$scope,
 				$context,
-				$plan,
+				$operation,
 			);
 		}
 	}
@@ -708,7 +239,7 @@ final class DirectusQueryParser implements QueryParserInterface
 		array $deep,
 		string $scope,
 		QueryContext $context,
-		?AuthorizedQueryPlan $plan = null,
+		?OperationContext $parentOperation = null,
 	): void {
 		$this->assertRelationDepth($scope, $context);
 		$relationName = $relation->getName();
@@ -736,8 +267,18 @@ final class DirectusQueryParser implements QueryParserInterface
 			);
 		}
 
-		$this->applySelection($rel, $subPaths, $aliases, $relationDeep, $childScope, $context, $plan);
-		$this->applyRelationDeep($rel, $relationDeep, $aliases, $childScope, $context, $plan);
+		$childOperation = $parentOperation === null
+			? null
+			: new OperationContext(
+				$relation->getCollection(),
+				$relation->getCardinality()->isMany() ? Action::List : Action::Get,
+				$parentOperation->user,
+				parent: $parentOperation,
+				relation: $relationName,
+			);
+
+		$this->applySelection($rel, $subPaths, $aliases, $relationDeep, $childScope, $context, $childOperation);
+		$this->applyRelationDeep($rel, $relationDeep, $aliases, $childScope, $context, $childOperation);
 	}
 
 	private function applyRelationDeep(
@@ -746,10 +287,10 @@ final class DirectusQueryParser implements QueryParserInterface
 		array $aliases,
 		string $scope,
 		QueryContext $context,
-		?AuthorizedQueryPlan $plan = null,
+		?OperationContext $operation = null,
 	): void {
 		$this->applyFilter($rel, $deep['_filter'] ?? null, $aliases, $scope, $context);
-		$this->applySearch($rel, $deep['_search'] ?? null, $scope, $plan);
+		$this->applySearch($rel, $deep['_search'] ?? null, $operation);
 		$sorts = $this->sortExpressions($rel, $deep['_sort'] ?? null, '_sort');
 		$hasPagination = isset($deep['_limit']) || isset($deep['_offset']) || isset($deep['_page']);
 		$pagination = $hasPagination ? $this->pagination($deep, $context, '_') : null;
@@ -987,8 +528,7 @@ final class DirectusQueryParser implements QueryParserInterface
 	private function applySearch(
 		SelectQuery|RelationRef $source,
 		mixed $search,
-		string $scope = '',
-		?AuthorizedQueryPlan $plan = null,
+		?OperationContext $operation = null,
 	): void {
 		if ($search === null || $search === '') {
 			return;
@@ -996,14 +536,15 @@ final class DirectusQueryParser implements QueryParserInterface
 
 		$term = $this->parameters->scalarValue($search, 'search');
 		$stringFields = $this->getStringFields($source->getCollection());
-		if ($plan !== null) {
-			$stringFields = array_values(array_intersect($stringFields, $plan->readableScalars($scope)));
+		if ($operation !== null && $this->policies !== null) {
+			$stringFields = array_values(array_intersect($stringFields, $this->policies->readableFields($operation)));
+			if ($stringFields === []) {
+				$source->whereTagged(RestConditionTag::SEARCH, x()->eq(x()->literal(1), 0));
+
+				return;
+			}
 		}
 		if ($stringFields === []) {
-			if ($plan !== null) {
-				$source->whereTagged(RestConditionTag::SEARCH, x()->eq(x()->literal(1), 0));
-			}
-
 			return;
 		}
 

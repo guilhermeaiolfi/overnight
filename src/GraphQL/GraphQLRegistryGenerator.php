@@ -14,18 +14,18 @@ use GraphQL\Type\Definition\Type;
 use GraphQL\Type\Schema;
 use InvalidArgumentException;
 use LogicException;
-use ON\Auth\Action;
-use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeKind;
-use ON\DataIntegration\BehaviorResolver;
-use ON\DataIntegration\OperationContext;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
 use ON\GraphQL\Error\GraphQLUserError;
 use ON\GraphQL\Resolver\GraphQLResolverInterface;
 use ON\GraphQL\Resolver\NestedCreateRelations;
@@ -935,14 +935,14 @@ class GraphQLRegistryGenerator
 
 		$readable = $this->policies->readableFields($parentContext);
 		if (! in_array($fieldName, $readable, true)) {
-			throw GraphQLUserError::fromAccessDenied(new AccessDeniedException($parentContext->user));
+			throw GraphQLUserError::fromAccessDenied(AccessDeniedException::forUser($parentContext->user));
 		}
 	}
 
 	private function authorizeOperation(OperationContext $operation): void
 	{
 		if ($this->authorization === null) {
-			throw GraphQLUserError::fromAccessDenied(new AccessDeniedException($operation->user));
+			throw GraphQLUserError::fromAccessDenied(AccessDeniedException::forUser($operation->user));
 		}
 
 		try {

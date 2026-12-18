@@ -14,11 +14,11 @@ use GraphQL\Type\Definition\ObjectType;
 use GraphQL\Type\Definition\ScalarType;
 use GraphQL\Type\Definition\Type;
 use InvalidArgumentException;
-use ON\Auth\AbstractPolicy;
-use ON\Auth\AllowAllPolicy;
 use ON\Auth\User\StandardUser;
-use ON\DataIntegration\Definition\Registry;
-use ON\DataIntegration\OperationContext;
+use ON\Data\Definition\Definitions;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\AbstractPolicy;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\Extension\AbstractExtension;
 use ON\GraphQL\GraphQLExtension;
 use ON\GraphQL\GraphQLOverrides;
@@ -41,7 +41,7 @@ final class GraphQLOverridesTest extends TestCase
 
 	public function testBuiltInTypeNamesAndWrappersResolveCleanly(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$registry->collection('item')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -53,7 +53,7 @@ final class GraphQLOverridesTest extends TestCase
 			->field('file', 'string')->nullable(true)->metadata('gql::inputType', 'Upload')->end()
 			->end();
 
-		$schema = (new GraphQLRegistryGenerator($registry))->generate();
+		$schema = (new GraphQLRegistryGenerator($registry->build()))->generate();
 		$schema->assertValid();
 
 		$itemType = $schema->getType('Item');
@@ -86,7 +86,7 @@ final class GraphQLOverridesTest extends TestCase
 			return new TestEmailScalarType();
 		});
 
-		$registry = new Registry();
+		$registry = new Definitions();
 		$registry->collection('contact')
 			->primaryKey('id')
 			->field('id', 'int')->end()
@@ -130,7 +130,7 @@ final class GraphQLOverridesTest extends TestCase
 	#[RequiresPhpExtension('pdo_sqlite')]
 	public function testFieldResolverOverridePreservesSignatureAndReadableFieldPolicy(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$registry->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -169,12 +169,11 @@ final class GraphQLOverridesTest extends TestCase
 			},
 		]);
 
-		$container = $this->createTestContainer([$policy::class => $policy]);
 		$registry->collection('user')->policy($policy::class);
-		$registry->compile($container);
+		$built = $this->buildRegistry($registry, services: [$policy::class => $policy], allowAllByDefault: false);
 
 		$schema = $this->createGenerator(
-			$registry,
+			$built,
 			$db,
 			services: [$policy::class => $policy],
 			allowAllByDefault: false,
@@ -201,54 +200,54 @@ final class GraphQLOverridesTest extends TestCase
 	public function testMissingOverrideIdentifiersFailClearly(): void
 	{
 		$cases = [
-			'missing gql::type' => static function (Registry $registry): void {
+			'missing gql::type' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('email', 'string')->metadata('gql::type', 'EmailType!')->end();
 			},
-			'missing gql::inputType' => static function (Registry $registry): void {
+			'missing gql::inputType' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('email', 'string')->metadata('gql::inputType', 'UnknownInput')->end();
 			},
-			'missing field gql::resolver' => static function (Registry $registry): void {
+			'missing field gql::resolver' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('name', 'string')->metadata('gql::resolver', 'user.missing_field')->end();
 			},
-			'missing relation gql::resolver' => static function (Registry $registry): void {
-				$registry->collection('post')->primaryKey('id')->field('id', 'int')->end();
+			'missing relation gql::resolver' => static function (Definitions $registry): void {
+				$registry->collection('post')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end();
 				$registry->collection('user')->primaryKey('id')->field('id', 'int')->end()
-					->hasMany('posts', 'post')->metadata('gql::resolver', 'user.missing_posts')->end();
+					->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->metadata('gql::resolver', 'user.missing_posts')->end();
 			},
-			'missing findAll resolver' => static function (Registry $registry): void {
+			'missing findAll resolver' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')->field('id', 'int')->end()
 					->metadata('gql::resolver::findAll', 'user.missing_findAll');
 			},
-			'missing findById resolver' => static function (Registry $registry): void {
+			'missing findById resolver' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')->field('id', 'int')->end()
 					->metadata('gql::resolver::findById', 'user.missing_findById');
 			},
-			'missing create resolver' => static function (Registry $registry): void {
+			'missing create resolver' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')->field('id', 'int')->end()
 					->metadata('gql::resolver::create', 'user.missing_create');
 			},
-			'missing update resolver' => static function (Registry $registry): void {
+			'missing update resolver' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')->field('id', 'int')->end()
 					->metadata('gql::resolver::update', 'user.missing_update');
 			},
-			'missing delete resolver' => static function (Registry $registry): void {
+			'missing delete resolver' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')->field('id', 'int')->end()
 					->metadata('gql::resolver::delete', 'user.missing_delete');
 			},
 		];
 
 		foreach ($cases as $label => $define) {
-			$registry = new Registry();
+			$registry = new Definitions();
 			$define($registry);
 
 			try {
-				(new GraphQLRegistryGenerator($registry))->generate();
+				(new GraphQLRegistryGenerator($registry->build()))->generate();
 				$this->fail("Expected InvalidArgumentException for {$label}.");
 			} catch (InvalidArgumentException $exception) {
 				$this->assertStringContainsString('Unknown GraphQL', $exception->getMessage(), $label);
@@ -259,38 +258,38 @@ final class GraphQLOverridesTest extends TestCase
 	public function testInvalidPlainMetadataOverrideValuesAreRejected(): void
 	{
 		$cases = [
-			'int in gql::type' => static function (Registry $registry): void {
+			'int in gql::type' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('email', 'string')->metadata('gql::type', 42)->end();
 			},
-			'array in gql::inputType' => static function (Registry $registry): void {
+			'array in gql::inputType' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('email', 'string')->metadata('gql::inputType', ['ID'])->end();
 			},
-			'bool in field gql::resolver' => static function (Registry $registry): void {
+			'bool in field gql::resolver' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('name', 'string')->metadata('gql::resolver', true)->end();
 			},
-			'empty string in gql::type' => static function (Registry $registry): void {
+			'empty string in gql::type' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('email', 'string')->metadata('gql::type', '')->end();
 			},
-			'whitespace padded string in gql::resolver::create' => static function (Registry $registry): void {
+			'whitespace padded string in gql::resolver::create' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')->field('id', 'int')->end()
 					->metadata('gql::resolver::create', ' user.create ');
 			},
 		];
 
 		foreach ($cases as $label => $define) {
-			$registry = new Registry();
+			$registry = new Definitions();
 			$define($registry);
 
 			try {
-				(new GraphQLRegistryGenerator($registry))->generate();
+				(new GraphQLRegistryGenerator($registry->build()))->generate();
 				$this->fail("Expected InvalidArgumentException for {$label}.");
 			} catch (InvalidArgumentException $exception) {
 				$this->assertStringContainsString('must be a non-empty string override identifier', $exception->getMessage(), $label);
@@ -308,47 +307,47 @@ final class GraphQLOverridesTest extends TestCase
 		};
 
 		$cases = [
-			'closure in gql::type' => static function (Registry $registry): void {
+			'closure in gql::type' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('email', 'string')->metadata('gql::type', static fn (): Type => Type::string())->end();
 			},
-			'Type object in gql::type' => static function (Registry $registry): void {
+			'Type object in gql::type' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('email', 'string')->metadata('gql::type', Type::string())->end();
 			},
-			'Type object in gql::inputType' => static function (Registry $registry): void {
+			'Type object in gql::inputType' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('email', 'string')->metadata('gql::inputType', Type::id())->end();
 			},
-			'closure in field gql::resolver' => static function (Registry $registry): void {
+			'closure in field gql::resolver' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')
 					->field('id', 'int')->end()
 					->field('name', 'string')->metadata('gql::resolver', static fn (): string => 'x')->end();
 			},
-			'closure in relation gql::resolver' => static function (Registry $registry): void {
-				$registry->collection('post')->primaryKey('id')->field('id', 'int')->end();
+			'closure in relation gql::resolver' => static function (Definitions $registry): void {
+				$registry->collection('post')->primaryKey('id')->field('id', 'int')->end()->field('user_id', 'int')->end();
 				$registry->collection('user')->primaryKey('id')->field('id', 'int')->end()
-					->hasMany('posts', 'post')->metadata('gql::resolver', static fn (): array => [])->end();
+					->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->metadata('gql::resolver', static fn (): array => [])->end();
 			},
-			'closure in collection gql::resolver::findAll' => static function (Registry $registry): void {
+			'closure in collection gql::resolver::findAll' => static function (Definitions $registry): void {
 				$registry->collection('user')->primaryKey('id')->field('id', 'int')->end()
 					->metadata('gql::resolver::findAll', static fn (): array => ['items' => [], 'totalCount' => 0]);
 			},
-			'invokable object in gql::resolver::findAll' => static function (Registry $registry) use ($invokable): void {
+			'invokable object in gql::resolver::findAll' => static function (Definitions $registry) use ($invokable): void {
 				$registry->collection('user')->primaryKey('id')->field('id', 'int')->end()
 					->metadata('gql::resolver::findAll', $invokable);
 			},
 		];
 
 		foreach ($cases as $label => $define) {
-			$registry = new Registry();
+			$registry = new Definitions();
 
 			try {
 				$define($registry);
-				(new GraphQLRegistryGenerator($registry))->generate();
+				(new GraphQLRegistryGenerator($registry->build()))->generate();
 				$this->fail("Expected InvalidArgumentException for {$label}.");
 			} catch (InvalidArgumentException) {
 				$this->addToAssertionCount(1);
@@ -358,7 +357,7 @@ final class GraphQLOverridesTest extends TestCase
 
 	public function testArbitraryPhpFunctionStringsInMetadataAreNeverExecuted(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$registry->collection('user')->primaryKey('id')
 			->field('id', 'int')->end()
 			->metadata('gql::resolver::findAll', 'strtoupper')
@@ -366,31 +365,31 @@ final class GraphQLOverridesTest extends TestCase
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage("Unknown GraphQL resolver override 'strtoupper'");
-		(new GraphQLRegistryGenerator($registry))->generate();
+		(new GraphQLRegistryGenerator($registry->build()))->generate();
 	}
 
 	public function testArbitraryPhpFunctionStringsInTypeMetadataAreNeverExecuted(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$registry->collection('user')->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('name', 'string')->metadata('gql::type', 'strtoupper')->end();
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage("Unknown GraphQL type override 'strtoupper'");
-		(new GraphQLRegistryGenerator($registry))->generate();
+		(new GraphQLRegistryGenerator($registry->build()))->generate();
 	}
 
 	public function testInvalidGraphQLTypeSyntaxFailsClearly(): void
 	{
 		foreach (['!', '[]', 'String!!', '[String'] as $syntax) {
-			$registry = new Registry();
+			$registry = new Definitions();
 			$registry->collection('user')->primaryKey('id')
 				->field('id', 'int')->end()
 				->field('name', 'string')->metadata('gql::type', $syntax)->end();
 
 			try {
-				(new GraphQLRegistryGenerator($registry))->generate();
+				(new GraphQLRegistryGenerator($registry->build()))->generate();
 				$this->fail("Expected InvalidArgumentException for '{$syntax}'.");
 			} catch (InvalidArgumentException $exception) {
 				$this->assertStringContainsString($syntax, $exception->getMessage());
@@ -400,11 +399,12 @@ final class GraphQLOverridesTest extends TestCase
 
 	public function testOverridesAreScopedPerGeneratorWithNoGlobalState(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')->primaryKey('id')
+		$definitions = new Definitions();
+		$definitions->collection('user')->primaryKey('id')
 			->field('id', 'int')->end()
 			->metadata('gql::resolver::findAll', 'user.findAll')
 			->end();
+		$registry = $definitions->build();
 
 		$first = (new GraphQLRegistryGenerator($registry))
 			->registerResolver('user.findAll', static fn (): array => ['items' => [], 'totalCount' => 0]);
@@ -418,12 +418,12 @@ final class GraphQLOverridesTest extends TestCase
 
 	public function testObjectTypeCannotBeUsedAsMutationInput(): void
 	{
-		$registry = new Registry();
+		$registry = new Definitions();
 		$registry->collection('post')->primaryKey('id')
 			->field('id', 'int')->end()
 			->field('author', 'string')->metadata('gql::inputType', 'Author')->end();
 
-		$generator = new GraphQLRegistryGenerator($registry);
+		$generator = new GraphQLRegistryGenerator($registry->build());
 		$generator->registerType('Author', new ObjectType([
 			'name' => 'Author',
 			'fields' => ['name' => Type::string()],
@@ -454,7 +454,7 @@ final class GraphQLOverridesTest extends TestCase
 				'resolvers' => [
 					'user.findAll' => TestUserFindAllResolver::class,
 				],
-			])->withCollections(static function (Registry $registry): void {
+			])->withCollections(static function (Definitions $registry): void {
 				$registry->collection('user')
 					->policy(AllowAllPolicy::class)
 					->primaryKey('id')
@@ -486,7 +486,7 @@ final class GraphQLOverridesTest extends TestCase
 		$this->bootApp(static function (TestApplicationBuilder $builder) use ($overrides): void {
 			$builder->with(GraphQLPreset::class)
 				->fake(GraphQLOverrides::class, $overrides)
-				->withCollections(static function (Registry $registry): void {
+				->withCollections(static function (Definitions $registry): void {
 					$registry->collection('user')
 						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
@@ -510,7 +510,7 @@ final class GraphQLOverridesTest extends TestCase
 		$this->bootApp(static function (TestApplicationBuilder $builder): void {
 			$builder->with(GraphQLPreset::class)
 				->withExtension(TestGraphQLOverrideRegistrarExtension::class)
-				->withCollections(static function (Registry $registry): void {
+				->withCollections(static function (Definitions $registry): void {
 					$registry->collection('user')
 						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
@@ -537,7 +537,7 @@ final class GraphQLOverridesTest extends TestCase
 					'resolvers' => [
 						'user.findAll' => 'strtoupper',
 					],
-				])->withData()->withCollections(static function (Registry $registry): void {
+				])->withData()->withCollections(static function (Definitions $registry): void {
 					$registry->collection('user')
 						->policy(AllowAllPolicy::class)
 						->primaryKey('id')

@@ -10,7 +10,7 @@ use ON\Application;
 use ON\Container\ContainerConfig;
 use ON\Container\ContainerExtension;
 use ON\Container\Init\Event\ContainerConfigureEvent;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\FS\PathRegistry;
 use ON\Init\Init;
 use ON\RateLimit\InMemoryRateLimiter;
@@ -33,8 +33,8 @@ final class SchemaAddonTest extends TestCase
 
 	public function testSchemaIncludesValidationRulesAndMessages(): void
 	{
-		$registry = new Registry();
-		$registry->collection('user')
+		$definitions = new Definitions();
+		$definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->end()
 			->field('name', 'string')->type('string')->nullable(true)
@@ -43,6 +43,7 @@ final class SchemaAddonTest extends TestCase
 				])
 				->end()
 			->end();
+		$registry = $this->buildRegistry($definitions);
 
 		$addon = new SchemaAddon($registry);
 		$addon->register(['basePath' => '/items']);
@@ -79,18 +80,19 @@ final class SchemaAddonTest extends TestCase
 
 	public function testSchemaHandlesMountedAndFullPathsAndKeepsHiddenDefinitionsPrivate(): void
 	{
-		$registry = new Registry();
-		$registry->collection('note')
+		$definitions = new Definitions();
+		$definitions->collection('note')
 			->primaryKey('id')
 			->field('id', 'primary')->end()
 			->field('draft', 'string')->hidden(true)->end()
 			->hasMany('notes', 'private_note')->innerKey('id')->outerKey('note_id')->end()
 			->end();
-		$registry->collection('private_note')->hidden(true)
+		$definitions->collection('private_note')->hidden(true)
 			->primaryKey('id')
 			->field('id', 'primary')->end()
 			->field('note_id', 'int')->end()
 			->end();
+		$registry = $this->buildRegistry($definitions);
 
 		$addon = new SchemaAddon($registry);
 		$addon->register(['apiEndpointPath' => '/api/items']);

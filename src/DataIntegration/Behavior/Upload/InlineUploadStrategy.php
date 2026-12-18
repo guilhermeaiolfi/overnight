@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\DataIntegration\Behavior\Upload;
 
 use InvalidArgumentException;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
@@ -37,7 +38,7 @@ class InlineUploadStrategy extends AbstractUploadStrategy
 	) {
 	}
 
-	public function define(CollectionInterface $collection, UploadFieldOptions $options): void
+	public function define(Collection $collection, UploadFieldOptions $options): void
 	{
 		$metadata = $this->normalizeMetadata($options);
 		parent::define($collection, $options);

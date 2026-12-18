@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace ON\RestApi\Action\Directus;
 
 use InvalidArgumentException;
-use ON\Auth\Action;
-use ON\Auth\Exception\AccessDeniedException;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\Representation\PhpRepresentation;
-use ON\DataIntegration\BehaviorResolver;
+use ON\Data\Operation\Action;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\RestApi\Action\RestActionInterface;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Support\PrimaryKey;
@@ -50,7 +50,7 @@ final class PerformAction implements RestActionInterface
 
 		$collection = $this->getCollectionOrThrow($this->registry, (string) ($params['collection'] ?? ''));
 		$user = $this->identity->resolve($options);
-		$operation = $this->behaviors->operationFor($collection, $permission) ?? throw new AccessDeniedException($user);
+		$operation = $this->behaviors->operationFor($collection, $permission) ?? throw AccessDeniedException::forUser($user);
 		$output = (string) $options['output'];
 
 		if ($operation === Action::List) {

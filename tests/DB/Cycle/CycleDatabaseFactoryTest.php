@@ -11,6 +11,7 @@ use FilesystemIterator;
 use ON\Application;
 use ON\Config\ConfigExtension;
 use ON\Container\ContainerExtension;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
@@ -71,12 +72,13 @@ final class CycleDatabaseFactoryTest extends TestCase
 		]);
 
 		$dbCfg = $this->createSqliteDbConfig('analytics');
-		$registry = new Registry();
-		$registry->collection('metric')
+		$definitions = new Definitions();
+		$definitions->collection('metric')
 			->primaryKey('id')
 			->field('id', 'primary')->autoIncrement(true)->end()
 			->field('label', 'string')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$factory = new CycleDatabaseFactory($app, $app->ext('container')->getContainer());
 		$db = $factory($dbCfg, $registry, 'analytics');
@@ -96,7 +98,7 @@ final class CycleDatabaseFactoryTest extends TestCase
 		$this->assertInstanceOf(CycleDatabase::class, $db);
 
 		// Second call with empty registry loads directly from the PHP schema cache
-		$warmDb = $factory($dbCfg, new Registry(), 'analytics');
+		$warmDb = $factory($dbCfg, (new Definitions())->build(), 'analytics');
 		$this->assertTrue($warmDb->getResource()->getSchema()->defines('metric'));
 	}
 
@@ -112,11 +114,12 @@ final class CycleDatabaseFactoryTest extends TestCase
 
 		$dbName = '../evil/db';
 		$dbCfg = $this->createSqliteDbConfig($dbName);
-		$registry = new Registry();
-		$registry->collection('item')
+		$definitions = new Definitions();
+		$definitions->collection('item')
 			->primaryKey('id')
 			->field('id', 'primary')->autoIncrement(true)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$factory = new CycleDatabaseFactory($app);
 		$factory($dbCfg, $registry, $dbName);
@@ -138,10 +141,12 @@ final class CycleDatabaseFactoryTest extends TestCase
 		]);
 		$config = $this->createSqliteDbConfig('analytics');
 		$config->set('databases.reporting', $config->getDatabase('analytics'));
-		$analytics = new Registry();
-		$analytics->collection('metric')->primaryKey('id')->field('id', 'primary')->end()->end();
-		$reporting = new Registry();
-		$reporting->collection('report')->primaryKey('id')->field('id', 'primary')->end()->end();
+		$analyticsDefinitions = new Definitions();
+		$analyticsDefinitions->collection('metric')->primaryKey('id')->field('id', 'primary')->end()->end();
+		$analytics = $analyticsDefinitions->build();
+		$reportingDefinitions = new Definitions();
+		$reportingDefinitions->collection('report')->primaryKey('id')->field('id', 'primary')->end()->end();
+		$reporting = $reportingDefinitions->build();
 		$factory = new class ($app) extends CycleDatabaseFactory {
 			protected function compileSchema(Registry $registry, $dbal): array
 			{
@@ -158,8 +163,8 @@ final class CycleDatabaseFactoryTest extends TestCase
 		$factory($config, $reporting, 'reporting');
 		$firstCall->resume();
 
-		$this->assertTrue($factory($config, new Registry(), 'analytics')->getResource()->getSchema()->defines('metric'));
-		$this->assertTrue($factory($config, new Registry(), 'reporting')->getResource()->getSchema()->defines('report'));
+		$this->assertTrue($factory($config, (new Definitions())->build(), 'analytics')->getResource()->getSchema()->defines('metric'));
+		$this->assertTrue($factory($config, (new Definitions())->build(), 'reporting')->getResource()->getSchema()->defines('report'));
 	}
 
 	public function testPassesContainerConversionGatewayToCycleRegistryGenerator(): void
@@ -180,12 +185,13 @@ final class CycleDatabaseFactoryTest extends TestCase
 		$container->set(ConversionGateway::class, $gateway);
 
 		$dbCfg = $this->createSqliteDbConfig('custom_gateway');
-		$registry = new Registry();
-		$registry->collection('note')
+		$definitions = new Definitions();
+		$definitions->collection('note')
 			->primaryKey('id')
 			->field('id', 'primary')->autoIncrement(true)->end()
 			->field('body', 'custom_cycle_text')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$factory = new CycleDatabaseFactory($app, $container);
 		$db = $factory($dbCfg, $registry, 'custom_gateway');

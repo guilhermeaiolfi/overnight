@@ -6,27 +6,37 @@ namespace Tests\ON\DataIntegration;
 
 use Closure;
 use InvalidArgumentException;
-use ON\Auth\AbstractPolicy;
-use ON\Auth\Action;
-use ON\Auth\AllowAllPolicy;
-use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PolicyGate;
 use ON\Auth\User\StandardUser;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\BehaviorResolver;
+use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\QueryScopePlanner;
 use ON\Data\ORM\Exception\PersistenceException;
 use ON\Data\ORM\Persistence\FlushDraft;
+use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
+use ON\Data\Policy\AbstractPolicy;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\FieldSourceInterface;
+use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
+use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use ON\DataIntegration\Behavior;
+use ON\Data\Support\ServiceResolverInterface;
+use ON\DataIntegration\Container\ContainerServiceResolver;
+use ON\DataIntegration\ExecutedWriteValidator;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
-use ON\DataIntegration\OperationContext;
-use ON\DataIntegration\QueryScopePlanner;
-use ON\DataIntegration\RepositoryManager;
 use ON\Extension\AbstractExtension;
 use ON\Init\Attribute\On;
 use ON\Testing\TestApplicationBuilder;
@@ -34,16 +44,20 @@ use ON\Testing\TestCase;
 use ON\Validation\ValidationFailedException;
 use PDO;
 
-final class RepositoryManagerTest extends TestCase
+final class DataRuntimeAuthorizationTest extends TestCase
 {
-	private RepositoryManager $repository;
+	private DataRuntime $runtime;
+	private Registry $registry;
+	private ExecutedWriteValidator $validator;
 	private StandardUser $user;
 
 	protected function setUp(): void
 	{
-		$this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
-			->withSqlite()->withExtension(RepositoryDefinitions::class));
-		$this->repository = $this->service(RepositoryManager::class);
+		$app = $this->bootApp(static fn (TestApplicationBuilder $builder) => $builder
+			->withSqlite()->withExtension(AuthorizationDefinitions::class));
+		$this->runtime = $app->dataRuntime();
+		$this->registry = $app->registry();
+		$this->validator = $app->service(ExecutedWriteValidator::class);
 		$this->user = new StandardUser(['id' => 7]);
 	}
 
@@ -56,38 +70,42 @@ final class RepositoryManagerTest extends TestCase
 		$this->assertSame([
 			['id' => 1, 'title' => 'shown', 'comments' => [['title' => 'public']]],
 			['id' => 4, 'title' => 'empty', 'comments' => []],
-		], $this->repository->list('posts', ['*', 'comments' => ['*']], $this->user));
-		$this->assertNull($this->repository->get('posts', 2, user: $this->user));
-		$this->assertSame(['comments' => [['title' => 'public']]], $this->repository->get('posts', 1, ['comments'], $this->user));
+		], $this->listRows('posts', ['*', 'comments' => ['*']], $this->user));
+		$this->assertNull($this->getRow('posts', 2, user: $this->user));
+		$this->assertSame(['comments' => [['title' => 'public']]], $this->getRow('posts', 1, ['comments'], $this->user));
 
-		$posts = $this->testApp()->registry()->getCollection('posts');
-		$scopes = $this->service(QueryScopePlanner::class)->plan(ScopeSet::empty(), [$posts], $this->user);
-		$this->assertSame(['scope.active', 'policy.owner'], array_column($scopes->forCollection($posts), 'name'));
-		$this->assertSame(['policy.owner'], array_column((new ScopeContext($scopes))->without('*')->activeFor($posts), 'name'));
+		$posts = $this->registry->getCollection('posts');
+		$planner = new QueryScopePlanner(
+			$this->service(BehaviorResolver::class),
+			new PolicyResolver(new ContainerServiceResolver($this->testApp()->container())),
+		);
+		$scopes = $planner->plan(ScopeSet::empty(), [$posts], $this->user);
+		$this->assertSame(['scope.active', 'policy.owner'], array_column($scopes->getScopes()->forCollection($posts), 'name'));
+		$this->assertSame(['policy.owner'], array_column($scopes->without('*')->activeFor($posts), 'name'));
 	}
 
 	public function testDeniedActionsFieldsAndUncoveredRelations(): void
 	{
-		$this->assertDenied(fn () => $this->repository->list('unconfigured'), 401);
-		$this->assertDenied(fn () => $this->repository->list('posts'), 401);
-		$this->assertDenied(fn () => $this->repository->list('comments', user: $this->user));
-		$this->assertDenied(fn () => $this->repository->get('posts', 1, ['owner'], $this->user));
-		$this->assertDenied(fn () => $this->repository->list('posts', ['comments' => ['owner']], $this->user));
-		$this->assertDenied(fn () => $this->repository->list('posts', ['otherComments'], $this->user));
-		$this->assertDenied(fn () => $this->repository->create('posts', ['owner' => 8], $this->user));
-		$this->assertDenied(fn () => $this->repository->create('posts', ['comments' => [['owner' => 8]]], $this->user));
-		$this->assertDenied(fn () => $this->repository->create('posts', ['otherComments' => [['title' => 'x']]], $this->user));
+		$this->assertDenied(fn () => $this->listRows('unconfigured'), guest: true);
+		$this->assertDenied(fn () => $this->listRows('posts'), guest: true);
+		$this->assertDenied(fn () => $this->listRows('comments', user: $this->user));
+		$this->assertDenied(fn () => $this->getRow('posts', 1, ['owner'], $this->user));
+		$this->assertDenied(fn () => $this->listRows('posts', ['comments' => ['owner']], $this->user));
+		$this->assertDenied(fn () => $this->listRows('posts', ['otherComments'], $this->user));
+		$this->assertDenied(fn () => $this->createRow('posts', ['owner' => 8], $this->user));
+		$this->assertDenied(fn () => $this->createRow('posts', ['comments' => [['owner' => 8]]], $this->user));
+		$this->assertDenied(fn () => $this->createRow('posts', ['otherComments' => [['title' => 'x']]], $this->user));
 
-		$this->assertSame([], $this->repository->list('open'));
+		$this->assertSame([], $this->listRows('open'));
 	}
 
 	public function testBehaviorCanRequireItsOwnPermissionWithoutExtendingCoreActions(): void
 	{
-		$authorization = $this->service(PolicyGate::class);
-		$posts = $this->testApp()->registry()->getCollection('posts');
+		$authorization = new PolicyGate(new PolicyResolver(new ContainerServiceResolver($this->testApp()->container())));
+		$posts = $this->registry->getCollection('posts');
 		$other = new StandardUser(['id' => 8]);
 		$this->assertTrue($authorization->can(new OperationContext($posts, Action::Create, $other)));
-		$this->assertDenied(fn () => $this->repository->create('posts', ['title' => 'Blocked'], $other));
+		$this->assertDenied(fn () => $this->createRow('posts', ['title' => 'Blocked'], $other));
 		$this->assertFalse($authorization->can(OperationContext::permission($posts, PublishingPermission::Delete, $this->user)));
 
 		try {
@@ -96,7 +114,7 @@ final class RepositoryManagerTest extends TestCase
 		} catch (InvalidArgumentException) {
 		}
 
-		$this->repository->create('posts', ['title' => 'Allowed'], $this->user);
+		$this->createRow('posts', ['title' => 'Allowed'], $this->user);
 		$this->assertSame(['Allowed'], $this->testApp()->pdo()->query('SELECT title FROM posts')->fetchAll(PDO::FETCH_COLUMN));
 	}
 
@@ -108,27 +126,28 @@ final class RepositoryManagerTest extends TestCase
 		$pdo->exec("INSERT INTO membership (post_id, open_id, active, owner) VALUES (1, 1, 1, 7), (1, 2, 0, 7)");
 		$this->assertSame(
 			[['items' => [['title' => 'first']]]],
-			$this->repository->list('posts', ['items' => ['title']], $this->user)
+			$this->listRows('posts', ['items' => ['title']], $this->user)
 		);
 		$this->assertSame(
 			[['post' => ['title' => 'shown']], ['post' => null]],
-			$this->repository->list('open', ['post' => ['title']], $this->user)
+			$this->listRows('open', ['post' => ['title']], $this->user)
 		);
 	}
 
 	public function testWildcardWithNoReadableScalarsDoesNotExposeDefaultFields(): void
 	{
 		$this->testApp()->pdo()->exec("INSERT INTO restricted (title) VALUES ('secret')");
-		$this->assertSame([[]], $this->repository->list('restricted'));
-		$this->assertDenied(fn () => $this->repository->list('restricted', ['id']), 401);
+		$this->assertSame([[]], $this->listRows('restricted'));
+		$this->assertDenied(fn () => $this->listRows('restricted', ['id']), guest: true);
 	}
 
 	public function testStandaloneCreateAndRelationOnlyPatchPersist(): void
 	{
-		$result = $this->repository->create('posts', ['title' => 'Root'], $this->user);
+		$result = $this->createRow('posts', ['title' => 'Root'], $this->user);
 		$key = $result->getExecutedWrites()[0]->getKey();
-		$this->repository->update('posts', $key, ['comments' => [['title' => 'New']]], $this->user);
-		$this->assertSame(['comments' => [['title' => 'New']]], $this->repository->get('posts', $key, ['comments'], $this->user));
+		$this->assertNotNull($key);
+		$this->updateRow('posts', $key->getValue(), ['comments' => [['title' => 'New']]], $this->user);
+		$this->assertSame(['comments' => [['title' => 'New']]], $this->getRow('posts', $key->getValue(), ['comments'], $this->user));
 	}
 
 	public function testFlushRefusesAnOuterTransactionWithoutDisturbingCallerWork(): void
@@ -138,12 +157,12 @@ final class RepositoryManagerTest extends TestCase
 		$pdo->exec("INSERT INTO posts (title, owner, active) VALUES ('caller', 7, 1)");
 
 		try {
-			$this->repository->create('posts', ['title' => 'nested'], $this->user);
+			$this->createRow('posts', ['title' => 'nested'], $this->user);
 			$this->fail('Expected an active transaction to reject the flush.');
 		} catch (PersistenceException $error) {
 			$this->assertStringContainsString('outermost', $error->getMessage());
 			$this->assertTrue($pdo->inTransaction());
-			$this->assertSame([['title' => 'caller']], $this->repository->list('posts', ['title'], $this->user));
+			$this->assertSame([['title' => 'caller']], $this->listRows('posts', ['title'], $this->user));
 		} finally {
 			$pdo->rollBack();
 		}
@@ -151,7 +170,7 @@ final class RepositoryManagerTest extends TestCase
 
 	public function testGraphIsTransformedAndExecutedInOneFlushInsideMiddleware(): void
 	{
-		$result = $this->repository->create('posts', [
+		$result = $this->createRow('posts', [
 			'title' => 'Hello',
 			'comments' => [['title' => 'Reply']],
 		], $this->user);
@@ -160,14 +179,14 @@ final class RepositoryManagerTest extends TestCase
 		$this->assertSame(['outer in', 'inner in', 'posts', 'comments', 'inner out', 'outer out'], $this->service(HookLog::class)->calls);
 		$this->assertSame(
 			['id' => 1, 'title' => 'Hello', 'comments' => [['title' => 'Reply']]],
-			$this->repository->get('posts', 1, ['*', 'comments'], $this->user)
+			$this->getRow('posts', 1, ['*', 'comments'], $this->user)
 		);
 	}
 
 	public function testGeneratedChildIdentityValidationRollsBackTheEntireGraph(): void
 	{
 		try {
-			$this->repository->create('posts', [
+			$this->createRow('posts', [
 				'title' => 'Hello',
 				'comments' => [['title' => 'First'], ['title' => 'Second']],
 			], $this->user);
@@ -185,73 +204,185 @@ final class RepositoryManagerTest extends TestCase
 	public function testUpdateAndDeleteAreScopedEvenWithoutReadPermissionOnOwnerField(): void
 	{
 		$this->testApp()->pdo()->exec("INSERT INTO posts (title, owner, active) VALUES ('mine',7,1), ('other',8,1)");
-		$this->assertDenied(fn () => $this->repository->update('posts', 2, ['title' => 'bad'], $this->user));
-		$this->assertDenied(fn () => $this->repository->delete('posts', 2, $this->user));
-		$this->repository->update('posts', 1, ['title' => 'changed'], $this->user);
-		$this->assertSame(['id' => 1, 'title' => 'changed'], $this->repository->get('posts', 1, user: $this->user));
-		$this->repository->delete('posts', 1, $this->user);
+		$this->assertDenied(fn () => $this->updateRow('posts', 2, ['title' => 'bad'], $this->user));
+		$this->assertDenied(fn () => $this->deleteRow('posts', 2, $this->user));
+		$this->updateRow('posts', 1, ['title' => 'changed'], $this->user);
+		$this->assertSame(['id' => 1, 'title' => 'changed'], $this->getRow('posts', 1, user: $this->user));
+		$this->deleteRow('posts', 1, $this->user);
 		$this->assertSame('other', $this->testApp()->pdo()->query('SELECT title FROM posts')->fetchColumn());
 	}
 
 	public function testBehaviorMutatedDataDoesNotBreakCoveredNestedAuthorization(): void
 	{
-		$this->assertDenied(fn () => $this->repository->create('posts', [
+		$this->assertDenied(fn () => $this->createRow('posts', [
 			'title' => 'Forged',
 			'active' => 1,
 			'comments' => [['title' => 'Reply']],
 		], $this->user));
 
 		$this->service(PublishingBehavior::class)->injectActive = true;
-		$this->repository->create('posts', [
+		$this->createRow('posts', [
 			'title' => 'Hello',
 			'comments' => [['title' => 'Reply']],
 		], $this->user);
 		$this->assertSame(
 			['id' => 1, 'title' => 'Hello', 'comments' => [['title' => 'Reply']]],
-			$this->repository->get('posts', 1, ['*', 'comments'], $this->user)
+			$this->getRow('posts', 1, ['*', 'comments'], $this->user)
 		);
 	}
 
-	private function assertDenied(Closure $call, int $status = 403): void
+	private function col(string $name): CollectionInterface
+	{
+		return $this->registry->getCollection($name);
+	}
+
+	private function forUser(mixed $user = null): DataRuntime
+	{
+		return $this->runtime->forUser($user)->withValidator($this->validator);
+	}
+
+	/** @param array<string, mixed> $data */
+	private function createRow(string $collection, array $data, mixed $user = null): FlushResult
+	{
+		$session = $this->forUser($user)->session();
+		$session->create($data, $this->col($collection));
+
+		return $session->flush();
+	}
+
+	/** @param array<string, mixed> $data */
+	private function updateRow(string $collection, int|string $id, array $data, mixed $user = null): FlushResult
+	{
+		$session = $this->forUser($user)->session();
+		$session->update(['id' => $id, ...$data], $this->col($collection));
+
+		return $session->flush();
+	}
+
+	private function deleteRow(string $collection, int|string $id, mixed $user = null): FlushResult
+	{
+		$session = $this->forUser($user)->session();
+		$session->remove($session->identify($this->col($collection), $id));
+
+		return $session->flush();
+	}
+
+	/**
+	 * @param array<string|int, mixed>|null $fields
+	 * @return list<array<string, mixed>>
+	 */
+	private function listRows(string $collection, ?array $fields = null, mixed $user = null): array
+	{
+		$query = $this->forUser($user)->query($this->col($collection));
+		if ($fields !== null) {
+			$this->applySourceSelection($query, $fields);
+		}
+
+		return $query->fetchAll();
+	}
+
+	/**
+	 * @param array<string|int, mixed>|null $fields
+	 * @return array<string, mixed>|null
+	 */
+	private function getRow(string $collection, int|string $id, ?array $fields = null, mixed $user = null): ?array
+	{
+		$query = $this->forUser($user)->query($this->col($collection));
+		if ($fields !== null) {
+			$this->applySourceSelection($query, $fields);
+		}
+
+		return $query->fetchOne($id);
+	}
+
+	/** @param array<string|int, mixed> $fields */
+	private function applySourceSelection(SelectQuery|RelationRef $source, array $fields): void
+	{
+		$scalars = [];
+		$star = false;
+		$relations = [];
+
+		foreach ($fields as $key => $value) {
+			if (is_string($key) && is_array($value)) {
+				$relations[$key] = $value;
+			} elseif ($value === '*') {
+				$star = true;
+			} elseif (is_string($value)) {
+				if ($source->getCollection()->hasRelation($value)) {
+					$relations[$value] = ['*'];
+				} else {
+					$scalars[] = $value;
+				}
+			}
+		}
+
+		if ($source instanceof RelationRef) {
+			if ($star && $scalars !== []) {
+				$source->select($source->all(), ...$scalars);
+			} elseif ($star) {
+				$source->load();
+			} elseif ($scalars !== []) {
+				$source->select(...$scalars);
+			} else {
+				$source->getSelections()->clearDefault();
+			}
+		} else {
+			if ($star && $scalars !== []) {
+				$source->select($source->all(), ...array_map($source->field(...), $scalars));
+			} elseif (! $star && $scalars !== []) {
+				$source->select(...array_map($source->field(...), $scalars));
+			} elseif (! $star && $relations !== []) {
+				$source->getSelections()->clear();
+			}
+		}
+
+		foreach ($relations as $name => $nested) {
+			$rel = $source->relation($name);
+			$this->applySourceSelection($rel, $nested);
+			$source->select($rel);
+		}
+	}
+
+	private function assertDenied(Closure $call, bool $guest = false): void
 	{
 		try {
 			$call();
 			$this->fail('Expected access denial.');
 		} catch (AccessDeniedException $error) {
-			$this->assertSame($status, $error->getCode());
+			$this->assertSame($guest, $error->isGuest());
 		}
 	}
 }
 
-final class RepositoryDefinitions extends AbstractExtension
+final class AuthorizationDefinitions extends AbstractExtension
 {
 	#[On]
 	public function configure(DataDefinitionConfigureEvent $event): void
 	{
-		$event->registry->use(ActiveBehavior::class, ['label' => 'outer'], only: ['posts', 'comments', 'membership']);
-		$event->registry->collection('posts')->policy(PostPolicy::class)->use(PublishingBehavior::class);
-		$event->registry->collection('comments')->policy(CommentPolicy::class);
-		$event->registry->collection('open')->policy(AllowAllPolicy::class);
-		$event->registry->collection('restricted')->policy(NoFieldsPolicy::class);
+		$event->definitions->use(ActiveBehavior::class, ['label' => 'outer'], only: ['posts', 'comments', 'membership']);
+		$event->definitions->collection('posts')->policy(PostPolicy::class)->use(PublishingBehavior::class);
+		$event->definitions->collection('comments')->policy(CommentPolicy::class);
+		$event->definitions->collection('open')->policy(AllowAllPolicy::class);
+		$event->definitions->collection('restricted')->policy(NoFieldsPolicy::class);
 
 		foreach (['posts', 'comments', 'open', 'unconfigured', 'restricted'] as $name) {
-			$event->registry->collection($name)->primaryKey('id')
+			$event->definitions->collection($name)->primaryKey('id')
 				->field('id', 'int')->autoIncrement(true)->end()
 				->field('title', 'string')->validation('required')->end();
 		}
-		$event->registry->collection('posts')
+		$event->definitions->collection('posts')
 			->relation('items', M2MRelation::class)->collection('open')
 				->innerKey('id')->outerKey('id')
 				->through('membership')->innerKey('post_id')->outerKey('open_id')->end()->end()
 			->hasMany('comments', 'comments')->innerKey('id')->outerKey('post_id')->end()
 			->hasMany('otherComments', 'comments')->innerKey('id')->outerKey('post_id')->foreignKey(false)->end();
-		$event->registry->collection('comments')
+		$event->definitions->collection('comments')
 			->field('id')->validation('in:1')->end()
 			->field('post_id', 'int')->end();
-		$event->registry->collection('open')
+		$event->definitions->collection('open')
 			->field('post_id', 'int')->nullable(true)->end()
 			->belongsTo('post', 'posts')->innerKey('post_id')->outerKey('id')->nullable(true)->end();
-		$event->registry->collection('membership')->primaryKey('post_id', 'open_id')
+		$event->definitions->collection('membership')->primaryKey('post_id', 'open_id')
 			->field('post_id', 'int')->end()->field('open_id', 'int')->end();
 	}
 }
@@ -345,7 +476,7 @@ final class ActiveBehavior extends Behavior
 	{
 	}
 
-	public function define(CollectionInterface $collection, array $options): void
+	public function define(Collection $collection, array $options): void
 	{
 		$collection->field('active', 'int')->end()->field('owner', 'int');
 	}
@@ -377,7 +508,7 @@ final class ActiveBehavior extends Behavior
 enum PublishingPermission: string
 {
 	case Publish = 'publish';
-	// A matching backing value must never dispatch the repository's delete action.
+	// A matching backing value must never dispatch the delete action.
 	case Delete = 'delete';
 }
 
@@ -387,14 +518,15 @@ final class PublishingBehavior extends Behavior
 
 	public function __construct(
 		private HookLog $log,
-		private PolicyGate $authorization,
+		private ServiceResolverInterface $services,
 	) {
 	}
 
 	public function handle(OperationContext $context, Closure $next, array $options): mixed
 	{
 		if ($context->operation === Action::Create) {
-			$this->authorization->authorize(OperationContext::permission(
+			$gate = new PolicyGate(new PolicyResolver($this->services));
+			$gate->authorize(OperationContext::permission(
 				$context->collection,
 				PublishingPermission::Publish,
 				$context->user,

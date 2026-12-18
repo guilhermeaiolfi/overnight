@@ -8,14 +8,8 @@ use Closure;
 use GraphQL\Type\Definition\ResolveInfo;
 use InvalidArgumentException;
 use LogicException;
-use ON\Auth\Action;
-use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\FirstOfManyRelation;
-use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
@@ -23,36 +17,33 @@ use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\QueryScopePlanner;
 use ON\Data\ORM\Record\RecordState;
+use ON\Data\ORM\Relation\ToManyRelationState;
+use ON\Data\ORM\Relation\ToOneRelationState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Session;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\Relation\RelationKeyQuery;
-use ON\Data\Query\Scope\ScopeSet;
+use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
-use ON\DataIntegration\AuthorizedSelection;
-use ON\DataIntegration\BehaviorResolver;
-use ON\DataIntegration\CollectionReader;
-use ON\DataIntegration\CollectionWriter;
 use ON\DataIntegration\ExecutedWriteValidator;
-use ON\DataIntegration\OperationContext;
-use ON\DataIntegration\QueryScopePlanner;
-use ON\DataIntegration\WriteGraph;
 use ON\GraphQL\Error\GraphQLUserError;
 use ON\GraphQL\GraphQLContext;
 use ON\Validation\ValidationFailedException;
-use stdClass;
 use Throwable;
 use UnitEnum;
 use WeakMap;
 
 /**
- * Thin GraphQL adapter over ON\DataIntegration's shared CollectionReader, CollectionWriter,
- * AuthorizedSelection, and WriteGraph.
+ * GraphQL adapter over ON\Data's unified DataRuntime::forUser() query and Session pipelines.
  */
 final class SqlResolver implements GraphQLResolverInterface
 {
-	private readonly CollectionReader $reader;
-	private readonly CollectionWriter $writer;
 	private readonly GraphQLQueryArguments $queryArgs;
 	private readonly GraphQLMutationInput $mutationInput;
 
@@ -61,16 +52,12 @@ final class SqlResolver implements GraphQLResolverInterface
 
 	public function __construct(
 		private readonly DataRuntime $runtime,
+		private readonly ExecutedWriteValidator $validate,
 		private readonly PolicyGate $authorization,
 		private readonly PolicyResolver $policies,
-		private readonly BehaviorResolver $behaviors,
-		private readonly QueryScopePlanner $scopes,
-		ExecutedWriteValidator $validate,
 		int $defaultLimit = 100,
 		int $maxLimit = 1000,
 	) {
-		$this->reader = new CollectionReader($runtime, $authorization, $policies, $behaviors, $scopes);
-		$this->writer = new CollectionWriter($authorization, $behaviors, $validate);
 		$this->queryArgs = new GraphQLQueryArguments($defaultLimit, $maxLimit);
 		$this->mutationInput = new GraphQLMutationInput();
 		$this->eagerNodes = new WeakMap();
@@ -101,30 +88,36 @@ final class SqlResolver implements GraphQLResolverInterface
 		?ResolveInfo $info = null,
 	): ?object {
 		$user = $this->extractUser($context);
-		$data = $this->mutationInput->prepareRoot($collection, $input, allowPrimaryKey: false);
-		$operation = new OperationContext($collection, Action::Create, $user, data: $data);
 
-		return $this->runWithErrorTranslation($collection, function () use ($collection, $operation, $context, $info): ?object {
-			return $this->writer->run($operation, function (OperationContext $authorized) use ($collection, $operation, $context, $info): ?object {
-				$operation->data = $this->mutationInput->prepareNested($collection, $operation->data);
-				$touched = WriteGraph::touchedCollections($collection, $operation->data);
-				$scopes = $this->scopes->plan($this->runtime->getScopes(), $touched, $operation->user, $operation);
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $input, $user, $context, $info): ?object {
+			$data = $this->mutationInput->prepareRoot($collection, $input, allowPrimaryKey: false);
+			$data = $this->mutationInput->prepareNested($collection, $data);
 
-				$session = $this->runtime->session();
-				$graph = new WriteGraph($session, $this->authorization);
-				$rootRep = $graph->stage($operation, $authorized);
-				$session->sync();
-				$rootRecord = $this->requireRecord($session, $rootRep);
-				$graph->populateRecordParents($operation);
+			/** @var array<string, string> $pathsByHash */
+			$pathsByHash = [];
+			$validator = $this->validate->decorate(mapException: $this->pathValidationMapper($pathsByHash));
+			$session = $this->runtime
+				->forUser($user)
+				->withValidator($validator, validateDraft: true)
+				->session();
 
-				$this->flushGraph($session, $operation, $scopes, $graph);
-				$this->clearLoaderResults($context);
+			$rootRep = $session->create($data, $collection)->getRepresentation();
+			$session->sync();
+			$rootRecord = $this->requireRecord($session, $rootRep);
+			$this->indexRelationPaths($session, $rootRecord, $pathsByHash);
 
-				$key = $this->resolveKeyAfterFlush($session, $collection, $rootRep, $rootRecord)
-					?? throw new LogicException("Unable to determine primary key after creating '{$collection->getName()}'.");
+			try {
+				$session->flush();
+			} catch (InvalidArgumentException $exception) {
+				throw new GraphQLUserError($exception->getMessage(), 'INVALID_INPUT', previous: $exception);
+			}
 
-				return $this->reloadAuthorized($collection, $key, $operation->user, $info);
-			});
+			$this->clearLoaderResults($context);
+
+			$key = $this->resolveKeyAfterFlush($session, $collection, $rootRep, $rootRecord)
+				?? throw new LogicException("Unable to determine primary key after creating '{$collection->getName()}'.");
+
+			return $this->reloadAuthorized($collection, $key, $user, $info);
 		});
 	}
 
@@ -136,47 +129,45 @@ final class SqlResolver implements GraphQLResolverInterface
 		?ResolveInfo $info = null,
 	): ?object {
 		$user = $this->extractUser($context);
-		$key = $this->mutationInput->parseKey($collection, $id);
-		$data = $this->mutationInput->prepareRoot($collection, $input, allowPrimaryKey: true);
-		$operation = new OperationContext($collection, Action::Update, $user, $key, data: $data);
 
-		return $this->runWithErrorTranslation($collection, function () use ($collection, $key, $operation, $context, $info): ?object {
-			return $this->writer->run($operation, function (OperationContext $authorized) use ($collection, $key, $operation, $context, $info): ?object {
-				$operation->data = $this->mutationInput->prepareNested($collection, $operation->data);
-				$touched = WriteGraph::touchedCollections($collection, $operation->data);
-				$scopes = $this->scopes->plan($this->runtime->getScopes(), $touched, $operation->user, $operation);
-				$scopedRuntime = $this->runtime->withScopes($scopes);
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $id, $input, $user, $context, $info): ?object {
+			$key = $this->mutationInput->parseKey($collection, $id);
+			$data = $this->mutationInput->prepareRoot($collection, $input, allowPrimaryKey: true);
+			$data = $this->mutationInput->prepareNested($collection, $data);
 
-				$session = $this->runtime->session();
-				$query = $scopedRuntime->query($collection);
-				foreach (array_keys($operation->data) as $name) {
-					$relation = $collection->getRelation((string) $name);
-					if ($relation instanceof HasOneRelation) {
-						$relRef = $query->relation((string) $name);
-						$relRef->select(...array_map($relRef->field(...), $relation->getCollection()->getPrimaryKey()));
-					}
-				}
-				$rootRep = $query->to(stdClass::class)->writable($session)->fetchOne($key);
-				if (! is_object($rootRep)) {
-					return null;
-				}
-				$rootRecord = $this->requireRecord($session, $rootRep);
+			$rootOp = new OperationContext($collection, Action::Update, $user, $key, data: $data);
+			$this->authorization->authorize($rootOp);
 
-				$graph = new WriteGraph($session, $this->authorization);
+			$existing = $this->scopedLookupRuntime([$collection], $rootOp)->query($collection)->fetchOne($key);
+			if (! is_array($existing)) {
+				return null;
+			}
 
-				try {
-					$graph->stageIntoExisting($rootRep, $rootRecord, $operation, $authorized);
-				} catch (InvalidArgumentException $exception) {
-					throw new GraphQLUserError($exception->getMessage(), 'INVALID_INPUT', previous: $exception);
-				}
-				$session->sync();
-				$graph->populateRecordParents($operation);
+			/** @var array<string, string> $pathsByHash */
+			$pathsByHash = [];
+			$validator = $this->validate->decorate(mapException: $this->pathValidationMapper($pathsByHash));
+			$session = $this->runtime
+				->forUser($user)
+				->withValidator($validator, validateDraft: true)
+				->session();
 
-				$this->flushGraph($session, $operation, $scopes, $graph);
-				$this->clearLoaderResults($context);
+			$session->identify($collection, $key);
+			$session->getRecords()->get($key)?->mergeCleanValues($existing);
 
-				return $this->reloadAuthorized($collection, $key, $operation->user, $info);
-			});
+			$rootRep = $session->update($data + $key->getValues(), $collection)->identity($key)->getRepresentation();
+			$session->sync();
+			$rootRecord = $this->requireRecord($session, $rootRep);
+			$this->indexRelationPaths($session, $rootRecord, $pathsByHash);
+
+			try {
+				$session->flush();
+			} catch (InvalidArgumentException $exception) {
+				throw new GraphQLUserError($exception->getMessage(), 'INVALID_INPUT', previous: $exception);
+			}
+
+			$this->clearLoaderResults($context);
+
+			return $this->reloadAuthorized($collection, $key, $user, $info);
 		});
 	}
 
@@ -187,10 +178,29 @@ final class SqlResolver implements GraphQLResolverInterface
 		?ResolveInfo $info = null,
 	): ?object {
 		$user = $this->extractUser($context);
-		$key = $this->mutationInput->parseKey($collection, $id);
-		$operation = new OperationContext($collection, Action::Delete, $user, $key);
 
-		return $this->executeDelete($collection, $key, $operation, $context, $info);
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $id, $user, $context, $info): ?object {
+			$key = $this->mutationInput->parseKey($collection, $id);
+			$operation = new OperationContext($collection, Action::Delete, $user, $key);
+			$this->authorization->authorize($operation);
+
+			$existing = $this->scopedLookupRuntime([$collection], $operation)->query($collection)->fetchOne($key);
+			if (! is_array($existing)) {
+				return null;
+			}
+
+			$snapshot = $this->reloadAuthorized($collection, $key, $user, $info);
+
+			$session = $this->runtime->forUser($user)->session();
+			$rep = $session->identify($collection, $key);
+			$session->getRecords()->get($key)?->mergeCleanValues($existing);
+			$session->remove($rep);
+			$session->flush();
+
+			$this->clearLoaderResults($context);
+
+			return $snapshot;
+		});
 	}
 
 	public function resolvePerform(
@@ -201,26 +211,16 @@ final class SqlResolver implements GraphQLResolverInterface
 		?ResolveInfo $info = null,
 	): mixed {
 		$user = $this->extractUser($context);
-		$action = $this->behaviors->operationFor($collection, $permission);
+		$action = $this->runtime->getBehaviors()->operationFor($collection, $permission);
 		if ($action === null) {
-			throw GraphQLUserError::fromAccessDenied(new AccessDeniedException($user));
+			throw GraphQLUserError::fromAccessDenied(AccessDeniedException::forUser($user));
 		}
 
 		return match ($action) {
 			Action::List => $this->executeList($collection, $args, $context, $info, $permission),
 			Action::Get => $this->executeGet($collection, (string) ($args['id'] ?? ''), $context, $info, $permission),
-			Action::Update => $this->executePerformUpdate($collection, $permission, (string) ($args['id'] ?? ''), $context, $info),
-			Action::Delete => (function () use ($collection, $permission, $args, $user, $context, $info): ?object {
-				$key = $this->mutationInput->parseKey($collection, (string) ($args['id'] ?? ''));
-
-				return $this->executeDelete(
-					$collection,
-					$key,
-					new OperationContext($collection, Action::Delete, $user, $key, permission: $permission),
-					$context,
-					$info,
-				);
-			})(),
+			Action::Update => $this->executePerformWrite($collection, $permission, Action::Update, (string) ($args['id'] ?? ''), $user, $context, $info),
+			Action::Delete => $this->executePerformWrite($collection, $permission, Action::Delete, (string) ($args['id'] ?? ''), $user, $context, $info),
 			default => throw new InvalidArgumentException("Unsupported permission operation '{$action->value}' for '{$permission->name}'."),
 		};
 	}
@@ -246,20 +246,53 @@ final class SqlResolver implements GraphQLResolverInterface
 		$parentContext = is_object($source) ? ($this->eagerNodes[$source] ?? null) : null;
 		$user = $parentContext !== null ? $parentContext->user : $this->extractUser($context);
 		$tree = SelectionExtractor::extractTree($info, $target);
+		$fields = $tree['fields'] ?? ['*'];
 		$childContext = new OperationContext(
 			$target,
 			$isSingle ? Action::Get : Action::List,
 			$user,
-			fields: $tree['fields'] ?? ['*'],
+			fields: $fields,
 			parent: $parentContext,
 			relation: $name,
 		);
 
-		return $this->runWithErrorTranslation($target, function () use ($source, $relation, $target, $isSingle, $tree, $childContext): mixed {
-			$afterAuthorize = $this->assertCustomRelationsReadable($tree['customRelations'], $childContext->user);
+		return $this->runWithErrorTranslation($target, function () use ($source, $relation, $target, $isSingle, $tree, $fields, $childContext): mixed {
+			$this->assertCustomRelationsReadable($tree['customRelations'], $childContext);
 
-			if ($relation instanceof MembershipCollectionsInterface || $relation instanceof FirstOfManyRelation) {
-				return $this->resolveDetachedParentRelation($source, $relation, $childContext, $afterAuthorize);
+			$parent = $relation->getParent();
+			$parentValues = $parent instanceof CollectionInterface
+				? $this->extractSourceFields($source, $parent->getPrimaryKey())
+				: null;
+
+			if ($parent instanceof CollectionInterface && $parentValues !== null) {
+				$this->authorization->authorize($childContext);
+				$collections = [$parent, $target];
+				if ($relation instanceof MembershipCollectionsInterface) {
+					array_push($collections, ...$relation->getMembershipCollections());
+				}
+				$this->collectSelectionCollections($target, $fields, $collections);
+
+				$scopedRuntime = $this->scopedLookupRuntime($collections, $childContext);
+				$parentQuery = $scopedRuntime->query($parent);
+				$parentQuery->select(...array_map($parentQuery->field(...), $parent->getPrimaryKey()));
+				$relRef = $parentQuery->relation($relation->getName());
+				$this->applySelectionTree($relRef, $fields, $childContext);
+				$row = $parentQuery->fetchOne($parent->getKey($parentValues));
+				$related = is_array($row) ? ($row[$relation->getName()] ?? null) : null;
+
+				if ($isSingle) {
+					return is_array($related) ? $this->exportRow($target, $related, $childContext) : null;
+				}
+
+				return is_array($related)
+					? array_map(fn (array $item): object => $this->exportRow($target, $item, $childContext), $related)
+					: [];
+			}
+
+			if ($relation instanceof MembershipCollectionsInterface) {
+				$this->authorization->authorize($childContext);
+
+				return $isSingle ? null : [];
 			}
 
 			$pairing = $relation->getKeyPairing();
@@ -270,27 +303,25 @@ final class SqlResolver implements GraphQLResolverInterface
 				return $isSingle ? null : [];
 			}
 
-			return $this->reader->run(
-				$childContext,
-				function (SelectQuery $query, AuthorizedSelection $selection, array $relationScopes) use ($pairing, $reference, $target, $isSingle): mixed {
-					$condition = RelationKeyQuery::referencesCondition($pairing, $query, [$reference]);
-					if ($condition === null) {
-						return $isSingle ? null : [];
-					}
-					$selection->select($query, $relationScopes, $target);
-					$query->where($condition);
-					if ($isSingle) {
-						$row = $query->limit(1)->fetchOne();
+			$query = $this->runtime->forUser($childContext->user)->query($target);
+			$condition = RelationKeyQuery::referencesCondition($pairing, $query, [$reference]);
+			if ($condition === null) {
+				$this->authorization->authorize($childContext);
 
-						return is_array($row) ? $this->exportObject($selection, $row) : null;
-					}
+				return $isSingle ? null : [];
+			}
+			$this->applySelectionTree($query, $fields);
+			$query->where($condition);
 
-					return array_map(
-						fn (array $row): object => $this->exportObject($selection, $row),
-						$query->fetchAll(),
-					);
-				},
-				afterAuthorize: $afterAuthorize,
+			if ($isSingle) {
+				$row = $query->limit(1)->fetchOne();
+
+				return is_array($row) ? $this->exportRow($target, $row, $childContext) : null;
+			}
+
+			return array_map(
+				fn (array $row): object => $this->exportRow($target, $row, $childContext),
+				$query->fetchAll(),
 			);
 		});
 	}
@@ -322,38 +353,40 @@ final class SqlResolver implements GraphQLResolverInterface
 		$user = $this->extractUser($context);
 		$conn = SelectionExtractor::extractConnectionSelection($info, $collection);
 		$fields = $info === null ? ['*'] : ($conn['items'] ?? []);
-		if ($permission !== null) {
-			$this->assertNoSelfM2M($collection, $fields);
-		}
 
-		$operation = new OperationContext($collection, Action::List, $user, fields: $fields, permission: $permission);
+		$operation = new OperationContext($collection, Action::List, $user, permission: $permission);
 
-		return $this->runWithErrorTranslation($collection, function () use ($collection, $args, $info, $conn, $operation): array {
-			return $this->reader->run(
-				$operation,
-				function (SelectQuery $query, AuthorizedSelection $selection, array $relationScopes) use ($collection, $args, $info, $conn): array {
-					$this->queryArgs->applyFilters($query, $collection, $args);
-					$totalCount = $conn['totalCount'] ? $query->count() : 0;
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $args, $info, $conn, $fields, $operation, $permission): array {
+			$requestRuntime = $this->runtime->forUser($operation->user);
+			$query = $requestRuntime->query($collection, permission: $permission);
+			$this->queryArgs->applyFilters($query, $collection, $args);
 
-					if ($info !== null && $conn['items'] === null) {
-						return ['items' => [], 'totalCount' => $totalCount];
-					}
+			if ($info !== null && $conn['items'] === null) {
+				$this->queryArgs->applyOrderAndPagination($query, $collection, $args);
+				if ($conn['totalCount']) {
+					$totalCount = $query->count();
+				} else {
+					$this->authorization->authorize($operation);
+					$totalCount = 0;
+				}
 
-					$selection->select($query, $relationScopes, $collection);
-					$this->queryArgs->applyOrderAndPagination($query, $collection, $args);
+				return ['items' => [], 'totalCount' => $totalCount];
+			}
 
-					$items = array_map(
-						fn (array $row): object => $this->exportObject($selection, $row),
-						$query->fetchAll(),
-					);
+			$this->applySelectionTree($query, $fields);
+			$this->queryArgs->applyOrderAndPagination($query, $collection, $args);
+			$this->assertCustomRelationsReadable($conn['customRelations'], $operation);
 
-					return ['items' => $items, 'totalCount' => $totalCount];
-				},
-				afterAuthorize: function (AuthorizedSelection $selection, array $readable) use ($collection, $args, $conn, $operation): void {
-					$this->queryArgs->assertReadable($collection, $args, $readable, $operation->user);
-					($this->assertCustomRelationsReadable($conn['customRelations'], $operation->user))($selection, $readable);
-				},
+			$page = $query->fetchWithCounts($conn['totalCount'] ? ['total' => []] : []);
+			$rows = $page['rows'];
+			$totalCount = $page['counts']['total'] ?? 0;
+
+			$items = array_map(
+				fn (array $row): object => $this->exportRow($collection, $row, $operation),
+				$rows,
 			);
+
+			return ['items' => $items, 'totalCount' => $totalCount];
 		});
 	}
 
@@ -365,107 +398,69 @@ final class SqlResolver implements GraphQLResolverInterface
 		?UnitEnum $permission = null,
 	): ?object {
 		$user = $this->extractUser($context);
-		$key = $this->mutationInput->parseKey($collection, $id);
-		$tree = SelectionExtractor::extractTree($info, $collection);
-		$fields = $tree['fields'] ?? ['*'];
-		if ($permission !== null) {
-			$this->assertNoSelfM2M($collection, $fields);
-		}
 
-		$operation = new OperationContext($collection, Action::Get, $user, $key, fields: $fields, permission: $permission);
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $id, $user, $info, $permission): ?object {
+			$key = $this->mutationInput->parseKey($collection, $id);
+			$tree = SelectionExtractor::extractTree($info, $collection);
+			$fields = $tree['fields'] ?? ['*'];
 
-		return $this->runWithErrorTranslation($collection, function () use ($collection, $key, $tree, $operation): ?object {
-			return $this->reader->run(
-				$operation,
-				function (SelectQuery $query, AuthorizedSelection $selection, array $relationScopes) use ($collection, $key): ?object {
-					$selection->select($query, $relationScopes, $collection);
-					$row = $query->fetchOne($key);
+			$operation = new OperationContext($collection, Action::Get, $user, $key, permission: $permission);
+			$query = $this->runtime->forUser($user)->query($collection, permission: $permission);
+			$this->applySelectionTree($query, $fields);
+			$this->assertCustomRelationsReadable($tree['customRelations'], $operation);
 
-					return is_array($row) ? $this->exportObject($selection, $row) : null;
-				},
-				afterAuthorize: $this->assertCustomRelationsReadable($tree['customRelations'], $operation->user),
-			);
+			$row = $query->fetchOne($key);
+
+			return is_array($row) ? $this->exportRow($collection, $row, $operation) : null;
 		});
 	}
 
-	private function executePerformUpdate(
+	private function executePerformWrite(
 		CollectionInterface $collection,
 		UnitEnum $permission,
+		Action $action,
 		string $id,
+		mixed $user,
 		mixed $context,
 		?ResolveInfo $info,
 	): ?object {
-		$user = $this->extractUser($context);
-		$key = $this->mutationInput->parseKey($collection, $id);
-		$operation = new OperationContext($collection, Action::Update, $user, $key, permission: $permission);
+		return $this->runWithErrorTranslation($collection, function () use ($collection, $permission, $action, $id, $user, $context, $info): ?object {
+			$key = $this->mutationInput->parseKey($collection, $id);
+			$operation = new OperationContext($collection, $action, $user, $key, permission: $permission);
+			$this->authorization->authorize($operation);
 
-		return $this->runWithErrorTranslation($collection, function () use ($collection, $permission, $key, $operation, $context, $info): ?object {
-			return $this->writer->run($operation, function () use ($collection, $permission, $key, $operation, $context, $info): ?object {
-				if ($operation->data === []) {
-					throw new LogicException("Behavior permission '{$permission->name}' must supply write data.");
-				}
-				foreach (array_keys($operation->data) as $name) {
-					if (! $collection->hasField((string) $name)) {
-						throw new InvalidArgumentException("Behavior permission '{$permission->name}' does not support nested relation writes.");
-					}
-				}
+			$existing = $this->scopedLookupRuntime([$collection], $operation)->query($collection)->fetchOne($key);
+			if (! is_array($existing)) {
+				return null;
+			}
 
-				$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $operation->user, $operation);
-				$scopedRuntime = $this->runtime->withScopes($scopes);
+			$snapshot = $action === Action::Delete
+				? $this->reloadAuthorized($collection, $key, $user, $info)
+				: null;
 
-				$session = $this->runtime->session();
-				$rootRep = $scopedRuntime->query($collection)->to(stdClass::class)->writable($session)->fetchOne($key);
-				if (! is_object($rootRep)) {
-					return null;
-				}
-				foreach ($operation->data as $fieldName => $value) {
-					$rootRep->{$fieldName} = $value;
-				}
+			$requestRuntime = $this->runtime->forUser($user);
+			if ($action === Action::Update) {
+				$requestRuntime = $requestRuntime->withValidator($this->validate, validateDraft: true);
+			}
 
-				$this->writer->flush($session, $operation, $scopes, validateDraft: true);
-				$this->clearLoaderResults($context);
+			$session = $requestRuntime->session();
+			$session->perform($collection, $permission, $key);
+			$session->getRecords()->get($key)?->mergeCleanValues($existing);
+			$session->flush();
 
-				return $this->reloadAuthorized($collection, $key, $operation->user, $info);
-			});
-		});
-	}
+			$this->clearLoaderResults($context);
 
-	private function executeDelete(
-		CollectionInterface $collection,
-		Key $key,
-		OperationContext $operation,
-		mixed $context,
-		?ResolveInfo $info,
-	): ?object {
-		return $this->runWithErrorTranslation($collection, function () use ($collection, $key, $operation, $context, $info): ?object {
-			return $this->writer->run($operation, function () use ($collection, $key, $operation, $context, $info): ?object {
-				$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $operation->user, $operation);
-				$scopedRuntime = $this->runtime->withScopes($scopes);
-
-				$session = $this->runtime->session();
-				$rootRep = $scopedRuntime->query($collection)->to(stdClass::class)->writable($session)->fetchOne($key);
-				if (! is_object($rootRep)) {
-					return null;
-				}
-				$rootRecord = $this->requireRecord($session, $rootRep);
-				$snapshot = $this->buildPreDeleteSnapshot($collection, $key, $rootRecord->getOriginalValues(), $operation->user, $info);
-
-				$session->remove($rootRep);
-				$this->writer->flush($session, $operation, $scopes, validateDraft: false);
-				$this->clearLoaderResults($context);
-
+			if ($action === Action::Delete) {
 				return $snapshot;
-			});
+			}
+
+			return $this->reloadAuthorized($collection, $key, $user, $info);
 		});
 	}
 
-	/**
-	 * @param array<string, mixed> $originalRow
-	 */
-	private function buildPreDeleteSnapshot(
+	private function reloadAuthorized(
 		CollectionInterface $collection,
 		Key $key,
-		array $originalRow,
 		mixed $user,
 		?ResolveInfo $info,
 	): ?object {
@@ -475,53 +470,210 @@ final class SqlResolver implements GraphQLResolverInterface
 
 		$tree = SelectionExtractor::extractTree($info, $collection);
 		$fields = $tree['fields'] ?? ['*'];
-		$hasNested = array_filter($fields, static fn (mixed $v, int|string $k): bool => is_string($k), ARRAY_FILTER_USE_BOTH) !== [];
-		if ($hasNested) {
-			$loaded = $this->reloadAuthorized($collection, $key, $user, $info);
-			if ($loaded !== null) {
-				return $loaded;
+		$operation = new OperationContext($collection, Action::Get, $user, $key);
+		$query = $this->runtime->forUser($user)->query($collection);
+		$this->applySelectionTree($query, $fields);
+		$this->assertCustomRelationsReadable($tree['customRelations'], $operation);
+
+		$row = $query->fetchOne($key);
+
+		return is_array($row) ? $this->exportRow($collection, $row, $operation) : null;
+	}
+
+	/**
+	 * Apply a recursive SelectionExtractor field tree onto a SelectQuery or RelationRef.
+	 *
+	 * @param array<int|string, mixed> $fields
+	 */
+	private function applySelectionTree(
+		SelectQuery|RelationRef $source,
+		array $fields,
+		?OperationContext $manualFilterContext = null,
+	): void {
+		$collection = $source->getCollection();
+		$selectAll = false;
+		$scalars = [];
+		/** @var array<string, array<int|string, mixed>> $relations */
+		$relations = [];
+
+		foreach ($fields as $key => $value) {
+			if (is_string($key) && is_array($value)) {
+				$relations[$key] = $value;
+
+				continue;
+			}
+			if ($value === '*') {
+				$selectAll = true;
+
+				continue;
+			}
+			if (is_string($value)) {
+				$scalars[] = $value;
 			}
 		}
 
-		$getContext = new OperationContext($collection, Action::Get, $user, $key, fields: $fields);
-		$this->authorization->authorize($getContext);
-		$readable = $this->policies->readableFields($getContext);
-		$selection = new AuthorizedSelection($getContext, $this->authorization, $this->policies);
-		($this->assertCustomRelationsReadable($tree['customRelations'], $user))($selection, $readable);
+		if ($manualFilterContext !== null) {
+			$readable = $this->policies->readableFields($manualFilterContext);
+			$visibleReadable = array_values(array_intersect($collection->getVisibleFields(), $readable));
+			if ($selectAll) {
+				$scalars = array_values(array_unique([...$visibleReadable, ...$scalars]));
+				$selectAll = false;
+			}
+		}
 
-		return $this->exportObject($selection, $originalRow);
+		$scalars = array_values(array_unique($scalars));
+		if ($source instanceof RelationRef) {
+			if ($selectAll && $scalars !== []) {
+				$source->select($source->all(), ...$scalars);
+			} elseif ($selectAll) {
+				$source->load();
+			} elseif ($scalars !== []) {
+				$source->select(...$scalars);
+			} else {
+				$source->getSelections()->clearDefault();
+			}
+		} else {
+			if ($selectAll && $scalars !== []) {
+				$source->select($source->all(), ...array_map($source->field(...), $scalars));
+			} elseif (! $selectAll && $scalars !== []) {
+				$source->select(...array_map($source->field(...), $scalars));
+			} elseif (! $selectAll && $relations !== []) {
+				$source->getSelections()->clear();
+			} elseif (! $selectAll) {
+				$source->getSelections()->clearDefault();
+			}
+		}
+
+		foreach ($relations as $relationName => $childFields) {
+			if (! $collection->hasRelation($relationName)) {
+				continue;
+			}
+			$relation = $collection->getRelation($relationName);
+			$childManual = null;
+			if ($manualFilterContext !== null) {
+				$childManual = new OperationContext(
+					$relation->getCollection(),
+					$relation->getCardinality()->isMany() ? Action::List : Action::Get,
+					$manualFilterContext->user,
+					fields: $childFields,
+					parent: $manualFilterContext,
+					relation: $relationName,
+				);
+				$this->authorization->authorize($childManual);
+			}
+			$relRef = $source->relation($relationName);
+			$this->applySelectionTree($relRef, $childFields, $childManual);
+		}
 	}
 
-	private function reloadAuthorized(
+	/**
+	 * @param array<int|string, mixed> $fields
+	 * @param list<CollectionInterface> $collections
+	 */
+	private function collectSelectionCollections(
 		CollectionInterface $collection,
-		Key $key,
-		mixed $user,
-		?ResolveInfo $info,
-	): ?object {
-		$tree = SelectionExtractor::extractTree($info, $collection);
-		$reloaded = $this->reader->reload(
-			$collection,
-			$key,
-			$user,
-			fields: $tree['fields'] ?? ['*'],
-			mapScalars: $this->wireMapper(...),
-			asObject: true,
-			onObject: $this->rememberNode(...),
-			afterAuthorize: $this->assertCustomRelationsReadable($tree['customRelations'], $user),
-		);
-
-		return is_object($reloaded) ? $reloaded : null;
+		array $fields,
+		array &$collections,
+	): void {
+		foreach ($fields as $key => $value) {
+			if (! is_string($key) || ! is_array($value) || ! $collection->hasRelation($key)) {
+				continue;
+			}
+			$relation = $collection->getRelation($key);
+			$target = $relation->getCollection();
+			$collections[] = $target;
+			if ($relation instanceof MembershipCollectionsInterface) {
+				array_push($collections, ...$relation->getMembershipCollections());
+			}
+			$this->collectSelectionCollections($target, $value, $collections);
+		}
 	}
 
-	private function flushGraph(
-		Session $session,
-		OperationContext $operation,
-		ScopeSet $scopes,
-		WriteGraph $graph,
-	): void {
-		$pathsByHash = $graph->pathsByHash();
+	/**
+	 * Map scalar columns to wire representation, convert nested relations recursively to objects,
+	 * and remember each node's OperationContext for custom GraphQL field/relation resolvers.
+	 *
+	 * @param array<string, mixed> $row
+	 */
+	private function exportRow(
+		CollectionInterface $collection,
+		array $row,
+		OperationContext $context,
+	): object {
+		$scalars = [];
+		$relations = [];
+		foreach ($row as $name => $value) {
+			if ($collection->hasRelation($name)) {
+				$relations[$name] = $value;
+			} else {
+				$scalars[$name] = $value;
+			}
+		}
 
-		$mapException = static function (ValidationFailedException $exception, ?string $stateHash) use ($pathsByHash): GraphQLUserError {
+		$exported = $scalars === [] ? [] : $this->wireMapper($collection, $scalars);
+
+		foreach ($relations as $name => $value) {
+			$relation = $collection->getRelation($name);
+			$target = $relation->getCollection();
+			$childContext = new OperationContext(
+				$target,
+				$relation->getCardinality()->isMany() ? Action::List : Action::Get,
+				$context->user,
+				parent: $context,
+				relation: $name,
+			);
+
+			if ($value === null) {
+				$exported[$name] = null;
+			} elseif ($relation->getCardinality()->isMany() && is_array($value)) {
+				$exported[$name] = array_map(
+					fn (mixed $item): mixed => is_array($item) ? $this->exportRow($target, $item, $childContext) : $item,
+					$value,
+				);
+			} elseif (is_array($value)) {
+				$exported[$name] = $this->exportRow($target, $value, $childContext);
+			} else {
+				$exported[$name] = $value;
+			}
+		}
+
+		$object = (object) $exported;
+		$this->eagerNodes[$object] = $context;
+
+		return $object;
+	}
+
+	/**
+	 * @param array<string, string> $pathsByHash
+	 */
+	private function indexRelationPaths(Session $session, RecordState $rootRecord, array &$pathsByHash): void
+	{
+		$rootHash = $rootRecord->getStateHash();
+		foreach ($session->getRelations()->getChanged() as $state) {
+			if ($state->getOwner()->getStateHash() !== $rootHash) {
+				continue;
+			}
+			$name = $state->getRelationName();
+			if ($state instanceof ToOneRelationState) {
+				$target = $state->getTarget();
+				if ($target !== null) {
+					$pathsByHash[$target->getStateHash()] = $name;
+				}
+			} elseif ($state instanceof ToManyRelationState) {
+				foreach ($state->getAdded() as $index => $target) {
+					$pathsByHash[$target->getStateHash()] = $name . '.' . $index;
+				}
+			}
+		}
+	}
+
+	/**
+	 * @param array<string, string> $pathsByHash
+	 * @return Closure(ValidationFailedException, ?string): GraphQLUserError
+	 */
+	private function pathValidationMapper(array &$pathsByHash): Closure
+	{
+		return static function (ValidationFailedException $exception, ?string $stateHash) use (&$pathsByHash): GraphQLUserError {
 			$prefix = $stateHash !== null ? ($pathsByHash[$stateHash] ?? '') : '';
 			if ($prefix === '') {
 				return GraphQLUserError::validationFailed($exception->getErrors());
@@ -533,61 +685,20 @@ final class SqlResolver implements GraphQLResolverInterface
 
 			return GraphQLUserError::validationFailed($prefixed);
 		};
-
-		$this->writer->flush(
-			$session,
-			$operation,
-			$scopes,
-			validateDraft: true,
-			mapException: $mapException,
-		);
 	}
 
 	/**
-	 * @param Closure(AuthorizedSelection, list<string>): void $afterAuthorize
+	 * @param list<CollectionInterface> $collections
 	 */
-	private function resolveDetachedParentRelation(
-		mixed $source,
-		RelationInterface $relation,
-		OperationContext $childContext,
-		Closure $afterAuthorize,
-	): mixed {
-		$parent = $relation->getParent();
-		if (! $parent instanceof CollectionInterface) {
-			throw new LogicException("Relation '{$relation->getName()}' has no parent collection.");
-		}
-		$isSingle = $relation->getCardinality()->isSingle();
-		$parentValues = $this->extractSourceFields($source, $parent->getPrimaryKey());
-		if ($parentValues === null) {
-			$this->authorization->authorize($childContext);
+	private function scopedLookupRuntime(array $collections, OperationContext $context): DataRuntime
+	{
+		$planner = new QueryScopePlanner($this->runtime->getBehaviors(), $this->policies);
+		$scopes = $planner->plan($this->runtime->getScopeContext(), $collections, $context->user, $context, includePolicies: true);
 
-			return $isSingle ? null : [];
-		}
-
-		return $this->reader->run(
-			$childContext,
-			function (SelectQuery $targetQuery, AuthorizedSelection $selection) use ($parent, $parentValues, $relation, $childContext, $isSingle): mixed {
-				$collections = [$parent, ...iterator_to_array($selection->collections(), false)];
-				if ($relation instanceof MembershipCollectionsInterface) {
-					array_push($collections, ...$relation->getMembershipCollections());
-				}
-				$scopes = $this->scopes->plan($this->runtime->getScopes(), $collections, $childContext->user);
-				$parentQuery = $this->runtime->withScopes($scopes)->query($parent);
-				$parentQuery->select(...array_map($parentQuery->field(...), $parent->getPrimaryKey()));
-				$selection->select($parentQuery->relation($relation->getName()));
-				$row = $parentQuery->fetchOne($parent->getKey($parentValues));
-				$related = is_array($row) ? ($row[$relation->getName()] ?? null) : null;
-
-				if ($isSingle) {
-					return is_array($related) ? $this->exportObject($selection, $related) : null;
-				}
-
-				return is_array($related)
-					? array_map(fn (array $item): object => $this->exportObject($selection, $item), $related)
-					: [];
-			},
-			afterAuthorize: $afterAuthorize,
-		);
+		return $this->runtime
+			->withoutAuthorization()
+			->withoutBehaviors()
+			->withScopeContext($scopes);
 	}
 
 	private function requireRecord(Session $session, object $representation): RecordState
@@ -619,17 +730,6 @@ final class SqlResolver implements GraphQLResolverInterface
 	}
 
 	/**
-	 * @param array<string, mixed> $row
-	 */
-	private function exportObject(AuthorizedSelection $selection, array $row): object
-	{
-		$exported = $selection->export($row, $this->wireMapper(...), asObject: true, onObject: $this->rememberNode(...));
-		assert(is_object($exported));
-
-		return $exported;
-	}
-
-	/**
 	 * @param array<string, mixed> $scalars
 	 * @return array<string, mixed>
 	 */
@@ -642,42 +742,18 @@ final class SqlResolver implements GraphQLResolverInterface
 			->to([]);
 	}
 
-	private function rememberNode(object $node, OperationContext $context): void
-	{
-		$this->eagerNodes[$node] = $context;
-	}
-
 	/**
 	 * @param list<string> $customRelations
-	 * @return Closure(AuthorizedSelection, list<string>): void
 	 */
-	private function assertCustomRelationsReadable(array $customRelations, mixed $user): Closure
+	private function assertCustomRelationsReadable(array $customRelations, OperationContext $context): void
 	{
-		return static function (AuthorizedSelection $selection, array $readable) use ($customRelations, $user): void {
-			foreach ($customRelations as $relationName) {
-				if (! in_array($relationName, $readable, true)) {
-					throw new AccessDeniedException($user);
-				}
-			}
-		};
-	}
-
-	/**
-	 * @param array<int|string, mixed> $fields
-	 */
-	private function assertNoSelfM2M(CollectionInterface $collection, array $fields): void
-	{
-		foreach ($fields as $key => $value) {
-			if (! is_string($key)) {
-				continue;
-			}
-			$relation = $collection->getRelation($key);
-			if ($relation instanceof MembershipCollectionsInterface && $relation->getCollection() === $collection) {
-				throw new GraphQLUserError(
-					'Self-referencing many-to-many relations cannot be traversed from a custom-permission root.',
-					'INVALID_OPERATION',
-					$key,
-				);
+		if ($customRelations === []) {
+			return;
+		}
+		$readable = $this->policies->readableFields($context);
+		foreach ($customRelations as $relationName) {
+			if (! in_array($relationName, $readable, true)) {
+				throw AccessDeniedException::forUser($context->user);
 			}
 		}
 	}

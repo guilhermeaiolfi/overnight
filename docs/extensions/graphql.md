@@ -78,18 +78,18 @@ $registry->collection("post")
 
 ### Step 2: Register Policies & Build the Schema
 
-Collections are **default-deny** in GraphQL. Register a collection policy (see [Collection Policies and Behaviors](../collection-policies.md)) and let `GraphQLExtension` wire `SqlResolver` onto `DataRuntime`, `PolicyGate`, `PolicyResolver`, `BehaviorResolver`, `QueryScopePlanner`, and `ExecutedWriteValidator`:
+Collections are **default-deny** in GraphQL. Register a collection policy (see [Collection Policies and Behaviors](../collection-policies.md)) and let `GraphQLExtension` wire `SqlResolver` onto `DataRuntime::forUser()`, `PolicyGate`, `PolicyResolver`, `BehaviorResolver`, and `ExecutedWriteValidator`:
 
 ```php
-use ON\Auth\AllowAllPolicy;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\Init\Attribute\On;
 
 #[On]
 public function configure(DataDefinitionConfigureEvent $event): void
 {
-    $event->registry->collection('user')->policy(AllowAllPolicy::class);
-    $event->registry->collection('post')->policy(AllowAllPolicy::class);
+    $event->definitions->collection('user')->policy(AllowAllPolicy::class);
+    $event->definitions->collection('post')->policy(AllowAllPolicy::class);
 }
 ```
 
@@ -151,7 +151,7 @@ new GraphQLRegistryGenerator(
 
 ### SqlResolver
 
-Executes queries and single-session graph writes through `ON\DataIntegration`'s shared `CollectionReader`, `CollectionWriter`, `AuthorizedSelection`, and `WriteGraph` over `ON\Data\DataRuntime`, enforcing `PolicyGate`, `PolicyResolver` (`readableFields`/`writableFields`), `QueryScopePlanner` (`policy.*` and behavior `scope.*` predicates), `BehaviorResolver` / `FlushHooks`, `ExecutedWriteValidator` (`beforeCommit`), and native batched `SelectQuery` relation loading (`GenericDataLoader` remains available on `GraphQLContext` for custom resolvers).
+Executes queries and single-session graph writes through `ON\Data\DataRuntime::forUser($user)` and `ON\Data\ORM\Session`, enforcing `ON\Data\Policy\PolicyGate`, `PolicyResolver` (`readableFields`/`writableFields`), `QueryScopePlanner` (`policy.*` and behavior `scope.*` predicates), `BehaviorResolver`, `ExecutedWriteValidator` (draft + `beforeCommit` receipt validation), and native batched `SelectQuery` relation loading (`GenericDataLoader` remains available on `GraphQLContext` for custom resolvers).
 
 ### Custom Resolver
 
@@ -181,16 +181,16 @@ class MyResolver implements GraphQLResolverInterface
 
 ## Policies, Behaviors & Permission Operations
 
-GraphQL uses the shared `ON\Auth\PolicyGate` and `ON\DataIntegration\Behavior` pipeline documented in [Collection Policies and Behaviors](../collection-policies.md):
+GraphQL uses the shared `ON\Data\Policy\PolicyGate` and `ON\Data\Behavior\Behavior` pipeline documented in [Collection Policies and Behaviors](../collection-policies.md):
 
 - Collections without a policy fail closed (`UNAUTHENTICATED` for guests, `FORBIDDEN` for authenticated users).
 - `GraphQLMiddleware` resolves the current identity from `AuthenticationServiceInterface` into an operation-local `GraphQLContext`.
 - `readableFields()` and `writableFields()` are enforced across selections (including `@skip`/`@include` directives, fragments, and aliases), filter arguments, `sort` fields, and mutation inputs.
-- All registered behaviors (`Timestamps`, `Blameable`, `TenantScoped`, `SoftDeletes`, `Slug`, `Auditable`, `RevisionAddon`, and custom behaviors) run automatically.
+- All registered behaviors (`Timestamps`, `Blameable`, `TenantScoped`, `SoftDeletes`, `Slug`, `Auditable`, `FileUpload`, `RevisionAddon`, and custom behaviors) run automatically.
 - Expose behavior-owned permissions via `permissionOperations` (or `$generator->addPermissionOperation()`):
 
 ```php
-use ON\DataIntegration\Behavior\SoftDeletePermission;
+use ON\Data\Behavior\SoftDeletePermission;
 use ON\GraphQL\GraphQLExtension;
 
 $app->install(GraphQLExtension::class, [
@@ -504,7 +504,7 @@ The `Upload` scalar is strictly input-only — it cannot be serialized in query 
 
 ## Lifecycle Events
 
-For domain mutation hooks (timestamps, auditing, slugs, revisions, custom workflows), register `Behavior` or `RegistryBehavior` handlers directly on `$event->registry` inside `DataDefinitionConfigureEvent` (see [Collection Policies and Behaviors](../collection-policies.md)).
+For domain mutation hooks (timestamps, auditing, slugs, revisions, custom workflows), register `Behavior` or `RegistryBehavior` handlers directly on `$event->definitions` inside `DataDefinitionConfigureEvent` (see [Collection Policies and Behaviors](../collection-policies.md)).
 
 ### Available Events
 
@@ -628,7 +628,6 @@ The extension uses `GraphQLUserError` for structured, client-safe errors with ex
 | `UNAUTHENTICATED` | Guest caller denied by collection policy |
 | `FORBIDDEN` | Authenticated caller denied by collection policy or behavior guard |
 | `INVALID_INPUT` | Unsupported nested relation, occupied `HasOne` update, or conflicting input |
-| `INVALID_OPERATION` | Unsupported traversal (e.g., self-referencing M2M from a custom-permission root) |
 | `VALIDATION_ERROR` | Input or `beforeCommit` `ExecutedWriteValidator` validation failed (includes `validationErrors` map) |
 | `DUPLICATE` | Unique constraint violation |
 | `REQUIRED_FIELD` | NOT NULL constraint violation |

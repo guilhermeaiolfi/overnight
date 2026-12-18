@@ -6,11 +6,6 @@ namespace ON\RestApi\Mutation;
 
 use DateTimeInterface;
 use InvalidArgumentException;
-use LogicException;
-use ON\Auth\Action;
-use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\MembershipCollectionsInterface;
@@ -18,17 +13,19 @@ use ON\Data\Key;
 use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\QueryScopePlanner;
+use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Record\RecordState;
 use ON\Data\ORM\Representation\State\RepresentationState;
 use ON\Data\ORM\Session;
-use ON\Data\Query\Scope\ScopeSet;
-use ON\DataIntegration\BehaviorResolver;
-use ON\DataIntegration\CollectionReader;
-use ON\DataIntegration\CollectionWriter;
+use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
+use ON\Data\Query\Scope\ScopeContext;
 use ON\DataIntegration\ExecutedWriteValidator;
-use ON\DataIntegration\OperationContext;
-use ON\DataIntegration\QueryScopePlanner;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Mutation\Payload\DirectusPayloadParser;
 use ON\RestApi\Mutation\Payload\RelationMutation;
@@ -43,30 +40,23 @@ use Throwable;
 use UnitEnum;
 
 /**
- * Directus payload → PolicyGate → Behavior::handle → DirectusMutationBinder → FlushHooks
- * → Session::flush(beforeCommit: ExecutedWriteValidator) → Behavior::afterCommit → authorized reload.
+ * Coordinates Directus REST mutations over ON\Data's unified DataRuntime::forUser()
+ * Session pipeline, preserving Directus relation edits, If-Match preconditions,
+ * path-aware validation errors, and authorized post-commit reloads.
  *
  * Batch operations share one Session and one flush (one transaction when the
  * command executor is transactional).
  */
 final class MutationCoordinator
 {
-	private readonly CollectionReader $reader;
-	private readonly CollectionWriter $writer;
-
 	public function __construct(
-		private readonly SessionFactory $sessions,
 		private readonly DirectusMutationBinder $binder,
 		private readonly DirectusPayloadParser $parser,
 		private readonly DataRuntime $runtime,
 		private readonly PolicyGate $authorization,
 		private readonly PolicyResolver $policies,
-		private readonly BehaviorResolver $behaviors,
-		private readonly QueryScopePlanner $scopes,
 		private readonly ExecutedWriteValidator $validate,
 	) {
-		$this->reader = new CollectionReader($runtime, $authorization, $policies, $behaviors, $scopes);
-		$this->writer = new CollectionWriter($authorization, $behaviors, $validate);
 	}
 
 	/**
@@ -195,27 +185,22 @@ final class MutationCoordinator
 			$user,
 			count($keys) === 1 ? $keys[0] : null,
 		);
+		$scopedLookup = $this->scopedLookupRuntime([$collection], $rootContext);
 
-		$this->run($rootContext, function () use ($collection, $keys, $rootContext, $checkPrecondition): void {
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $rootContext->user, $rootContext);
-			$scopedRuntime = $this->runtime->withScopes($scopes);
+		$this->binder->resetLookupCache();
+		$session = $this->runtime->forUser($user)->session();
+		foreach ($keys as $key) {
+			$this->binder->bindDelete($session, $collection, $key, $scopedLookup, $checkPrecondition);
+		}
 
-			$session = $this->sessions->create();
-			$this->binder->resetLookupCache();
-			$roots = [];
-			foreach ($keys as $key) {
-				$roots[] = $this->binder->bindDelete($session, $collection, $key, $scopedRuntime, $checkPrecondition);
-			}
-
-			$this->flush($session, $roots, $rootContext, $scopes);
-		});
+		$this->flushSession($session, $collection);
 
 		return true;
 	}
 
 	/**
 	 * Execute a behavior-translated write permission (Action::Update or Action::Delete)
-	 * without accepting caller-supplied write payloads.
+	 * via Session::perform() without accepting caller-supplied write payloads.
 	 *
 	 * @param class-string $output
 	 * @return array<string, mixed>|null
@@ -227,7 +212,8 @@ final class MutationCoordinator
 		mixed $user = null,
 		string $output = PhpRepresentation::class,
 	): ?array {
-		$operation = $this->behaviors->operationFor($collection, $permission) ?? throw new AccessDeniedException($user);
+		$operation = $this->runtime->getBehaviors()->operationFor($collection, $permission)
+			?? throw AccessDeniedException::forUser($user);
 		if ($operation !== Action::Update && $operation !== Action::Delete) {
 			throw new InvalidArgumentException("Permission '{$permission->name}' does not map to a write operation.");
 		}
@@ -235,49 +221,28 @@ final class MutationCoordinator
 		$key = PrimaryKey::of($collection)->getValue($identity);
 		$context = new OperationContext($collection, $operation, $user, $key, permission: $permission);
 		$this->authorization->authorize($context);
-		$authorized = clone $context;
 
-		return $this->run($context, function () use ($collection, $operation, $permission, $key, $context, $authorized, $output): ?array {
-			$touched = [$collection];
-			$mutation = null;
-			if ($operation === Action::Update) {
-				if ($context->data === []) {
-					throw new LogicException("Behavior permission '{$permission->name}' must supply write data.");
-				}
-				$mutation = $this->parser->parse($collection, $context->data);
-				$this->assertVisibleRelations($mutation->relations);
-				$this->collectMutationCollections($mutation->relations, $touched);
-			}
+		$scopedLookup = $this->scopedLookupRuntime([$collection], $context);
+		$this->binder->resetLookupCache();
+		$existing = $this->binder->findExistingRow($collection, $key, $scopedLookup)
+			?? throw RestApiError::notFound();
 
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), $touched, $context->user, $context);
-			$scopedRuntime = $this->runtime->withScopes($scopes);
+		$requestRuntime = $this->runtime->forUser($user);
+		if ($operation === Action::Update) {
+			$requestRuntime = $requestRuntime->withValidator($this->validate, validateDraft: true);
+		}
 
-			$session = $this->sessions->create();
-			$this->binder->resetLookupCache();
-			if ($operation === Action::Delete) {
-				$bound = $this->binder->bindDelete($session, $collection, $key, $scopedRuntime);
-			} else {
-				$bound = $this->binder->bindUpdate(
-					$session,
-					$collection,
-					$mutation,
-					$key,
-					$scopedRuntime,
-					$authorized,
-					$this->authorization,
-					valuesArePhp: true,
-				);
-			}
+		$session = $requestRuntime->session();
+		$session->perform($collection, $permission, $key);
+		$session->getRecords()->get($key)?->mergeCleanValues($existing);
 
-			$this->flush($session, [$bound], $context, $scopes);
+		$this->flushSession($session, $collection);
 
-			if ($operation === Action::Delete) {
-				return null;
-			}
+		if ($operation === Action::Delete) {
+			return null;
+		}
 
-			// Reload through a fresh normal Action::Get scope (e.g., restored row is now live).
-			return $this->reloadAuthorized($session, $bound, $context->user, $output);
-		});
+		return $this->reloadAuthorizedKey($collection, $key, $user, $output);
 	}
 
 	/**
@@ -342,157 +307,136 @@ final class MutationCoordinator
 			];
 		}
 
-		$single = count($prepared) === 1;
-		$rootContext = $single
+		$rootContext = count($prepared) === 1
 			? $prepared[0]['context']
 			: new OperationContext($collection, $action, $user);
-		$contexts = array_map(static fn (array $entry): OperationContext => $entry['context'], $prepared);
 
-		return $this->runAll($contexts, function () use (
-			$action,
-			$collection,
-			$prepared,
-			$rootContext,
-			$output,
-			$checkPrecondition,
-		): array {
-			$this->binder->resetLookupCache();
+		$this->binder->resetLookupCache();
 
-			if ($action === Action::Update) {
-				$rootScopes = $this->scopes->plan($this->runtime->getScopes(), [$collection], $rootContext->user, $rootContext);
-				$rootScopedRuntime = $this->runtime->withScopes($rootScopes);
-				foreach ($prepared as $entry) {
-					assert($entry['identity'] instanceof Key);
-					$existing = $this->binder->findExistingRow($collection, $entry['identity'], $rootScopedRuntime)
-						?? throw RestApiError::notFound();
-					if ($checkPrecondition !== null) {
-						$checkPrecondition($collection, $entry['identity'], $existing);
-					}
+		if ($action === Action::Update) {
+			$rootScopedLookup = $this->scopedLookupRuntime([$collection], $rootContext);
+			foreach ($prepared as $entry) {
+				assert($entry['identity'] instanceof Key);
+				$existing = $this->binder->findExistingRow($collection, $entry['identity'], $rootScopedLookup)
+					?? throw RestApiError::notFound();
+				if ($checkPrecondition !== null) {
+					$checkPrecondition($collection, $entry['identity'], $existing);
 				}
 			}
-
-			$parsed = [];
-			$touched = [$collection];
-			foreach ($prepared as $entry) {
-				$data = $entry['context']->data;
-				$mutation = $this->parser->parse($collection, $data);
-				$this->assertVisibleRelations($mutation->relations);
-				$this->collectMutationCollections($mutation->relations, $touched);
-				$parsed[] = $entry + ['mutation' => $mutation];
-			}
-
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), $touched, $rootContext->user, $rootContext);
-			$scopedRuntime = $this->runtime->withScopes($scopes);
-
-			$session = $this->sessions->create();
-			$roots = [];
-			foreach ($parsed as $entry) {
-				$roots[] = $action === Action::Create
-					? $this->binder->bindCreate(
-						$session,
-						$collection,
-						$entry['mutation'],
-						$scopedRuntime,
-						$entry['authorized'],
-						$this->authorization,
-						valuesArePhp: true,
-						submittedValues: $entry['submittedDates'],
-					)
-					: $this->binder->bindUpdate(
-						$session,
-						$collection,
-						$entry['mutation'],
-						$entry['identity'],
-						$scopedRuntime,
-						$entry['authorized'],
-						$this->authorization,
-						valuesArePhp: true,
-						submittedValues: $entry['submittedDates'],
-					);
-			}
-
-			$this->flush($session, $roots, $rootContext, $scopes);
-
-			$results = [];
-			foreach ($roots as $bound) {
-				$results[] = $this->reloadAuthorized($session, $bound, $rootContext->user, $output);
-			}
-
-			return $results;
-		});
-	}
-
-	/**
-	 * @template T
-	 * @param list<OperationContext> $contexts
-	 * @param callable(): T $next
-	 * @return T
-	 */
-	private function runAll(array $contexts, callable $next): mixed
-	{
-		$runner = static fn (): mixed => $next();
-		foreach (array_reverse($contexts) as $context) {
-			$runner = fn (): mixed => $this->run($context, $runner);
 		}
 
-		return $runner();
-	}
+		$parsed = [];
+		$touched = [$collection];
+		foreach ($prepared as $entry) {
+			$mutation = $this->parser->parse($collection, $entry['context']->data);
+			$this->assertVisibleRelations($mutation->relations);
+			$this->collectMutationCollections($mutation->relations, $touched);
+			$parsed[] = $entry + ['mutation' => $mutation];
+		}
 
-	/**
-	 * @template T
-	 * @param callable(): T $next
-	 * @return T
-	 */
-	private function run(OperationContext $context, callable $next): mixed
-	{
-		return $this->behaviors->run($context, $next(...));
-	}
+		$scopedLookup = $this->scopedLookupRuntime($touched, $rootContext);
 
-	/**
-	 * @param list<BoundMutation> $roots
-	 */
-	private function flush(
-		Session $session,
-		array $roots,
-		OperationContext $rootContext,
-		ScopeSet $scopes,
-	): FlushResult {
+		/** @var array<string, BoundMutation> $boundByHash */
 		$boundByHash = [];
-		$recordParents = [];
-		foreach ($roots as $root) {
-			$this->indexBoundNodes($root, $boundByHash, $recordParents);
+		$validator = $this->validate->decorate(
+			prepareValues: function (array $values, ?string $stateHash) use (&$boundByHash): array {
+				$bound = $stateHash !== null ? ($boundByHash[$stateHash] ?? null) : null;
+
+				return $bound === null ? $values : $this->restoreSubmittedDates($values, $bound->submittedValues);
+			},
+			mapException: function (ValidationFailedException $exception, ?string $stateHash) use (&$boundByHash): RestApiError {
+				$bound = $stateHash !== null ? ($boundByHash[$stateHash] ?? null) : null;
+
+				return $this->toValidationError($exception, $bound);
+			},
+		);
+
+		$session = $this->runtime
+			->forUser($user)
+			->withValidator($validator, validateDraft: true)
+			->session();
+
+		$roots = [];
+		foreach ($parsed as $entry) {
+			$roots[] = $action === Action::Create
+				? $this->binder->bindCreate(
+					$session,
+					$collection,
+					$entry['mutation'],
+					$scopedLookup,
+					$entry['authorized'],
+					$this->authorization,
+					valuesArePhp: true,
+					submittedValues: $entry['submittedDates'],
+				)
+				: $this->binder->bindUpdate(
+					$session,
+					$collection,
+					$entry['mutation'],
+					$entry['identity'],
+					$scopedLookup,
+					$entry['authorized'],
+					$this->authorization,
+					valuesArePhp: true,
+					submittedValues: $entry['submittedDates'],
+				);
 		}
-		$rootContext->recordParents = $recordParents;
 
-		$prepareValues = function (array $values, ?string $stateHash) use ($boundByHash): array {
-			$bound = $stateHash !== null ? ($boundByHash[$stateHash] ?? null) : null;
+		foreach ($roots as $root) {
+			$this->indexBoundNodes($root, $boundByHash);
+		}
 
-			return $bound === null ? $values : $this->restoreSubmittedDates($values, $bound->submittedValues);
-		};
-		$mapException = function (ValidationFailedException $exception, ?string $stateHash) use ($boundByHash): RestApiError {
-			$bound = $stateHash !== null ? ($boundByHash[$stateHash] ?? null) : null;
+		$this->flushSession($session, $collection);
 
-			return $this->toValidationError($exception, $bound);
-		};
+		$results = [];
+		foreach ($roots as $bound) {
+			$results[] = $this->reloadAuthorized($session, $bound, $user, $output);
+		}
 
+		return $results;
+	}
+
+	private function flushSession(Session $session, CollectionInterface $collection): FlushResult
+	{
 		try {
-			return $this->writer->flush(
-				$session,
-				$rootContext,
-				$scopes,
-				validateDraft: true,
-				prepareValues: $prepareValues,
-				mapException: $mapException,
-			);
+			return $session->flush();
 		} catch (RestApiError|AccessDeniedException $exception) {
 			throw $exception;
+		} catch (UnexpectedAffectedRowsException) {
+			throw RestApiError::notFound();
 		} catch (ValidationFailedException $exception) {
 			throw RestApiError::validationFailed($exception->getErrors());
 		} catch (MappingException $exception) {
 			throw RestApiError::validationFailed(['_root' => [$exception->getMessage()]]);
 		} catch (Throwable $exception) {
-			throw RestApiError::databaseConstraint($exception, $rootContext->collection) ?? $exception;
+			throw RestApiError::databaseConstraint($exception, $collection) ?? $exception;
 		}
+	}
+
+	/**
+	 * Build a lookup runtime that enforces planned policy and behavior scopes without
+	 * triggering read middleware hooks or requiring Action::Get during write binding.
+	 *
+	 * @param list<CollectionInterface> $collections
+	 */
+	private function scopedLookupRuntime(array $collections, OperationContext $context): DataRuntime
+	{
+		$scopes = $this->planScopes($collections, $context);
+
+		return $this->runtime
+			->withoutAuthorization()
+			->withoutBehaviors()
+			->withScopeContext($scopes);
+	}
+
+	/**
+	 * @param list<CollectionInterface> $collections
+	 */
+	private function planScopes(array $collections, OperationContext $context): ScopeContext
+	{
+		$planner = new QueryScopePlanner($this->runtime->getBehaviors(), $this->policies);
+
+		return $planner->plan($this->runtime->getScopeContext(), $collections, $context->user, $context, includePolicies: true);
 	}
 
 	private function toValidationError(ValidationFailedException $exception, ?BoundMutation $bound): RestApiError
@@ -511,23 +455,15 @@ final class MutationCoordinator
 
 	/**
 	 * @param array<string, BoundMutation> $boundByHash
-	 * @param array<string, string> $recordParents
 	 */
-	private function indexBoundNodes(
-		BoundMutation $bound,
-		array &$boundByHash,
-		array &$recordParents,
-		?string $parentHash = null,
-	): void {
+	private function indexBoundNodes(BoundMutation $bound, array &$boundByHash): void
+	{
 		$currentHash = $bound->rootRecord instanceof RecordState ? $bound->rootRecord->getStateHash() : null;
 		if ($currentHash !== null) {
 			$boundByHash[$currentHash] = $bound;
-			if ($parentHash !== null && $parentHash !== $currentHash) {
-				$recordParents[$currentHash] ??= $parentHash;
-			}
 		}
 		foreach ($bound->related as $child) {
-			$this->indexBoundNodes($child, $boundByHash, $recordParents, $currentHash ?? $parentHash);
+			$this->indexBoundNodes($child, $boundByHash);
 		}
 	}
 
@@ -612,13 +548,31 @@ final class MutationCoordinator
 		string $output,
 	): ?array {
 		$key = $this->resolveKeyAfterFlush($session, $bound) ?? throw RestApiError::notFound();
-		$row = $this->reader->reload($bound->collection, $key, $user, ['*']);
+
+		return $this->reloadAuthorizedKey($bound->collection, $key, $user, $output);
+	}
+
+	/**
+	 * @param class-string $output
+	 * @return array<string, mixed>|null
+	 */
+	private function reloadAuthorizedKey(
+		CollectionInterface $collection,
+		Key $key,
+		mixed $user,
+		string $output,
+	): ?array {
+		if (! $this->authorization->can(new OperationContext($collection, Action::Get, $user, $key))) {
+			return null;
+		}
+
+		$row = $this->runtime->forUser($user)->query($collection)->fetchOne($key);
 		if (! is_array($row)) {
 			return null;
 		}
 
 		return map($row)
-			->args($bound->collection)
+			->args($collection)
 			->from(PhpRepresentation::class)
 			->as($output)
 			->to([]);

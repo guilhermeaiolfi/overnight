@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\DataIntegration;
 
+use Closure;
 use Cycle\Database\Config\DatabaseConfig as CycleDatabaseConfig;
 use Cycle\Database\Config\SQLite\MemoryConnectionConfig;
 use Cycle\Database\Config\SQLiteDriverConfig;
@@ -12,9 +13,15 @@ use Cycle\Database\DatabaseManager as CycleDatabaseManager;
 use Cycle\Database\Driver\DriverInterface;
 use DI\Container;
 use ON\Application;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Support\ServiceResolverInterface;
+use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\DataIntegration\Container\DataRuntimeFactory;
 use ON\DB\Cycle\CycleDatabase;
 use ON\DB\DatabaseConfig;
@@ -82,6 +89,71 @@ final class DataRuntimeFactoryTest extends TestCase
 		$connection = DataRuntimeFactory::connectionFromDatabase($pdoDb);
 		$this->assertSame('app_', $connection->tablePrefix());
 		$this->assertFalse($connection->insertReturningOverride());
+	}
+
+	public function testFactoryWiresSharedBehaviorResolverAndServiceResolverIntoDataRuntime(): void
+	{
+		$config = new DatabaseConfig();
+		$config->addDatabase(name: 'main', dsn: 'sqlite::memory:');
+		$store = new DatabaseStore();
+		$container = new Container();
+		$container->set(DatabaseConfig::class, $config);
+		$manager = new DatabaseManager($config, $container, $store);
+
+		/** @var PDO $pdo */
+		$pdo = $manager->getDatabase()->getConnection();
+		$pdo->exec('CREATE TABLE item (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
+		$pdo->exec("INSERT INTO item (name) VALUES ('alpha')");
+
+		$app = $this->createMock(Application::class);
+		$app->method('hasExtension')->with('data')->willReturn(false);
+
+		$calls = [];
+		$probe = new class ($calls) extends Behavior {
+			/** @param list<string> $calls */
+			public function __construct(private array &$calls)
+			{
+			}
+
+			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			{
+				$this->calls[] = $context->collection->getName() . ':' . ($options['tag'] ?? '');
+
+				return $next($context);
+			}
+		};
+
+		$services = new ContainerServiceResolver($container);
+		$behaviors = new BehaviorResolver($services);
+		$container->set(Application::class, $app);
+		$container->set(DatabaseManager::class, $manager);
+		$container->set(ConversionGateway::class, ConversionGateway::createDefault());
+		$container->set(ServiceResolverInterface::class, $services);
+		$container->set(BehaviorResolver::class, $behaviors);
+		$container->set($probe::class, $probe);
+
+		$runtime = (new DataRuntimeFactory())($container);
+
+		// Register runtime-only behavior AFTER DataRuntimeFactory created $runtime;
+		// both $runtime and $runtime->forUser(...) must observe it via the shared BehaviorResolver.
+		$behaviors->registerForCollection('item', $probe::class, ['tag' => 'shared']);
+
+		$definitions = new Definitions();
+		$definitions->collection('item')
+			->policy(AllowAllPolicy::class)
+			->primaryKey('id')
+			->field('id', 'int')->autoIncrement(true)->end()
+			->field('name', 'string')->end()
+			->end();
+		$registry = $definitions->build($services);
+
+		$query = $runtime->query($registry->getCollection('item'));
+		$query->select($query->name)->fetchAll();
+
+		$userQuery = $runtime->forUser((object) ['id' => 1])->query($registry->getCollection('item'));
+		$userQuery->select($userQuery->name)->fetchAll();
+
+		$this->assertSame(['item:shared', 'item:shared'], $calls);
 	}
 
 	public function testDataRuntimeRespectsScopedDatabaseInstances(): void

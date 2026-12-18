@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Tests\ON\RestApi;
 
 use ON\Application;
-use ON\Auth\AllowAllPolicy;
-use ON\DataIntegration\Definition\Registry;
+use ON\Data\Definition\Definitions;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\Testing\Preset\RestApiPreset;
 use ON\Testing\TestApplicationBuilder;
 use ON\Testing\TestCase;
@@ -41,7 +41,7 @@ final class RestMiddlewareValidationTest extends TestCase
 	{
 		$this->bootApp(static function (TestApplicationBuilder $builder) use ($messages): void {
 			$builder->with(RestApiPreset::class, ['validationMessages' => $messages])
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('user')
 						->policy(AllowAllPolicy::class)
 						->primaryKey('id')

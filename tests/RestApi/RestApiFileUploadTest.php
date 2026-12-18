@@ -7,9 +7,9 @@ namespace Tests\ON\RestApi;
 use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use ON\Application;
-use ON\Auth\AllowAllPolicy;
+use ON\Data\Definition\Definitions;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\Definition\Registry;
 use ON\Storage\StorageEntry;
 use ON\Storage\StorageExtension;
 use ON\Storage\StorageManager;
@@ -40,7 +40,7 @@ final class RestApiFileUploadTest extends TestCase
 
 	public function testMode1CrudReplaceClearDeleteRollbackAndBatchCreate(): void
 	{
-		$this->bootRestUploadApp(static function (Registry $registry, Application $app): void {
+		$this->bootRestUploadApp(static function (Definitions $registry, Application $app): void {
 			$registry->collection('doc')
 				->policy(AllowAllPolicy::class)
 				->use(FileUpload::class, [
@@ -110,7 +110,7 @@ final class RestApiFileUploadTest extends TestCase
 
 	public function testMode2MetadataColumnsWithImageDimensionsAndChecksum(): void
 	{
-		$this->bootRestUploadApp(static function (Registry $registry, Application $app): void {
+		$this->bootRestUploadApp(static function (Definitions $registry, Application $app): void {
 			$registry->collection('banner')
 				->policy(AllowAllPolicy::class)
 				->use(FileUpload::class, [
@@ -168,7 +168,7 @@ final class RestApiFileUploadTest extends TestCase
 
 	public function testMode3TargetCollectionFilesActionAndNestedUploads(): void
 	{
-		$this->bootRestUploadApp(static function (Registry $registry, Application $app): void {
+		$this->bootRestUploadApp(static function (Definitions $registry, Application $app): void {
 			$registry->collection('article')
 				->policy(AllowAllPolicy::class)
 				->use(FileUpload::class, [
@@ -253,7 +253,7 @@ final class RestApiFileUploadTest extends TestCase
 
 	public function testUnhandledUploadedFileReturns400ValidationError(): void
 	{
-		$this->bootRestUploadApp(static function (Registry $registry, Application $app): void {
+		$this->bootRestUploadApp(static function (Definitions $registry, Application $app): void {
 			$registry->collection('plain')
 				->policy(AllowAllPolicy::class)
 				->primaryKey('id')
@@ -269,7 +269,7 @@ final class RestApiFileUploadTest extends TestCase
 	}
 
 	/**
-	 * @param callable(Registry, Application): void $collections
+	 * @param callable(Definitions, Application): void $collections
 	 */
 	private function bootRestUploadApp(callable $collections): void
 	{

@@ -8,13 +8,13 @@ use DateTimeImmutable;
 use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use ON\Application;
-use ON\Auth\AllowAllPolicy;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Definition\Definitions;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffectOperation;
-use ON\DataIntegration\Behavior;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\Definition\Registry;
-use ON\DataIntegration\OperationContext;
 use ON\Storage\StorageExtension;
 use ON\Storage\StorageManager;
 use ON\Testing\Http\TestResponse;
@@ -262,7 +262,7 @@ final class NewsArticleMultipartUpdateTest extends TestCase
 						'local' => ['driver' => 'local', 'root' => $storageDir],
 					],
 				])
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('news_article')
 						->policy(AllowAllPolicy::class)
 						->use(NewsArticleStampBehavior::class)

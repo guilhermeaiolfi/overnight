@@ -8,9 +8,9 @@ use GraphQL\Error\DebugFlag;
 use GraphQL\GraphQL;
 use Laminas\Diactoros\ServerRequest;
 use Laminas\Diactoros\Stream;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\ORM\Exception\PersistenceException;
-use ON\DataIntegration\Definition\Registry;
 use ON\GraphQL\Error\GraphQLUserError;
 use ON\GraphQL\Middleware\GraphQLMiddleware;
 use ON\Validation\CollectionValidator;
@@ -18,6 +18,7 @@ use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Server\RequestHandlerInterface;
 use Tests\ON\GraphQL\Support\GraphQLTestFixtures;
+use Tests\ON\GraphQL\Support\KeylessCustomManyRelation;
 use Tests\ON\GraphQL\Support\SqliteTestDatabase;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -25,11 +26,11 @@ final class GraphQLSQLResolverTest extends TestCase
 {
 	use GraphQLTestFixtures;
 
-	private Registry $registry;
+	private Definitions $registry;
 
 	protected function setUp(): void
 	{
-		$this->registry = new Registry();
+		$this->registry = new Definitions();
 	}
 
 	public function testExecuteQueryAndFetchRealData(): void
@@ -55,12 +56,14 @@ final class GraphQLSQLResolverTest extends TestCase
 		$this->createUserCollection($this->registry);
 		$this->createPostCollection($this->registry);
 		$user = $this->registry->getCollection('user');
-		$user->hasMany('posts', 'post')
+		$user->relation('posts', KeylessCustomManyRelation::class)
+			->collection('post')
 			->metadata('gql::resolver', 'user.posts')
 			->end();
 
-		$resolver = $this->createSqlResolver($this->registry, $this->createTestDatabase());
-		$result = $resolver->resolveCollection($user);
+		$built = $this->buildRegistry($this->registry);
+		$resolver = $this->createSqlResolver($built, $this->createTestDatabase());
+		$result = $resolver->resolveCollection($built->getCollection('user'));
 
 		$this->assertSame(['John', 'Jane'], array_column($result['items'], 'name'));
 	}
@@ -303,10 +306,11 @@ final class GraphQLSQLResolverTest extends TestCase
 			->orderBy(['id' => 'desc'])
 			->end();
 		$database = $this->createTestDatabase();
-		$resolver = $this->createSqlResolver($this->registry, $database);
+		$built = $this->buildRegistry($this->registry);
+		$resolver = $this->createSqlResolver($built, $database);
 
 		try {
-			$resolver->resolveCreate($user, ['name' => 'Alex', 'latest_post' => ['title' => 'Post 4']]);
+			$resolver->resolveCreate($built->getCollection('user'), ['name' => 'Alex', 'latest_post' => ['title' => 'Post 4']]);
 			$this->fail('The derived relation must reject the nested create.');
 		} catch (GraphQLUserError $error) {
 			$this->assertSame('INVALID_INPUT', $error->getExtensions()['code']);
@@ -320,11 +324,12 @@ final class GraphQLSQLResolverTest extends TestCase
 	public function testNestedCreateRollsBackWhenTheDeclaredSourceKeyIsNull(): void
 	{
 		$database = $this->createDocumentWithNotes();
-		$resolver = $this->createSqlResolver($this->registry, $database);
+		$built = $this->buildRegistry($this->registry);
+		$resolver = $this->createSqlResolver($built, $database);
 
 		try {
 			$resolver->resolveCreate(
-				$this->registry->getCollection('document'),
+				$built->getCollection('document'),
 				['title' => 'Document', 'notes' => [['text' => 'Note']]],
 			);
 			$this->fail('The note requires the declared parent relation key.');
@@ -339,10 +344,11 @@ final class GraphQLSQLResolverTest extends TestCase
 	public function testNestedCreateReturnsParentWithHiddenIdentifierAndAnAlternateRelationKey(): void
 	{
 		$database = $this->createDocumentWithNotes();
-		$resolver = $this->createSqlResolver($this->registry, $database);
+		$built = $this->buildRegistry($this->registry);
+		$resolver = $this->createSqlResolver($built, $database);
 
 		$parent = $resolver->resolveCreate(
-			$this->registry->getCollection('document'),
+			$built->getCollection('document'),
 			['title' => 'Document', 'external_id' => 41, 'notes' => [['text' => 'Note']]],
 		);
 
@@ -404,11 +410,12 @@ final class GraphQLSQLResolverTest extends TestCase
 		$connection->beginTransaction();
 
 		try {
-			$resolver = $this->createSqlResolver($this->registry, $database);
+			$built = $this->buildRegistry($this->registry);
+			$resolver = $this->createSqlResolver($built, $database);
 			$this->expectException(PersistenceException::class);
 			$this->expectExceptionMessage('outermost transaction');
 			$resolver->resolveCreate(
-				$this->registry->getCollection('user'),
+				$built->getCollection('user'),
 				['name' => 'New user', 'posts' => [['title' => 'New post']]],
 			);
 		} finally {

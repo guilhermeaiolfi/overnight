@@ -6,8 +6,8 @@ namespace ON\GraphQL\Error;
 
 use GraphQL\Error\ClientAware;
 use GraphQL\Error\ProvidesExtensions;
-use ON\Auth\Exception\AccessDeniedException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\DataIntegration\DatabaseConstraintClassifier;
 use RuntimeException;
 use Throwable;
@@ -53,7 +53,7 @@ class GraphQLUserError extends RuntimeException implements ClientAware, Provides
 
 	public static function fromAccessDenied(AccessDeniedException $exception): self
 	{
-		return $exception->getCode() === 401
+		return $exception->isGuest()
 			? self::unauthenticated($exception->getMessage(), $exception)
 			: self::forbidden($exception->getMessage(), $exception);
 	}

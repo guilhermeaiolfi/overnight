@@ -4,17 +4,18 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration\Behavior\Upload;
 
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Session;
-use ON\DataIntegration\OperationContext;
 use ON\Storage\StagedUpload;
 
 interface UploadStrategyInterface
 {
-	public function define(CollectionInterface $collection, UploadFieldOptions $options): void;
+	public function define(Collection $collection, UploadFieldOptions $options): void;
 
 	/**
 	 * @return array{checksum: bool, dimensions: bool}

@@ -4,22 +4,23 @@ declare(strict_types=1);
 
 namespace ON\DataIntegration\Behavior\Upload;
 
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Session;
-use ON\DataIntegration\OperationContext;
 use ON\Storage\StagedUpload;
 
 abstract class AbstractUploadStrategy implements UploadStrategyInterface
 {
-	public function define(CollectionInterface $collection, UploadFieldOptions $options): void
+	public function define(Collection $collection, UploadFieldOptions $options): void
 	{
 		if (! $collection->hasField($options->field)) {
 			$collection->field($options->field, 'string')->nullable(true);
 		}
-		$collection->getField($options->field)->metadata('upload', true);
+		$collection->field($options->field)->metadata('upload', true);
 	}
 
 	public function stagingRequirements(CollectionInterface $collection, UploadFieldOptions $options): array

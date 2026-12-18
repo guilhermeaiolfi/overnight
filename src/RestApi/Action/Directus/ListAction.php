@@ -4,19 +4,15 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Action\Directus;
 
-use ON\Auth\Action;
-use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\SelectQuery;
-use ON\DataIntegration\BehaviorResolver;
-use ON\DataIntegration\OperationContext;
-use ON\DataIntegration\QueryScopePlanner;
 use ON\RestApi\Action\RestActionInterface;
 use ON\RestApi\Query\Parser\DirectusQueryParser;
 use ON\RestApi\Query\QueryContext;
@@ -36,14 +32,11 @@ final class ListAction implements RestActionInterface
 		private Registry $registry,
 		private DataRuntime $runtime,
 		private RestApiConfig $config,
-		private PolicyGate $authorization,
-		private PolicyResolver $policies,
-		private BehaviorResolver $behaviors,
-		private QueryScopePlanner $scopes,
+		PolicyResolver $policies,
 		private RestIdentityResolver $identity,
 		?DirectusQueryParser $parser = null,
 	) {
-		$this->parser = $parser ?? new DirectusQueryParser($runtime);
+		$this->parser = $parser ?? new DirectusQueryParser($runtime, $policies);
 	}
 
 	public function __invoke(array $params, mixed $payload = null, ?array $options = null): mixed
@@ -71,79 +64,51 @@ final class ListAction implements RestActionInterface
 		string $output = PhpRepresentation::class,
 		?UnitEnum $permission = null,
 	): array {
-		if ($permission !== null && $permission !== Action::List && $this->behaviors->operationFor($collection, $permission) !== Action::List) {
-			throw new AccessDeniedException($user);
-		}
+		$requestRuntime = $this->runtime->forUser($user);
 		$operation = new OperationContext($collection, Action::List, $user, permission: $permission);
 		$context = QueryContext::fromConfig($this->config);
-		$plan = $this->parser->authorize($operation, $queryParams, $context, $this->authorization, $this->policies);
+		$query = $this->parser->parse($collection, $queryParams, $context, $requestRuntime, $permission, $operation);
 
-		$next = function () use ($collection, $queryParams, $context, $operation, $plan, $output): array {
-			$scopes = $this->scopes->plan($this->runtime->getScopes(), $plan->collections, $operation->user, $operation);
-			$scopedRuntime = $this->runtime->withScopes($scopes);
-			$query = $this->parser->parse($collection, $queryParams, $context, $scopedRuntime, $plan);
+		if ($context->isAggregate()) {
+			$result = $this->aggregate($query, $context);
 
-			if ($context->isAggregate()) {
-				$result = $this->aggregate($query, $context);
-
-				return [
-					'data' => map($result)
-						->args($collection)
-						->from(PhpRepresentation::class)
-						->as($output)
-						->collection()
-						->to([]),
-				];
-			}
-
-			$result = $this->list($query, $context);
-			$rows = array_map(
-				static fn (array $row): array => $plan->stripUnreadableKeys($row),
-				$result['data'],
-			);
-			if ($context->hasNativeRelationAliases() && $output !== PhpRepresentation::class) {
-				$schema = $query->getFetchSchema();
-				$rows = array_map(static fn (array $row): array => RelationAliases::mapNative($row, $schema, $output), $rows);
-			}
-			$result['data'] = map($rows)
-				->args($collection)
-				->from(PhpRepresentation::class)
-				->as($output)
-				->collection()
-				->to([]);
-			$aliases = $context->getRelationResponseNames();
-			if (! $context->hasNativeRelationAliases() && $aliases !== []) {
-				$result['data'] = array_map(static fn (array $row): array => RelationAliases::apply($row, $aliases), $result['data']);
-			}
-
-			if ($result['meta'] === []) {
-				unset($result['meta']);
-			}
-
-			return $result;
-		};
-
-		return $this->behaviors->run($operation, $next);
-	}
-
-	/**
-	 * @return array{data: list<array<string, mixed>>, meta: array<string, int>}
-	 */
-	private function list(SelectQuery $query, QueryContext $context): array
-	{
-		$meta = [];
-		if (in_array('total_count', $context->getMeta(), true)) {
-			$meta['total_count'] = $this->countAll($query);
+			return [
+				'data' => map($result)
+					->args($collection)
+					->from(PhpRepresentation::class)
+					->as($output)
+					->collection()
+					->to([]),
+			];
 		}
 
-		if (in_array('filter_count', $context->getMeta(), true)) {
-			$meta['filter_count'] = $this->countFiltered($query);
+		$counts = array_intersect_key([
+			'total_count' => [RestConditionTag::REQUEST],
+			'filter_count' => [],
+		], array_flip($context->getMeta()));
+		['rows' => $rows, 'counts' => $meta] = $query->fetchWithCounts($counts);
+
+		if ($context->hasNativeRelationAliases() && $output !== PhpRepresentation::class) {
+			$schema = $query->getFetchSchema();
+			$rows = array_map(static fn (array $row): array => RelationAliases::mapNative($row, $schema, $output), $rows);
+		}
+		$data = map($rows)
+			->args($collection)
+			->from(PhpRepresentation::class)
+			->as($output)
+			->collection()
+			->to([]);
+		$aliases = $context->getRelationResponseNames();
+		if (! $context->hasNativeRelationAliases() && $aliases !== []) {
+			$data = array_map(static fn (array $row): array => RelationAliases::apply($row, $aliases), $data);
 		}
 
-		return [
-			'data' => $query->fetchAll(),
-			'meta' => $meta,
-		];
+		$result = ['data' => $data];
+		if ($meta !== []) {
+			$result['meta'] = $meta;
+		}
+
+		return $result;
 	}
 
 	/**
@@ -173,17 +138,5 @@ final class ListAction implements RestActionInterface
 		}
 
 		return $result;
-	}
-
-	private function countAll(SelectQuery $query): int
-	{
-		return $query->copy()
-			->withoutConditionPrefix(RestConditionTag::REQUEST)
-			->count();
-	}
-
-	private function countFiltered(SelectQuery $query): int
-	{
-		return $query->count();
 	}
 }

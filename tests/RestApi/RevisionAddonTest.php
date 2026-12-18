@@ -9,10 +9,11 @@ use Cycle\Database\Config\SQLite\MemoryConnectionConfig;
 use Cycle\Database\Config\SQLiteDriverConfig;
 use Cycle\Database\DatabaseManager as CycleDatabaseManager;
 use InvalidArgumentException;
-use ON\Auth\AbstractPolicy;
-use ON\Auth\Exception\AccessDeniedException;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\DataIntegration\OperationContext;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\AbstractPolicy;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\DB\DatabaseManager;
 use ON\RestApi\Addon\RevisionAddon;
 use ON\RestApi\RestApiConfig;
@@ -51,20 +52,20 @@ final class RevisionAddonTest extends TestCase
 				'rows' => [],
 			],
 		]);
-		$registry = new Registry();
-		$registry->collection('notes')
+		$definitions = new Definitions();
+		$definitions->collection('notes')
+			->policy(RevisionNotePolicy::class)
 			->primaryKey('id')
 			->field('id', 'primary')->autoIncrement(true)->end()
 			->field('title', 'string')->end()
 			->field('internal', 'string')->hidden(true)->end()
 			->end();
-		$registry->collection('labels')
+		$definitions->collection('labels')
 			->primaryKey('id')
 			->field('id', 'primary')->autoIncrement(true)->end()
 			->field('title', 'string')->end()
 			->end();
-
-		$registry->getCollection('notes')->metadata('overnight.policy', RevisionNotePolicy::class);
+		$registry = $this->buildRegistry($definitions);
 
 		$runtime = $this->createItems($registry, $db);
 		$addon = new RevisionAddon($registry, $manager, $runtime, config: new RestApiConfig([
@@ -237,19 +238,18 @@ final class RevisionAddonTest extends TestCase
 		$this->assertSame((int) $userRev['id'], (int) $byItem[2]['parent']);
 
 		// Exclusive HasMany omission records delete revision under parent.
-		$audit->execute('DELETE FROM revisions');
-		$registry->getCollection('user')->getRelations()->get('posts')->exclusive(true);
-		$operations->update('user', '1', ['posts' => [1]]);
+		[$exclusiveOps, $exclusiveAudit, , $exclusiveDb] = $this->setupRevisionHarness(nullablePostUserId: true, exclusivePosts: true);
+		$exclusiveOps->update('user', '1', ['posts' => [1]]);
 
-		$exclusiveRows = $this->fetchRevisions($audit);
+		$exclusiveRows = $this->fetchRevisions($exclusiveAudit);
 		$this->assertCount(2, $exclusiveRows);
 		$this->assertSame('post', $exclusiveRows[0]['collection']);
-		$this->assertSame('3', $exclusiveRows[0]['item_id']);
+		$this->assertSame('2', $exclusiveRows[0]['item_id']);
 		$this->assertSame('delete', $exclusiveRows[0]['action']);
 		$this->assertNull($exclusiveRows[0]['delta']);
 		$this->assertSame('user', $exclusiveRows[1]['collection']);
 		$this->assertSame((int) $exclusiveRows[1]['id'], (int) $exclusiveRows[0]['parent']);
-		$this->assertFalse($db->database()->query('SELECT id FROM post WHERE id = 3')->fetch());
+		$this->assertFalse($exclusiveDb->database()->query('SELECT id FROM post WHERE id = 2')->fetch());
 	}
 
 	public function testLinksMultiLevelNestedRevisionsToImmediateEmittingParent(): void
@@ -300,8 +300,9 @@ final class RevisionAddonTest extends TestCase
 		$manager = $this->createMock(DatabaseManager::class);
 		$manager->method('getDatabaseConnection')->willReturn($audit->pdo());
 
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$db = $this->createFullDatabase();
 		$runtime = $this->createItems($registry, $db);
 
@@ -325,7 +326,7 @@ final class RevisionAddonTest extends TestCase
 
 	public function testRejectsAnInvalidRevisionTableName(): void
 	{
-		$registry = new Registry();
+		$registry = $this->buildRegistry(new Definitions());
 		$addon = new RevisionAddon(
 			$registry,
 			$this->createMock(DatabaseManager::class),
@@ -387,14 +388,15 @@ final class RevisionAddonTest extends TestCase
 		$manager = $this->createMock(DatabaseManager::class);
 		$manager->method('getDatabaseConnection')->willReturn($audit->pdo());
 
-		$registry = new Registry();
-		$registry->collection('category')
+		$definitions = new Definitions();
+		$definitions->collection('category')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('parent_id', 'int')->nullable(true)->end()
 			->field('name', 'string')->end()
 			->hasMany('children', 'category')->innerKey('id')->outerKey('parent_id')->nullable(true)->end()
 			->end();
+		$registry = $this->buildRegistry($definitions);
 
 		$db = new PdoSqliteTestDatabase([
 			'category' => [
@@ -454,7 +456,7 @@ final class RevisionAddonTest extends TestCase
 	/**
 	 * @return array{0: object, 1: PdoSqliteTestDatabase, 2: Registry, 3: PdoSqliteTestDatabase}
 	 */
-	private function setupRevisionHarness(bool $nullablePostUserId = false): array
+	private function setupRevisionHarness(bool $nullablePostUserId = false, bool $exclusivePosts = false): array
 	{
 		$audit = new PdoSqliteTestDatabase([
 			'revisions' => [
@@ -474,12 +476,16 @@ final class RevisionAddonTest extends TestCase
 		$manager = $this->createMock(DatabaseManager::class);
 		$manager->method('getDatabaseConnection')->willReturn($audit->pdo());
 
-		$registry = new Registry();
+		$definitions = new Definitions();
 		if ($nullablePostUserId) {
-			$this->createUserCollection($registry);
-			$this->createPostCollection($registry);
-			$registry->getCollection('post')->getField('user_id')->nullable(true);
-			$registry->getCollection('user')->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->nullable(true)->end();
+			$this->createUserCollection($definitions);
+			$this->createPostCollection($definitions);
+			$definitions->collection('post')->field('user_id')->nullable(true);
+			$postsRel = $definitions->collection('user')->hasMany('posts', 'post')->innerKey('id')->outerKey('user_id')->nullable(true);
+			if ($exclusivePosts) {
+				$postsRel->exclusive(true);
+			}
+			$postsRel->end();
 			$db = new PdoSqliteTestDatabase([
 				'user' => [
 					'columns' => ['id' => 'INTEGER PRIMARY KEY', 'name' => 'TEXT', 'email' => 'TEXT', 'password' => 'TEXT'],
@@ -498,9 +504,10 @@ final class RevisionAddonTest extends TestCase
 				],
 			]);
 		} else {
-			$this->createFullSchema($registry);
+			$this->createFullSchema($definitions);
 			$db = $this->createFullDatabase();
 		}
+		$registry = $this->buildRegistry($definitions);
 
 		$runtime = $this->createItems($registry, $db);
 		$addon = new RevisionAddon($registry, $manager, $runtime);

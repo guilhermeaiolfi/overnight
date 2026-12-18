@@ -9,6 +9,7 @@ use ON\Cache\Init\Event\CacheClearersConfigureEvent;
 use ON\Console\Init\Event\ConsoleReadyEvent;
 use ON\Container\Init\Event\ContainerConfigureEvent;
 use ON\Container\Init\Event\ContainerReadyEvent;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\DataRuntime;
 use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Registry;
@@ -17,6 +18,7 @@ use ON\Data\Mapper\Mapping;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\DataIntegration\Command\DefinitionsClearCommand;
 use ON\DataIntegration\Command\DefinitionsWarmupCommand;
+use ON\DataIntegration\Container\BehaviorResolverFactory;
 use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\DataIntegration\Container\DataRuntimeFactory;
 use ON\DataIntegration\Container\DataRuntimeProviderFactory;
@@ -42,6 +44,7 @@ final class DataExtension extends AbstractExtension
 			Registry::class => DefinitionRegistryProvider::class,
 			DefinitionCache::class => DefinitionCacheFactory::class,
 			ConversionGateway::class => ConversionGatewayFactory::class,
+			BehaviorResolver::class => BehaviorResolverFactory::class,
 			DataRuntime::class => DataRuntimeFactory::class,
 			DataRuntimeProvider::class => DataRuntimeProviderFactory::class,
 		]);

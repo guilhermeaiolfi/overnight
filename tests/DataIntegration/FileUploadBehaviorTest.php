@@ -8,34 +8,32 @@ use DateTimeImmutable;
 use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use ON\Application;
-use ON\Auth\Action;
-use ON\Auth\AllowAllPolicy;
-use ON\Auth\Exception\AccessDeniedException;
-use ON\Auth\TenantResolverInterface;
 use ON\Auth\User\StandardUser;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\Clock;
+use ON\Data\Behavior\SoftDeletes;
+use ON\Data\Behavior\TenantResolverInterface;
+use ON\Data\Behavior\TenantScoped;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Exception\UnexpectedAffectedRowsException;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffect;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Session;
-use ON\Data\Query\Scope\ScopeSet;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Schema\RepresentationFieldSchema;
 use ON\Data\Schema\RepresentationSchema;
-use ON\DataIntegration\Behavior;
-use ON\DataIntegration\Behavior\Clock;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\Behavior\SoftDeletes;
-use ON\DataIntegration\Behavior\TenantScoped;
 use ON\DataIntegration\Behavior\Upload\AbstractUploadStrategy;
 use ON\DataIntegration\Behavior\Upload\UploadFieldOptions;
-use ON\DataIntegration\CollectionWriter;
 use ON\DataIntegration\DataExtension;
-use ON\DataIntegration\Definition\Registry;
-use ON\DataIntegration\OperationContext;
-use ON\DataIntegration\RepositoryManager;
+use ON\DataIntegration\ExecutedWriteValidator;
 use ON\Storage\StagedUpload;
 use ON\Storage\StorageEntry;
 use ON\Storage\StorageExtension;
@@ -82,8 +80,8 @@ final class FileUploadBehaviorTest extends TestCase
 		$primaryDir = $this->makeTempDir('mode1-primary');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $primaryDir]],
-			definitions: static function (Registry $registry, Application $app): void {
-				$registry->collection('doc')
+			definitions: static function (Definitions $definitions, Application $app): void {
+				$definitions->collection('doc')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'directory' => 'docs/{Y}/{m}',
@@ -105,16 +103,15 @@ final class FileUploadBehaviorTest extends TestCase
 			},
 		);
 
-		$repo = $app->service(RepositoryManager::class);
 		$storage = $app->service(StorageManager::class);
 
-		$result = $repo->create('doc', [
+		$result = $this->createRow($app, 'doc', [
 			'title' => 'First',
 			'file' => $this->uploadedFile('report.txt', 'v1-content'),
 			'keep_old' => $this->uploadedFile('archive.bin', 'keep-v1'),
 		]);
 		$id = $this->createdId($result, 'doc');
-		$created = $repo->get('doc', $id);
+		$created = $this->getRow($app, 'doc', $id);
 		$this->assertNotNull($created);
 
 		$key1 = $created['file'];
@@ -127,11 +124,11 @@ final class FileUploadBehaviorTest extends TestCase
 		$this->assertSame('keep-v1', $storage->get($keep1));
 
 		// Replace both files: file deletes old post-commit; keep_old preserves old
-		$repo->update('doc', $id, [
+		$this->updateRow($app, 'doc', $id, [
 			'file' => $this->uploadedFile('report.txt', 'v2-content'),
 			'keep_old' => $this->uploadedFile('archive.bin', 'keep-v2'),
 		]);
-		$updated = $repo->get('doc', $id);
+		$updated = $this->getRow($app, 'doc', $id);
 		$this->assertNotNull($updated);
 
 		$key2 = $updated['file'];
@@ -143,23 +140,23 @@ final class FileUploadBehaviorTest extends TestCase
 		$this->assertSame('keep-v2', $storage->get($keep2));
 
 		// Clear 'file' with null deletes key2 post-commit
-		$repo->update('doc', $id, ['file' => null]);
-		$cleared = $repo->get('doc', $id);
+		$this->updateRow($app, 'doc', $id, ['file' => null]);
+		$cleared = $this->getRow($app, 'doc', $id);
 		$this->assertNotNull($cleared);
 		$this->assertNull($cleared['file']);
 		$this->assertFalse($storage->exists($key2));
 
 		// Set new file, then hard delete record -> 'file' removed, 'keep_old' preserved
-		$repo->update('doc', $id, [
+		$this->updateRow($app, 'doc', $id, [
 			'file' => $this->uploadedFile('final.txt', 'v3-content'),
 		]);
-		$updated2 = $repo->get('doc', $id);
+		$updated2 = $this->getRow($app, 'doc', $id);
 		$this->assertNotNull($updated2);
 		$key3 = $updated2['file'];
 		$this->assertTrue($storage->exists($key3));
 
-		$repo->delete('doc', $id);
-		$this->assertNull($repo->get('doc', $id));
+		$this->deleteRow($app, 'doc', $id);
+		$this->assertNull($this->getRow($app, 'doc', $id));
 		$this->assertFalse($storage->exists($key3));
 		$this->assertTrue($storage->exists($keep2));
 	}
@@ -175,8 +172,8 @@ final class FileUploadBehaviorTest extends TestCase
 				'beta' => ['driver' => 'local', 'root' => $diskBDir],
 			],
 			defaultDisk: 'alpha',
-			definitions: static function (Registry $registry, Application $app): void {
-				$registry->collection('photo')
+			definitions: static function (Definitions $definitions, Application $app): void {
+				$definitions->collection('photo')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'field' => 'image',
@@ -201,16 +198,15 @@ final class FileUploadBehaviorTest extends TestCase
 			},
 		);
 
-		$repo = $app->service(RepositoryManager::class);
 		$storage = $app->service(StorageManager::class);
 		$pngBytes = base64_decode(self::ONE_BY_ONE_PNG_BASE64, true);
 		$this->assertIsString($pngBytes);
 
-		$res1 = $repo->create('photo', [
+		$res1 = $this->createRow($app, 'photo', [
 			'image' => $this->uploadedFile('tiny-pixel.PNG', $pngBytes, 'image/png'),
 		]);
 		$id1 = $this->createdId($res1, 'photo');
-		$created = $repo->get('photo', $id1);
+		$created = $this->getRow($app, 'photo', $id1);
 		$this->assertNotNull($created);
 
 		$keyAlpha = $created['image'];
@@ -227,20 +223,20 @@ final class FileUploadBehaviorTest extends TestCase
 		$this->assertTrue($storage->disk('alpha')->exists($keyAlpha));
 
 		// Explicit client title is preserved when provided alongside a new upload
-		$res2 = $repo->create('photo', [
+		$res2 = $this->createRow($app, 'photo', [
 			'image' => $this->uploadedFile('raw.txt', 'plain text', 'text/plain'),
 			'image_title' => 'Custom Human Title',
 		]);
 		$id2 = $this->createdId($res2, 'photo');
-		$customTitle = $repo->get('photo', $id2);
+		$customTitle = $this->getRow($app, 'photo', $id2);
 		$this->assertNotNull($customTitle);
 		$this->assertSame('Custom Human Title', $customTitle['image_title']);
 		$this->assertNull($customTitle['image_width']);
 		$this->assertNull($customTitle['image_height']);
 
 		// Clearing sets nullable metadata columns to null and removes physical file
-		$repo->update('photo', $id1, ['image' => null]);
-		$cleared = $repo->get('photo', $id1);
+		$this->updateRow($app, 'photo', $id1, ['image' => null]);
+		$cleared = $this->getRow($app, 'photo', $id1);
 		$this->assertNotNull($cleared);
 		$this->assertNull($cleared['image']);
 		$this->assertNull($cleared['image_name']);
@@ -253,7 +249,7 @@ final class FileUploadBehaviorTest extends TestCase
 		$storage->disk('beta')->put('manual-beta.txt', 'beta-bytes');
 		$app->pdo()->exec("UPDATE photo SET image = 'manual-beta.txt', image_disk = 'beta' WHERE id = " . (int) $id2);
 		$this->assertTrue($storage->disk('beta')->exists('manual-beta.txt'));
-		$repo->delete('photo', $id2);
+		$this->deleteRow($app, 'photo', $id2);
 		$this->assertFalse($storage->disk('beta')->exists('manual-beta.txt'));
 	}
 
@@ -269,9 +265,9 @@ final class FileUploadBehaviorTest extends TestCase
 
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app): void {
+			definitions: static function (Definitions $definitions, Application $app): void {
 				// Pre-defined target collection with additional behaviors (TenantScoped)
-				$registry->collection('files')
+				$definitions->collection('files')
 					->policy(AllowAllPolicy::class)
 					->use(TenantScoped::class)
 					->primaryKey('id')
@@ -285,7 +281,7 @@ final class FileUploadBehaviorTest extends TestCase
 					->field('uploaded_on', 'datetime')->nullable(true)->end();
 
 				// `uuid_files` and its `badge` relation are auto-created by CollectionUploadStrategy::define()
-				$registry->collection('article')
+				$definitions->collection('article')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'fields' => [
@@ -308,7 +304,7 @@ final class FileUploadBehaviorTest extends TestCase
 					->belongsTo('cover', 'files')->innerKey('cover_id')->outerKey('id')->end()
 					->hasMany('attachments', 'article_attachment')->innerKey('id')->outerKey('article_id')->end();
 
-				$registry->collection('article_attachment')
+				$definitions->collection('article_attachment')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'field' => 'asset_id',
@@ -326,12 +322,11 @@ final class FileUploadBehaviorTest extends TestCase
 		$pdo = $app->pdo();
 		$pdo->exec('PRAGMA foreign_keys = ON');
 
-		$repo = $app->service(RepositoryManager::class);
 		$storage = $app->service(StorageManager::class);
 		$tenantUser = new StandardUser(['id' => 1, 'tenant' => 42]);
 
 		// Create article with both int & UUID Mode 3 uploads + nested child upload
-		$res1 = $repo->create('article', [
+		$res1 = $this->createRow($app, 'article', [
 			'title' => 'Mode 3 Article',
 			'cover_id' => $this->uploadedFile('cover.txt', 'cover-v1'),
 			'badge_id' => $this->uploadedFile('badge.txt', 'badge-v1'),
@@ -340,57 +335,57 @@ final class FileUploadBehaviorTest extends TestCase
 			],
 		], $tenantUser);
 		$articleId = $this->createdId($res1, 'article');
-		$article = $repo->get('article', $articleId, user: $tenantUser);
+		$article = $this->getRow($app, 'article', $articleId, user: $tenantUser);
 		$this->assertNotNull($article);
 
 		$this->assertIsInt($article['cover_id']);
 		$this->assertIsString($article['badge_id']);
 		$this->assertSame(36, strlen($article['badge_id']));
 
-		$coverFile = $repo->get('files', $article['cover_id'], user: $tenantUser);
+		$coverFile = $this->getRow($app, 'files', $article['cover_id'], user: $tenantUser);
 		$this->assertNotNull($coverFile);
 		$this->assertSame(42, (int) $coverFile['tenant_id']);
 		$this->assertSame('cover.txt', $coverFile['filename_download']);
 		$this->assertSame('cover-v1', $storage->get($coverFile['filename_disk']));
 
-		$badgeFile = $repo->get('uuid_files', $article['badge_id'], user: $tenantUser);
+		$badgeFile = $this->getRow($app, 'uuid_files', $article['badge_id'], user: $tenantUser);
 		$this->assertNotNull($badgeFile);
 		$this->assertSame('badge.txt', $badgeFile['filename_download']);
 		$this->assertSame('badge-v1', $storage->get($badgeFile['filename_disk']));
 
 		$nestedAssetId = (int) $pdo->query('SELECT asset_id FROM article_attachment LIMIT 1')->fetchColumn();
-		$nestedFile = $repo->get('files', $nestedAssetId, user: $tenantUser);
+		$nestedFile = $this->getRow($app, 'files', $nestedAssetId, user: $tenantUser);
 		$this->assertNotNull($nestedFile);
 		$this->assertSame('nested-v1', $storage->get($nestedFile['filename_disk']));
 
 		// Replace cover_id -> old target row & physical file removed post-commit
-		$repo->update('article', $articleId, [
+		$this->updateRow($app, 'article', $articleId, [
 			'cover_id' => $this->uploadedFile('cover2.txt', 'cover-v2'),
 		], $tenantUser);
-		$replaced = $repo->get('article', $articleId, user: $tenantUser);
+		$replaced = $this->getRow($app, 'article', $articleId, user: $tenantUser);
 		$this->assertNotNull($replaced);
 		$this->assertNotSame($article['cover_id'], $replaced['cover_id']);
 		$this->assertFalse($storage->exists($coverFile['filename_disk']));
-		$this->assertNull($repo->get('files', $article['cover_id'], user: $tenantUser));
+		$this->assertNull($this->getRow($app, 'files', $article['cover_id'], user: $tenantUser));
 
 		// Shared FK protection: second article points to the same cover_id -> deleting first preserves shared file row & bytes
-		$res2 = $repo->create('article', [
+		$res2 = $this->createRow($app, 'article', [
 			'title' => 'Sharing Article',
 			'cover_id' => $replaced['cover_id'],
 		], $tenantUser);
 		$secondId = $this->createdId($res2, 'article');
-		$sharedCover = $repo->get('files', $replaced['cover_id'], user: $tenantUser);
+		$sharedCover = $this->getRow($app, 'files', $replaced['cover_id'], user: $tenantUser);
 		$this->assertNotNull($sharedCover);
 
 		$pdo->exec('DELETE FROM article_attachment WHERE article_id = ' . (int) $articleId);
-		$repo->delete('article', $articleId, $tenantUser);
+		$this->deleteRow($app, 'article', $articleId, $tenantUser);
 		$this->assertTrue($storage->exists($sharedCover['filename_disk']));
-		$this->assertNotNull($repo->get('files', $replaced['cover_id'], user: $tenantUser));
+		$this->assertNotNull($this->getRow($app, 'files', $replaced['cover_id'], user: $tenantUser));
 
 		// Deleting the second article allows post-commit target row & file cleanup
-		$repo->delete('article', $secondId, $tenantUser);
+		$this->deleteRow($app, 'article', $secondId, $tenantUser);
 		$this->assertFalse($storage->exists($sharedCover['filename_disk']));
-		$this->assertNull($repo->get('files', $replaced['cover_id'], user: $tenantUser));
+		$this->assertNull($this->getRow($app, 'files', $replaced['cover_id'], user: $tenantUser));
 	}
 
 	public function testMode3DeleteTargetRowFalsePreservesTargetRowAndPhysicalFile(): void
@@ -398,8 +393,8 @@ final class FileUploadBehaviorTest extends TestCase
 		$dir = $this->makeTempDir('mode3-preserve');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app): void {
-				$registry->collection('banner')
+			definitions: static function (Definitions $definitions, Application $app): void {
+				$definitions->collection('banner')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'field' => 'media_id',
@@ -414,18 +409,17 @@ final class FileUploadBehaviorTest extends TestCase
 			},
 		);
 
-		$repo = $app->service(RepositoryManager::class);
 		$storage = $app->service(StorageManager::class);
 
-		$res = $repo->create('banner', [
+		$res = $this->createRow($app, 'banner', [
 			'media_id' => $this->uploadedFile('banner.txt', 'banner-data'),
 		]);
 		$id = $this->createdId($res, 'banner');
-		$banner = $repo->get('banner', $id);
-		$fileRow = $repo->get('files', $banner['media_id']);
+		$banner = $this->getRow($app, 'banner', $id);
+		$fileRow = $this->getRow($app, 'files', $banner['media_id']);
 
-		$repo->delete('banner', $id);
-		$this->assertNotNull($repo->get('files', $banner['media_id']));
+		$this->deleteRow($app, 'banner', $id);
+		$this->assertNotNull($this->getRow($app, 'files', $banner['media_id']));
 		$this->assertTrue($storage->exists($fileRow['filename_disk']));
 	}
 
@@ -434,8 +428,8 @@ final class FileUploadBehaviorTest extends TestCase
 		$dir = $this->makeTempDir('rollback');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app): void {
-				$registry->collection('validated_doc')
+			definitions: static function (Definitions $definitions, Application $app): void {
+				$definitions->collection('validated_doc')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'fields' => [
@@ -465,7 +459,6 @@ final class FileUploadBehaviorTest extends TestCase
 			},
 		);
 
-		$repo = $app->service(RepositoryManager::class);
 		$storage = $app->service(StorageManager::class);
 
 		$badCases = [
@@ -485,7 +478,7 @@ final class FileUploadBehaviorTest extends TestCase
 
 		foreach ($badCases as $label => $badUpload) {
 			try {
-				$repo->create('validated_doc', ['code' => 'C1', 'first' => $badUpload]);
+				$this->createRow($app, 'validated_doc', ['code' => 'C1', 'first' => $badUpload]);
 				$this->fail("Expected validation failure for {$label}");
 			} catch (ValidationFailedException $exception) {
 				$this->assertArrayHasKey('first', $exception->getErrors(), $label);
@@ -495,7 +488,7 @@ final class FileUploadBehaviorTest extends TestCase
 
 		// Failure on 2nd upload field after 1st staged cleans up 1st staged file
 		try {
-			$repo->create('validated_doc', [
+			$this->createRow($app, 'validated_doc', [
 				'code' => 'C2',
 				'second' => $this->uploadedFile('ok.txt', 'hello', 'text/plain'),
 				'first' => $this->uploadedFile('spoof.png', 'text!', 'image/png'),
@@ -507,17 +500,17 @@ final class FileUploadBehaviorTest extends TestCase
 		$this->assertSame([], $this->storedFiles($storage));
 
 		// Valid record saved, then sibling validation failure on update preserves original file and deletes newly staged file
-		$savedRes = $repo->create('validated_doc', [
+		$savedRes = $this->createRow($app, 'validated_doc', [
 			'code' => 'UNIQUE-1',
 			'second' => $this->uploadedFile('saved.txt', 'original', 'text/plain'),
 		]);
 		$savedId = $this->createdId($savedRes, 'validated_doc');
-		$saved = $repo->get('validated_doc', $savedId);
+		$saved = $this->getRow($app, 'validated_doc', $savedId);
 		$savedKey = $saved['second'];
 		$this->assertSame([$savedKey], $this->storedFiles($storage));
 
 		try {
-			$repo->update('validated_doc', $savedId, [
+			$this->updateRow($app, 'validated_doc', $savedId, [
 				'code' => '',
 				'second' => $this->uploadedFile('replaced.txt', 'new-body', 'text/plain'),
 			]);
@@ -529,10 +522,10 @@ final class FileUploadBehaviorTest extends TestCase
 		$this->assertSame('original', $storage->get($savedKey));
 
 		// DB unique constraint failure after staging removes staged file AND Mode 3 target row
-		$repo->create('validated_doc', ['code' => 'DUP']);
+		$this->createRow($app, 'validated_doc', ['code' => 'DUP']);
 
 		try {
-			$repo->create('validated_doc', [
+			$this->createRow($app, 'validated_doc', [
 				'code' => 'DUP',
 				'second' => $this->uploadedFile('dup.txt', 'dup-body', 'text/plain'),
 				'ref_id' => $this->uploadedFile('ref.txt', 'ref-body', 'text/plain'),
@@ -544,22 +537,21 @@ final class FileUploadBehaviorTest extends TestCase
 		$this->assertSame([$savedKey], $this->storedFiles($storage));
 		$this->assertSame(0, (int) $app->pdo()->query('SELECT COUNT(*) FROM files')->fetchColumn());
 
-		// Missing target in RepositoryManager::update denies before staging (0 files touched)
+		// Missing target in authorized update denies before staging (0 files touched)
 		try {
-			$repo->update('validated_doc', 99999, [
+			$this->updateRow($app, 'validated_doc', 99999, [
 				'second' => $this->uploadedFile('denied.txt', 'denied-body', 'text/plain'),
 			]);
-			$this->fail('Expected AccessDeniedException for missing key in RepositoryManager::update().');
+			$this->fail('Expected AccessDeniedException for missing key in authorized update.');
 		} catch (AccessDeniedException) {
 			// expected
 		}
 		$this->assertSame([$savedKey], $this->storedFiles($storage));
 
-		// Concurrent 0-row SQL update in CollectionWriter::flush() cleans up staged file AND Mode 3 orphan target row
-		$docDef = $app->service(Registry::class)->getCollection('validated_doc');
+		// Concurrent 0-row SQL update in trusted Session::flush() cleans up staged file AND Mode 3 orphan target row
+		$docDef = $app->registry()->getCollection('validated_doc');
 		$this->assertNotNull($docDef);
-		$runtime = $app->service(DataRuntime::class);
-		$session = $runtime->session();
+		$session = $app->dataRuntime()->session();
 		$ghostRow = (object) [
 			'id' => 88888,
 			'second' => $this->uploadedFile('ghost.txt', 'ghost-body', 'text/plain'),
@@ -571,15 +563,8 @@ final class FileUploadBehaviorTest extends TestCase
 		$updateSchema->addField(new RepresentationFieldSchema('ref_id', $docDef, 'ref_id'));
 		$session->update($ghostRow, $updateSchema);
 
-		$writer = $app->service(CollectionWriter::class);
-		$updateCtx = new OperationContext($docDef, Action::Update, null, $docDef->getKey(88888));
-
 		try {
-			$writer->run(
-				$updateCtx,
-				static fn (): FlushResult => $writer->flush($session, $updateCtx, new ScopeSet()),
-				authorize: false,
-			);
+			$session->flush();
 			$this->fail('Expected UnexpectedAffectedRowsException on 0-row concurrent update.');
 		} catch (UnexpectedAffectedRowsException) {
 			// expected
@@ -589,13 +574,72 @@ final class FileUploadBehaviorTest extends TestCase
 		$this->assertSame(0, (int) $app->pdo()->query('SELECT COUNT(*) FROM files')->fetchColumn());
 	}
 
+	public function testMultiRootBatchUploadCommitsAndRollsBackAllRootsCleanly(): void
+	{
+		$dir = $this->makeTempDir('batch-roots');
+		$app = $this->bootWithStorage(
+			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
+			definitions: static function (Definitions $definitions, Application $app): void {
+				$definitions->collection('batch_doc')
+					->policy(AllowAllPolicy::class)
+					->use(FileUpload::class, [
+						'field' => 'file',
+						'directory' => 'batch',
+					])
+					->use(SuppressUploadWrite::class)
+					->primaryKey('id')
+					->field('id', 'int')->autoIncrement(true)->end()
+					->field('title', 'string')->validation('required')->end()
+					->field('file', 'string')->nullable(true)->end();
+			},
+		);
+
+		$storage = $app->service(StorageManager::class);
+		$col = $app->registry()->getCollection('batch_doc');
+		$runtime = $this->forUser($app);
+
+		// Multi-root batch create commits both uploads with their respective contexts
+		$session = $runtime->session();
+		$session->create(['title' => 'First', 'file' => $this->uploadedFile('one.txt', 'body-one')], $col);
+		$session->create(['title' => 'Second', 'file' => $this->uploadedFile('two.txt', 'body-two')], $col);
+		$session->flush();
+
+		$rows = $runtime->query($col)->fetchAll();
+		$this->assertCount(2, $rows);
+		$this->assertSame('body-one', $storage->get($rows[0]['file']));
+		$this->assertSame('body-two', $storage->get($rows[1]['file']));
+
+		// Multi-root batch failure on second root cleans up BOTH newly staged files and preserves earlier files
+		$beforeFiles = $this->storedFiles($storage);
+		sort($beforeFiles);
+
+		try {
+			$session = $runtime->session();
+			$session->create(['title' => 'Third', 'file' => $this->uploadedFile('three.txt', 'body-three')], $col);
+			$session->create(['title' => '', 'file' => $this->uploadedFile('four.txt', 'body-four')], $col);
+			$session->flush();
+			$this->fail('Expected validation failure on second batch root.');
+		} catch (ValidationFailedException) {
+		}
+
+		// Even when a later behavior suppresses the entire draft, staging must be undone.
+		$session = $runtime->session();
+		$session->create(['title' => 'Suppress', 'file' => $this->uploadedFile('skip.txt', 'unused')], $col);
+		$this->assertSame([], $session->flush()->getExecutedWrites());
+
+		$afterFiles = $this->storedFiles($storage);
+		sort($afterFiles);
+		$this->assertSame($beforeFiles, $afterFiles);
+		$this->assertCount(2, $runtime->query($col)->fetchAll());
+	}
+
 	public function testSoftDeletesPreservesFilesAndForceDeleteCleansThemUp(): void
 	{
 		$dir = $this->makeTempDir('softdelete');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app): void {
-				$registry->collection('soft_doc')
+			definitions: static function (Definitions $definitions, Application $app): void {
+				$definitions->collection('soft_doc')
 					->policy(AllowAllPolicy::class)
 					->use(SoftDeletes::class)
 					->use(FileUpload::class, [
@@ -612,27 +656,26 @@ final class FileUploadBehaviorTest extends TestCase
 			},
 		);
 
-		$repo = $app->service(RepositoryManager::class);
 		$storage = $app->service(StorageManager::class);
 
-		$res = $repo->create('soft_doc', [
+		$res = $this->createRow($app, 'soft_doc', [
 			'title' => 'Soft Asset',
 			'asset_id' => $this->uploadedFile('soft.txt', 'soft-content', 'text/plain'),
 		]);
 		$docId = $this->createdId($res, 'soft_doc');
-		$created = $repo->get('soft_doc', $docId);
-		$fileRow = $repo->get('files', $created['asset_id']);
+		$created = $this->getRow($app, 'soft_doc', $docId);
+		$fileRow = $this->getRow($app, 'files', $created['asset_id']);
 		$this->assertTrue($storage->exists($fileRow['filename_disk']));
 
 		// Ordinary delete soft-deletes record and MUST preserve target row & physical file
-		$repo->delete('soft_doc', $docId);
-		$this->assertNull($repo->get('soft_doc', $docId));
-		$this->assertNotNull($repo->get('files', $created['asset_id']));
+		$this->deleteRow($app, 'soft_doc', $docId);
+		$this->assertNull($this->getRow($app, 'soft_doc', $docId));
+		$this->assertNotNull($this->getRow($app, 'files', $created['asset_id']));
 		$this->assertTrue($storage->exists($fileRow['filename_disk']));
 
 		// Permanent forceDelete removes record, target row, and physical file
-		SoftDeletes::forceDelete($repo, 'soft_doc', $docId);
-		$this->assertNull($repo->get('files', $created['asset_id']));
+		SoftDeletes::forceDelete($this->forUser($app), $app->registry()->getCollection('soft_doc'), $docId);
+		$this->assertNull($this->getRow($app, 'files', $created['asset_id']));
 		$this->assertFalse($storage->exists($fileRow['filename_disk']));
 	}
 
@@ -641,8 +684,8 @@ final class FileUploadBehaviorTest extends TestCase
 		$dir = $this->makeTempDir('custom-strategy');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app): void {
-				$registry->collection('media_item')
+			definitions: static function (Definitions $definitions, Application $app): void {
+				$definitions->collection('media_item')
 					->policy(AllowAllPolicy::class)
 					->use(FileUpload::class, [
 						'field' => 'payload',
@@ -657,16 +700,15 @@ final class FileUploadBehaviorTest extends TestCase
 			},
 		);
 
-		$repo = $app->service(RepositoryManager::class);
 		$storage = $app->service(StorageManager::class);
 
 		// Create stores JSON descriptor serialized by CustomJsonUploadStrategy
-		$res = $repo->create('media_item', [
+		$res = $this->createRow($app, 'media_item', [
 			'title' => 'First',
 			'payload' => $this->uploadedFile('first.txt', 'custom-v1', 'text/plain'),
 		]);
 		$id = $this->createdId($res, 'media_item');
-		$created = $repo->get('media_item', $id);
+		$created = $this->getRow($app, 'media_item', $id);
 		$decoded1 = json_decode((string) $created['payload'], true, flags: JSON_THROW_ON_ERROR);
 		$this->assertSame('local', $decoded1['disk']);
 		$this->assertSame('first.txt', $decoded1['name']);
@@ -674,7 +716,7 @@ final class FileUploadBehaviorTest extends TestCase
 
 		// Sibling validation failure removes staged file and keeps first JSON & file intact
 		try {
-			$repo->update('media_item', $id, [
+			$this->updateRow($app, 'media_item', $id, [
 				'title' => '',
 				'payload' => $this->uploadedFile('rollback.txt', 'should-rollback', 'text/plain'),
 			]);
@@ -685,16 +727,16 @@ final class FileUploadBehaviorTest extends TestCase
 		$this->assertSame([$decoded1['key']], $this->storedFiles($storage));
 
 		// Replace removes previous custom-strategy file post-commit
-		$repo->update('media_item', $id, [
+		$this->updateRow($app, 'media_item', $id, [
 			'payload' => $this->uploadedFile('second.txt', 'custom-v2', 'text/plain'),
 		]);
-		$updated = $repo->get('media_item', $id);
+		$updated = $this->getRow($app, 'media_item', $id);
 		$decoded2 = json_decode((string) $updated['payload'], true, flags: JSON_THROW_ON_ERROR);
 		$this->assertFalse($storage->exists($decoded1['key']));
 		$this->assertSame('custom-v2', $storage->get($decoded2['key']));
 
 		// Delete cleans up final file post-commit
-		$repo->delete('media_item', $id);
+		$this->deleteRow($app, 'media_item', $id);
 		$this->assertSame([], $this->storedFiles($storage));
 	}
 
@@ -703,15 +745,15 @@ final class FileUploadBehaviorTest extends TestCase
 		$dir = $this->makeTempDir('standalone-behavior');
 		$app = $this->bootWithStorage(
 			disks: ['local' => ['driver' => 'local', 'root' => $dir]],
-			definitions: static function (Registry $registry, Application $app): void {
-				$registry->collection('custom_gallery')
+			definitions: static function (Definitions $definitions, Application $app): void {
+				$definitions->collection('custom_gallery')
 					->policy(AllowAllPolicy::class)
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
 					->field('name', 'string')->validation('required')->end()
 					->hasMany('items', 'custom_item')->innerKey('id')->outerKey('gallery_id')->end();
 
-				$registry->collection('custom_item')
+				$definitions->collection('custom_item')
 					->policy(AllowAllPolicy::class)
 					->use(CustomRawImageBehavior::class)
 					->primaryKey('id')
@@ -721,11 +763,10 @@ final class FileUploadBehaviorTest extends TestCase
 			},
 		);
 
-		$repo = $app->service(RepositoryManager::class);
 		$storage = $app->service(StorageManager::class);
 
 		// Nested child upload intercepted directly by module-owned custom Behavior
-		$res = $repo->create('custom_gallery', [
+		$this->createRow($app, 'custom_gallery', [
 			'name' => 'Gallery 1',
 			'items' => [
 				['raw_file' => $this->uploadedFile('item.txt', 'standalone-bytes', 'text/plain')],
@@ -738,7 +779,7 @@ final class FileUploadBehaviorTest extends TestCase
 
 		// Validation failure rolls back staged file written by custom Behavior
 		try {
-			$repo->create('custom_gallery', [
+			$this->createRow($app, 'custom_gallery', [
 				'name' => '',
 				'items' => [
 					['raw_file' => $this->uploadedFile('fail.txt', 'rolled-back', 'text/plain')],
@@ -751,9 +792,46 @@ final class FileUploadBehaviorTest extends TestCase
 		$this->assertSame([$key], $this->storedFiles($storage));
 	}
 
+	private function forUser(TestApplication $app, mixed $user = null): DataRuntime
+	{
+		return $app->dataRuntime()->forUser($user)->withValidator($app->service(ExecutedWriteValidator::class));
+	}
+
+	/** @param array<string, mixed> $data */
+	private function createRow(TestApplication $app, string $collection, array $data, mixed $user = null): FlushResult
+	{
+		$session = $this->forUser($app, $user)->session();
+		$session->create($data, $app->registry()->getCollection($collection));
+
+		return $session->flush();
+	}
+
+	/** @param array<string, mixed> $data */
+	private function updateRow(TestApplication $app, string $collection, int|string $id, array $data, mixed $user = null): FlushResult
+	{
+		$session = $this->forUser($app, $user)->session();
+		$session->update(['id' => $id, ...$data], $app->registry()->getCollection($collection));
+
+		return $session->flush();
+	}
+
+	private function deleteRow(TestApplication $app, string $collection, int|string $id, mixed $user = null): FlushResult
+	{
+		$session = $this->forUser($app, $user)->session();
+		$session->remove($session->identify($app->registry()->getCollection($collection), $id));
+
+		return $session->flush();
+	}
+
+	/** @return array<string, mixed>|null */
+	private function getRow(TestApplication $app, string $collection, int|string $id, mixed $user = null): ?array
+	{
+		return $this->forUser($app, $user)->query($app->registry()->getCollection($collection))->fetchOne($id);
+	}
+
 	/**
 	 * @param array<string, mixed> $disks
-	 * @param callable(Registry, Application): void $definitions
+	 * @param callable(Definitions, Application): void $definitions
 	 * @param array<string, mixed> $fakes
 	 */
 	private function bootWithStorage(
@@ -871,13 +949,13 @@ final class CustomJsonUploadStrategy extends AbstractUploadStrategy
 	}
 
 	public function define(
-		CollectionInterface $collection,
+		Collection $collection,
 		UploadFieldOptions $options,
 	): void {
 		if (! $collection->hasField($options->field)) {
 			$collection->field($options->field, 'text')->nullable(true);
 		}
-		$collection->getField($options->field)->metadata('upload', true);
+		$collection->field($options->field)->metadata('upload', true);
 	}
 
 	public function apply(
@@ -982,5 +1060,15 @@ final class CustomRawImageBehavior extends Behavior
 	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $registrations): void
 	{
 		unset($this->states[$context]);
+	}
+}
+
+final class SuppressUploadWrite extends Behavior
+{
+	public function transform(FlushDraft $draft, int $id, OperationContext $context, array $options): void
+	{
+		if (($draft->get($id)->values['title'] ?? null) === 'Suppress') {
+			$draft->remove($id);
+		}
 	}
 }

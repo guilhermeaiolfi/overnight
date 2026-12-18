@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Tests\ON\RestApi\Support;
 
 use InvalidArgumentException;
-use ON\Auth\AllowAllPolicy;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\DefinitionMetadata;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Key;
@@ -20,9 +20,11 @@ use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
-use ON\DataIntegration\BehaviorResolver;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
+use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\DataIntegration\ExecutedWriteValidator;
-use ON\DataIntegration\QueryScopePlanner;
 use ON\RestApi\Action\Directus\BatchDeleteAction;
 use ON\RestApi\Action\Directus\BatchUpdateAction;
 use ON\RestApi\Action\Directus\CreateAction;
@@ -39,7 +41,6 @@ use ON\RestApi\Mutation\DirectusMutationBinder;
 use ON\RestApi\Mutation\MutationCoordinator;
 use ON\RestApi\Mutation\MutationSchemaFactory;
 use ON\RestApi\Mutation\Payload\DirectusPayloadParser;
-use ON\RestApi\Mutation\SessionFactory;
 use ON\RestApi\Query\Parser\DirectusQueryParser;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\PrimaryKey;
@@ -64,13 +65,36 @@ trait RestApiTestFixtures
 		};
 	}
 
-	protected function allowAllCollections(Registry $registry): void
+	protected function allowAllCollections(Definitions $definitions): void
 	{
-		foreach ($registry->getCollections() as $collection) {
-			if ($collection->metadata('overnight.policy') === null) {
-				$collection->metadata('overnight.policy', AllowAllPolicy::class);
+		foreach ($definitions->getCollections() as $collection) {
+			$raw = $collection->exportDefinition();
+			if (($raw['values']['pendingPolicy'] ?? null) === null && $collection->getMetadata(DefinitionMetadata::POLICY) === null) {
+				$collection->policy(AllowAllPolicy::class);
 			}
 		}
+	}
+
+	/**
+	 * @param array<string, object> $services
+	 */
+	protected function buildRegistry(Definitions $definitions, array $services = [], bool $allowAll = true): Registry
+	{
+		if ($allowAll) {
+			$this->allowAllCollections($definitions);
+		}
+
+		return $definitions->build(new ContainerServiceResolver($this->createServiceContainer($services)));
+	}
+
+	/**
+	 * @param array<string, object> $services
+	 */
+	protected function resolveRegistry(Registry|Definitions $registry, array $services = [], bool $allowAll = true): Registry
+	{
+		return $registry instanceof Definitions
+			? $this->buildRegistry($registry, $services, $allowAll)
+			: $registry;
 	}
 
 	/**
@@ -107,9 +131,9 @@ trait RestApiTestFixtures
 		};
 	}
 
-	protected function createUserCollection(Registry $registry): void
+	protected function createUserCollection(Definitions $definitions): void
 	{
-		$registry->collection('user')
+		$definitions->collection('user')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('name', 'string')->type('string')->nullable(true)->end()
@@ -118,9 +142,9 @@ trait RestApiTestFixtures
 			->end();
 	}
 
-	protected function createPostCollection(Registry $registry): void
+	protected function createPostCollection(Definitions $definitions): void
 	{
-		$registry->collection('post')
+		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('user_id', 'int')->type('int')->nullable(false)->end()
@@ -131,9 +155,9 @@ trait RestApiTestFixtures
 			->end();
 	}
 
-	protected function createCommentCollection(Registry $registry): void
+	protected function createCommentCollection(Definitions $definitions): void
 	{
-		$registry->collection('comment')
+		$definitions->collection('comment')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('post_id', 'int')->type('int')->nullable(false)->end()
@@ -142,37 +166,37 @@ trait RestApiTestFixtures
 			->end();
 	}
 
-	protected function createTagCollection(Registry $registry): void
+	protected function createTagCollection(Definitions $definitions): void
 	{
-		$registry->collection('tag')
+		$definitions->collection('tag')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('name', 'string')->type('string')->nullable(true)->end()
 			->end();
 	}
 
-	protected function createProfileCollection(Registry $registry): void
+	protected function createProfileCollection(Definitions $definitions): void
 	{
-		$registry->collection('profile')
+		$definitions->collection('profile')
 			->primaryKey('id')
 			->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end()
 			->field('displayName', 'string')->type('string')->column('display_name')->nullable(true)->end()
 			->end();
 	}
 
-	protected function createFullSchema(Registry $registry): void
+	protected function createFullSchema(Definitions $definitions): void
 	{
-		$this->createTagCollection($registry);
+		$this->createTagCollection($definitions);
 
-		$registry->collection('post_tag')
+		$definitions->collection('post_tag')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->type('int')->nullable(false)->end()
 			->field('tag_id', 'int')->type('int')->nullable(false)->end()
 			->end();
 
-		$this->createCommentCollection($registry);
+		$this->createCommentCollection($definitions);
 
-		$postCollection = $registry->collection('post');
+		$postCollection = $definitions->collection('post');
 		$postCollection->primaryKey('id');
 		$postCollection->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end();
 		$postCollection->field('user_id', 'int')->type('int')->nullable(false)->end();
@@ -200,7 +224,7 @@ trait RestApiTestFixtures
 				->end()
 			->end();
 
-		$userCollection = $registry->collection('user');
+		$userCollection = $definitions->collection('user');
 		$userCollection->primaryKey('id');
 		$userCollection->field('id', 'int')->type('int')->nullable(false)->autoIncrement(true)->end();
 		$userCollection->field('name', 'string')->type('string')->nullable(true)->end();
@@ -332,7 +356,7 @@ trait RestApiTestFixtures
 		]);
 	}
 
-	protected function createItems(Registry $registry, PdoSqliteTestDatabase $db): DataRuntime
+	protected function createItems(Registry|Definitions $registry, PdoSqliteTestDatabase $db): DataRuntime
 	{
 		return $this->createDataRuntime($db);
 	}
@@ -354,16 +378,21 @@ trait RestApiTestFixtures
 		return new DirectusQueryParser($this->createDataRuntime($db));
 	}
 
-	protected function createDataRuntime(PdoSqliteTestDatabase $db): DataRuntime
+	/**
+	 * @param array<string, object> $services
+	 */
+	protected function createDataRuntime(PdoSqliteTestDatabase $db, array $services = [], ?BehaviorResolver $behaviors = null): DataRuntime
 	{
 		$gateway = DataConversionGateway::createDefault();
 		$this->conversionGateway = $gateway;
 		Mapping::setDefaultGateway($gateway);
+		$resolver = new ContainerServiceResolver($this->createServiceContainer($services));
+		$behaviors ??= new BehaviorResolver($resolver);
 
 		return (new SqlRuntimeFactory())->create(
 			$db->connection(),
 			$gateway,
-		);
+		)->withServices($resolver)->withBehaviors($behaviors);
 	}
 
 	protected function ensureConversionGateway(): void
@@ -377,33 +406,28 @@ trait RestApiTestFixtures
 	 * @param array<string, object> $services
 	 */
 	protected function createMutationCoordinator(
-		Registry $registry,
+		Registry|Definitions $registry,
 		DataRuntime $runtime,
 		?RestApiConfig $config = null,
 		array $services = [],
 		bool $allowAll = true,
 	): MutationCoordinator {
-		if ($allowAll) {
-			$this->allowAllCollections($registry);
-		}
+		$this->resolveRegistry($registry, $services, $allowAll);
 		$config ??= new RestApiConfig(['databaseType' => 'sqlite']);
-		$container = $this->createServiceContainer($services);
-		$policies = new PolicyResolver($container);
-		$behaviors = new BehaviorResolver($container);
+		$resolver = new ContainerServiceResolver($this->createServiceContainer($services));
+		$runtime = $runtime->withServices($resolver);
+		$policies = new PolicyResolver($resolver);
 		$validator = new CollectionValidator(
 			$config->get('validationMessages', []),
 			$config->get('validationLang', 'en'),
 		);
 
 		return new MutationCoordinator(
-			new SessionFactory($runtime),
 			new DirectusMutationBinder($runtime),
 			new DirectusPayloadParser(),
 			$runtime,
 			new PolicyGate($policies),
 			$policies,
-			$behaviors,
-			new QueryScopePlanner($behaviors, $policies),
 			new ExecutedWriteValidator($validator),
 		);
 	}
@@ -412,32 +436,24 @@ trait RestApiTestFixtures
 	 * @param array<string, object> $services
 	 */
 	protected function createDirectusReadActions(
-		Registry $registry,
+		Registry|Definitions $registry,
 		PdoSqliteTestDatabase $db,
 		?RestApiConfig $config = null,
 		array $services = [],
 		bool $allowAll = true,
 	): object {
-		if ($allowAll) {
-			$this->allowAllCollections($registry);
-		}
+		$registry = $this->resolveRegistry($registry, $services, $allowAll);
 		$config ??= new RestApiConfig(['databaseType' => 'sqlite']);
-		$runtime = $this->createDataRuntime($db);
-		$container = $this->createServiceContainer($services);
-		$policies = new PolicyResolver($container);
-		$behaviors = new BehaviorResolver($container);
-		$authorization = new PolicyGate($policies);
-		$scopes = new QueryScopePlanner($behaviors, $policies);
+		$resolver = new ContainerServiceResolver($this->createServiceContainer($services));
+		$runtime = $this->createDataRuntime($db, $services);
+		$policies = new PolicyResolver($resolver);
 
-		return new class ($registry, $runtime, $config, $authorization, $policies, $behaviors, $scopes) {
+		return new class ($registry, $runtime, $config, $policies) {
 			public function __construct(
 				private Registry $registry,
 				private DataRuntime $runtime,
 				private RestApiConfig $config,
-				private PolicyGate $authorization,
 				private PolicyResolver $policies,
-				private BehaviorResolver $behaviors,
-				private QueryScopePlanner $scopes,
 			) {
 			}
 
@@ -491,10 +507,7 @@ trait RestApiTestFixtures
 					$this->registry,
 					$this->runtime,
 					$this->config,
-					$this->authorization,
 					$this->policies,
-					$this->behaviors,
-					$this->scopes,
 					new RestIdentityResolver(),
 				);
 			}
@@ -505,10 +518,7 @@ trait RestApiTestFixtures
 					$this->registry,
 					$this->runtime,
 					$this->config,
-					$this->authorization,
 					$this->policies,
-					$this->behaviors,
-					$this->scopes,
 					new RestIdentityResolver(),
 				);
 			}
@@ -519,23 +529,20 @@ trait RestApiTestFixtures
 	 * @param array<string, object> $services
 	 */
 	protected function createDirectusOperations(
-		Registry $registry,
+		Registry|Definitions $registry,
 		DataRuntime $runtime,
 		?EventDispatcherInterface $eventDispatcher = null,
 		?RestApiConfig $config = null,
 		array $services = [],
 		bool $allowAll = true,
 	): object {
-		if ($allowAll) {
-			$this->allowAllCollections($registry);
-		}
+		$registry = $this->resolveRegistry($registry, $services, $allowAll);
 		$config ??= new RestApiConfig(['databaseType' => 'sqlite']);
 		$this->ensureConversionGateway();
-		$container = $this->createServiceContainer($services);
-		$policies = new PolicyResolver($container);
-		$behaviors = new BehaviorResolver($container);
+		$resolver = new ContainerServiceResolver($this->createServiceContainer($services));
+		$runtime = $runtime->withServices($resolver);
+		$policies = new PolicyResolver($resolver);
 		$authorization = new PolicyGate($policies);
-		$scopes = new QueryScopePlanner($behaviors, $policies);
 
 		return new class (
 			$registry,
@@ -543,8 +550,6 @@ trait RestApiTestFixtures
 			$config,
 			$authorization,
 			$policies,
-			$behaviors,
-			$scopes,
 		) {
 			use RegistrySupportTrait;
 
@@ -554,8 +559,6 @@ trait RestApiTestFixtures
 				private RestApiConfig $config,
 				private PolicyGate $authorization,
 				private PolicyResolver $policies,
-				private BehaviorResolver $behaviors,
-				private QueryScopePlanner $scopes,
 			) {
 			}
 
@@ -717,14 +720,11 @@ trait RestApiTestFixtures
 				);
 
 				return new MutationCoordinator(
-					new SessionFactory($this->runtime),
 					new DirectusMutationBinder($this->runtime),
 					new DirectusPayloadParser(),
 					$this->runtime,
 					$this->authorization,
 					$this->policies,
-					$this->behaviors,
-					$this->scopes,
 					new ExecutedWriteValidator($validator),
 				);
 			}
@@ -744,10 +744,7 @@ trait RestApiTestFixtures
 					$this->registry,
 					$this->runtime,
 					$this->config,
-					$this->authorization,
 					$this->policies,
-					$this->behaviors,
-					$this->scopes,
 					new RestIdentityResolver(),
 				);
 			}
@@ -758,10 +755,7 @@ trait RestApiTestFixtures
 					$this->registry,
 					$this->runtime,
 					$this->config,
-					$this->authorization,
 					$this->policies,
-					$this->behaviors,
-					$this->scopes,
 					new RestIdentityResolver(),
 				);
 			}
@@ -798,16 +792,14 @@ trait RestApiTestFixtures
 	 * @param array<string, object> $services
 	 */
 	protected function createRestMiddleware(
-		Registry $registry,
+		Registry|Definitions $registry,
 		DataRuntime $runtime,
 		array $options = ['endpointUri' => '/items'],
 		?EventDispatcherInterface $eventDispatcher = null,
 		array $services = [],
 		bool $allowAll = true,
 	): RestMiddleware {
-		if ($allowAll) {
-			$this->allowAllCollections($registry);
-		}
+		$registry = $this->resolveRegistry($registry, $services, $allowAll);
 		$config = new RestApiConfig($options);
 		$config
 			->addAction('directus.list', 'GET', '{collection}', ListAction::class)
@@ -822,11 +814,10 @@ trait RestApiTestFixtures
 
 		$eventDispatcher ??= $this->noopEventDispatcher();
 		$this->ensureConversionGateway();
-		$serviceContainer = $this->createServiceContainer($services);
-		$policies = new PolicyResolver($serviceContainer);
-		$behaviors = new BehaviorResolver($serviceContainer);
+		$resolver = new ContainerServiceResolver($this->createServiceContainer($services));
+		$runtime = $runtime->withServices($resolver);
+		$policies = new PolicyResolver($resolver);
 		$authorization = new PolicyGate($policies);
-		$scopes = new QueryScopePlanner($behaviors, $policies);
 		$identity = new RestIdentityResolver();
 
 		$container = new class (
@@ -835,9 +826,6 @@ trait RestApiTestFixtures
 			$config,
 			$authorization,
 			$policies,
-			$behaviors,
-			$scopes,
-			$eventDispatcher,
 			$identity,
 		) implements ContainerInterface {
 			public function __construct(
@@ -846,9 +834,6 @@ trait RestApiTestFixtures
 				private RestApiConfig $config,
 				private PolicyGate $authorization,
 				private PolicyResolver $policies,
-				private BehaviorResolver $behaviors,
-				private QueryScopePlanner $scopes,
-				private EventDispatcherInterface $eventDispatcher,
 				private RestIdentityResolver $identity,
 			) {
 			}
@@ -860,25 +845,19 @@ trait RestApiTestFixtures
 						$this->registry,
 						$this->runtime,
 						$this->config,
-						$this->authorization,
 						$this->policies,
-						$this->behaviors,
-						$this->scopes,
 						$this->identity,
 					),
 					GetAction::class => new GetAction(
 						$this->registry,
 						$this->runtime,
 						$this->config,
-						$this->authorization,
 						$this->policies,
-						$this->behaviors,
-						$this->scopes,
 						$this->identity,
 					),
 					PerformAction::class => new PerformAction(
 						$this->registry,
-						$this->behaviors,
+						$this->runtime->getBehaviors(),
 						$this->get(ListAction::class),
 						$this->get(GetAction::class),
 						$this->mutations(),
@@ -931,14 +910,11 @@ trait RestApiTestFixtures
 				);
 
 				return new MutationCoordinator(
-					new SessionFactory($this->runtime),
 					new DirectusMutationBinder($this->runtime),
 					new DirectusPayloadParser(),
 					$this->runtime,
 					$this->authorization,
 					$this->policies,
-					$this->behaviors,
-					$this->scopes,
 					new ExecutedWriteValidator($validator),
 				);
 			}
@@ -978,7 +954,7 @@ trait RestApiTestFixtures
 	 * @return array<string, mixed>
 	 */
 	protected function m(
-		Registry $registry,
+		Registry|Definitions $registry,
 		DataRuntime $runtime,
 		CollectionInterface|string $collection,
 		array $input,

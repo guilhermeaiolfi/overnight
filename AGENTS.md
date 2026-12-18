@@ -114,7 +114,8 @@ Key rules:
 ## Code Style & Patterns
 
 - **Validation**: `somnambulist/validation` with pipe syntax on field definitions, not in resolvers
-- **Behavior boundaries**: Keep every action, permission, flag, and branch needed by only one behavior inside that behavior. Core code must remain independent of individual behaviors. Use the shared definition, scope, operation, and flush hooks. If a hook is insufficient, extend it in a behavior-independent way and demonstrate it with a test behavior.
+- **Behavior boundaries**: Keep every action, permission, flag, and branch needed by only one behavior inside that behavior. Core code must remain independent of individual behaviors. Use the shared `ON\Data\{Operation,Policy,Behavior}` definition, scope, operation, and flush hooks. If a hook is insufficient, extend it in a behavior-independent way and demonstrate it with a test behavior.
+- **Unified data runtime**: Use `ON\Data\DataRuntime::query()` and `Session` everywhere (the legacy `RepositoryManager` layer is removed). The raw `DataRuntime` is trusted; always derive `$runtime->forUser($actor)` (including `forUser(null)` for guests) at external boundaries. Register runtime-only behaviors (such as `RevisionAddon`) via `BehaviorResolver::registerForCollection()` without mutating the sealed `Registry`.
 
 ## Database Layer
 

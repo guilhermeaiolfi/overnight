@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace Tests\ON\Testing;
 
 use ON\Application;
-use ON\Auth\AllowAllPolicy;
 use ON\Auth\User\StandardUser;
+use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Exception\PersistenceException;
-use ON\DataIntegration\Definition\Registry;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\Event\EventDispatcher;
 use ON\Event\EventsExtension;
 use ON\Event\NamedEvent;
@@ -29,7 +29,7 @@ final class RestApiAndGraphQLTest extends TestCase
 		$this->bootApp(static function ($builder): void {
 			$builder->with(RestApiPreset::class, ['endpointUri' => '/api'])
 				->with(GraphQLPreset::class, ['path' => '/query'])
-				->withCollections(static function (Registry $registry): void {
+				->withCollections(static function (Definitions $registry): void {
 					$registry->collection('widget')
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
@@ -261,7 +261,7 @@ final class RestApiAndGraphQLTest extends TestCase
 	{
 		$this->bootApp(static function ($builder): void {
 			$builder
-				->withCollections(static function (Registry $registry): void {
+				->withCollections(static function (Definitions $registry): void {
 					$registry->collection('author')
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
@@ -301,7 +301,7 @@ final class RestApiAndGraphQLTest extends TestCase
 			$builder
 				->with(RestApiPreset::class)
 				->with(GraphQLPreset::class)
-				->withCollections(static function (Registry $registry, Application $app): void {
+				->withCollections(static function (Definitions $registry, Application $app): void {
 					$registry->collection('author')
 						->policy(AllowAllPolicy::class)
 						->primaryKey('id')

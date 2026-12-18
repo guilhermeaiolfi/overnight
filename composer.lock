@@ -68,12 +68,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/guilhermeaiolfi/overnight-data.git",
-                "reference": "f7a536b10ae25efebddb5460706d6803c8687327"
+                "reference": "a23febea19820a3e1d0cbd63f66b4ae041502bba"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/f7a536b10ae25efebddb5460706d6803c8687327",
-                "reference": "f7a536b10ae25efebddb5460706d6803c8687327",
+                "url": "https://api.github.com/repos/guilhermeaiolfi/overnight-data/zipball/a23febea19820a3e1d0cbd63f66b4ae041502bba",
+                "reference": "a23febea19820a3e1d0cbd63f66b4ae041502bba",
                 "shasum": ""
             },
             "require": {
@@ -166,7 +166,7 @@
                 "source": "https://github.com/guilhermeaiolfi/overnight-data/tree/t3/builtin-behaviors",
                 "issues": "https://github.com/guilhermeaiolfi/overnight-data/issues"
             },
-            "time": "2026-12-18T12:45:17+00:00"
+            "time": "2026-12-18T13:47:44+00:00"
         },
         {
             "name": "illuminate/collections",

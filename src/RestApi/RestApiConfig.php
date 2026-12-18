@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace ON\RestApi;
 
 use InvalidArgumentException;
-use ON\Auth\Action;
 use ON\Config\Config;
+use ON\Data\Operation\Action;
 use ON\RestApi\Action\Directus\BatchDeleteAction;
 use ON\RestApi\Action\Directus\BatchUpdateAction;
 use ON\RestApi\Action\Directus\CreateAction;

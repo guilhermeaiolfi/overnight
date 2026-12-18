@@ -5,19 +5,14 @@ declare(strict_types=1);
 namespace Tests\ON\GraphQL;
 
 use GraphQL\GraphQL;
-use ON\Auth\AllowAllPolicy;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
-use ON\Data\DataRuntime;
+use ON\Data\Behavior\Clock;
+use ON\Data\Behavior\SoftDeletePermission;
+use ON\Data\Behavior\SoftDeletes;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
-use ON\DataIntegration\Behavior\Clock;
-use ON\DataIntegration\Behavior\SoftDeletePermission;
-use ON\DataIntegration\Behavior\SoftDeletes;
-use ON\DataIntegration\BehaviorResolver;
-use ON\DataIntegration\Definition\Registry;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\DataIntegration\ExecutedWriteValidator;
-use ON\DataIntegration\QueryScopePlanner;
-use ON\DataIntegration\RepositoryManager;
 use ON\DB\DatabaseManager;
 use ON\RestApi\Addon\RevisionAddon;
 use ON\Validation\CollectionValidator;
@@ -34,33 +29,33 @@ final class GraphQLRevisionAddonTest extends TestCase
 
 	public function testRevisionAddonLinksNestedGraphQLWritesAndCapturesOriginalDeltas(): void
 	{
-		$registry = new Registry();
-		$registry->collection('tag')
+		$definitions = new Definitions();
+		$definitions->collection('tag')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end()
 			->end();
 
-		$registry->collection('post_tag')
+		$definitions->collection('post_tag')
 			->primaryKey('post_id', 'tag_id')
 			->field('post_id', 'int')->end()
 			->field('tag_id', 'int')->end()
 			->end();
 
-		$registry->collection('comment')
+		$definitions->collection('comment')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('post_id', 'int')->end()
 			->field('body', 'string')->end()
 			->end();
 
-		$registry->collection('author')
+		$definitions->collection('author')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end()
 			->end();
 
-		$post = $registry->collection('post')
+		$post = $definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end()
@@ -93,28 +88,28 @@ final class GraphQLRevisionAddonTest extends TestCase
 			],
 		]);
 
-		$runtime = $this->createDataRuntime($db);
-		$dbManager = $this->createStub(DatabaseManager::class);
-		$dbManager->method('getDatabaseConnection')->willReturn($db->getConnection());
-		$revisionAddon = new RevisionAddon($registry, $dbManager, $runtime);
 		$clock = new Clock();
-
-		$services = [
-			DataRuntime::class => $runtime,
-			RevisionAddon::class => $revisionAddon,
+		$buildServices = [
 			Clock::class => $clock,
 			SoftDeletes::class => new SoftDeletes($clock),
 		];
-		$container = $this->createTestContainer($services);
-
-		$registry->use(RevisionAddon::class);
 		foreach (['author', 'post', 'comment', 'tag', 'post_tag'] as $name) {
-			$registry->collection($name)->policy(AllowAllPolicy::class);
+			$definitions->collection($name)->policy(AllowAllPolicy::class);
 		}
-		$registry->collection('post')->use(SoftDeletes::class);
-		$registry->compile($container);
+		$definitions->collection('post')->use(SoftDeletes::class);
+		$registry = $this->buildRegistry($definitions, services: $buildServices, allowAllByDefault: false);
 
-		$generator = $this->createGenerator($registry, $db, services: $services, allowAllByDefault: false);
+		$runtime = $this->createDataRuntime($db, $buildServices);
+		$dbManager = $this->createStub(DatabaseManager::class);
+		$dbManager->method('getDatabaseConnection')->willReturn($db->getConnection());
+		$revisionAddon = new RevisionAddon($registry, $dbManager, $runtime);
+		$revisionAddon->register();
+
+		$services = $buildServices + [
+			RevisionAddon::class => $revisionAddon,
+		];
+
+		$generator = $this->createGenerator($registry, $db, services: $services, allowAllByDefault: false, runtime: $runtime);
 		$generator->addPermissionOperation('restore', SoftDeletePermission::Restore);
 		$schema = $generator->generate();
 
@@ -198,20 +193,15 @@ final class GraphQLRevisionAddonTest extends TestCase
 		$this->assertCount(1, $restoreRevs);
 		$this->assertSame('update', $restoreRevs[0]['action']);
 
-		// 5. RepositoryManager (WriteGraph) also populates recordParents for RevisionAddon
+		// 5. Direct DataRuntime/Session writes also link nested revisions to parent
 		$db->getConnection()->exec('DELETE FROM revisions');
-		$policies = new PolicyResolver($container);
-		$behaviors = new BehaviorResolver($container);
-		$repos = new RepositoryManager(
-			$registry,
-			$runtime,
-			new PolicyGate($policies),
-			$policies,
-			$behaviors,
-			new QueryScopePlanner($behaviors, $policies),
-			new ExecutedWriteValidator(new CollectionValidator()),
-		);
-		$repos->create('post', ['title' => 'From Repo', 'comments' => [['body' => 'Repo comment']]]);
+		$sessionRuntime = $runtime
+			->withServices(new ContainerServiceResolver($this->createTestContainer($services)))
+			->forUser(null)
+			->withValidator(new ExecutedWriteValidator(new CollectionValidator()));
+		$session = $sessionRuntime->session();
+		$session->create(['title' => 'From Session', 'comments' => [['body' => 'Session comment']]], $registry->getCollection('post'));
+		$session->flush();
 		$repoRevs = $db->getConnection()->query('SELECT * FROM revisions ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
 		$repoByCollection = [];
 		foreach ($repoRevs as $rev) {

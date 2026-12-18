@@ -42,7 +42,7 @@ final class FilesAction implements RestActionInterface
 		if (($files['file'] ?? null) instanceof UploadedFileInterface && ! $collection->hasField('file')) {
 			$uploadFields = [];
 			foreach ($collection->getFields() as $name => $field) {
-				if ($field->metadata('upload') === true) {
+				if ($field->getMetadata('upload') === true) {
 					$uploadFields[] = $name;
 				}
 			}

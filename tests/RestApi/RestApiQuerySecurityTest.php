@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Mutation\Payload\DirectusPayloadParser;
@@ -39,19 +39,21 @@ final class RestApiQuerySecurityTest extends TestCase
 	#[DataProvider('invalidQueries')]
 	public function testInvalidQueryParametersReturnBadRequest(array $query, string $code): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$definitions->collection('user')->field('email')->filterable(false);
+		$registry = $this->buildRegistry($definitions);
 		$user = $registry->getCollection('user');
-		$user->getField('email')->filterable(false);
 
 		$this->assertBadRequest($code, fn () => $this->createQueryParser()->parse($user, $query, new QueryContext()));
 	}
 
 	public function testHiddenRelationTargetsAreUnavailableEvenThroughAliasesAndNestedPayloads(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$registry->getCollection('post')->hidden(true);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$definitions->collection('post')->hidden(true);
+		$registry = $this->buildRegistry($definitions);
 		$user = $registry->getCollection('user');
 		$parser = $this->createQueryParser();
 
@@ -72,9 +74,10 @@ final class RestApiQuerySecurityTest extends TestCase
 
 	public function testFiltersAndSortingOnVisibleRelationsExcludeHiddenFields(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$registry->getCollection('post')->getField('content')->hidden(true);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$definitions->collection('post')->field('content')->hidden(true);
+		$registry = $this->buildRegistry($definitions);
 		$user = $registry->getCollection('user');
 		$parser = $this->createQueryParser();
 
@@ -89,8 +92,9 @@ final class RestApiQuerySecurityTest extends TestCase
 
 	public function testGetAndListEnforceConfiguredRelationAndFilterDepth(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$config = new RestApiConfig(['maxRelationDepth' => 1, 'maxFilterDepth' => 2]);
 		$actions = $this->createDirectusReadActions($registry, $this->createFullDatabase(), $config);
 		$user = $registry->getCollection('user');
@@ -107,8 +111,9 @@ final class RestApiQuerySecurityTest extends TestCase
 
 	public function testNestedWildcardsDoNotDiscardFieldsAndHasManyUsesDefaultLimit(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$actions = $this->createDirectusReadActions(
 			$registry,
 			$this->createFullDatabase(),
@@ -127,8 +132,9 @@ final class RestApiQuerySecurityTest extends TestCase
 
 	public function testGroupByAndAggregateResultsRespectMaxLimit(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$actions = $this->createDirectusReadActions(
 			$registry,
 			$this->createFullDatabase(),
@@ -156,8 +162,9 @@ final class RestApiQuerySecurityTest extends TestCase
 
 	public function testEmptyMembershipListsRetainTheirMeaningInsideLogicalGroups(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$actions = $this->createDirectusReadActions($registry, $this->createFullDatabase());
 		$user = $registry->getCollection('user');
 
@@ -175,12 +182,13 @@ final class RestApiQuerySecurityTest extends TestCase
 
 	public function testFirstOfManyKeepsDefinitionOrderWithDeepPagination(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
-		$user = $registry->getCollection('user');
-		$user->relation('latest_post', FirstOfManyRelation::class)
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$definitions->collection('user')->relation('latest_post', FirstOfManyRelation::class)
 			->collection('post')->innerKey('id')->outerKey('user_id')
 			->orderBy(['created_at' => 'desc'])->end();
+		$registry = $this->buildRegistry($definitions);
+		$user = $registry->getCollection('user');
 		$actions = $this->createDirectusReadActions($registry, $this->createFullDatabase());
 
 		$item = $actions->get($user, '1', [
@@ -193,8 +201,9 @@ final class RestApiQuerySecurityTest extends TestCase
 
 	public function testSearchAndTextFiltersTreatWildcardCharactersAsLiteralText(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$database = $this->createFullDatabase();
 
 		$literal = 'Guide 50%_\\!';

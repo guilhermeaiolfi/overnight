@@ -10,33 +10,37 @@ use InvalidArgumentException;
 use Laminas\Diactoros\StreamFactory;
 use Laminas\Diactoros\UploadedFile;
 use LogicException;
-use ON\Auth\Action;
-use ON\Auth\AllowAllPolicy;
-use ON\Auth\PolicyGate;
 use ON\Auth\User\StandardUser;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\BehaviorResolver;
+use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\DefinitionMetadata;
+use ON\Data\Definition\Definitions;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\QueryScopePlanner;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushDraft;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Session;
+use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
-use ON\DataIntegration\Behavior;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\BehaviorResolver;
+use ON\DataIntegration\Container\ContainerServiceResolver;
 use ON\DataIntegration\DataExtension;
 use ON\DataIntegration\Definition\DefinitionCache;
 use ON\DataIntegration\Definition\DefinitionRegistryProvider;
-use ON\DataIntegration\Definition\Registry;
+use ON\DataIntegration\ExecutedWriteValidator;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
-use ON\DataIntegration\OperationContext;
-use ON\DataIntegration\QueryScopePlanner;
-use ON\DataIntegration\RegistryBehavior;
-use ON\DataIntegration\RepositoryManager;
 use ON\Extension\AbstractExtension;
 use ON\Init\Attribute\On;
 use ON\Storage\StorageExtension;
@@ -59,7 +63,7 @@ final class BehaviorCompilerTest extends TestCase
 		$registry = $app->registry();
 		foreach (['outside', 'excluded', 'hidden', 'pivot', 'disabled'] as $name) {
 			$collection = $registry->getCollection($name);
-			$this->assertNull($collection->metadata('overnight.behaviors'), $name);
+			$this->assertNull($collection->getMetadata(DefinitionMetadata::BEHAVIORS), $name);
 			$this->assertFalse($collection->hasField('global'), $name);
 		}
 		$this->assertTrue($registry->getCollection('included')->hasField('global'));
@@ -69,7 +73,7 @@ final class BehaviorCompilerTest extends TestCase
 		$this->assertTrue(BehaviorResolver::hasOnRegistry($registry, RecordingRegistryBehavior::class));
 		$this->assertSame(
 			['afterDefineCollections' => ['disabled', 'override', 'hiddenOptIn', 'included', 'excluded', 'hidden', 'pivot', 'outside']],
-			$registry->metadata('probe.summary'),
+			$registry->getMetadata('probe.summary'),
 		);
 		$this->assertFalse($app->service(DefinitionCache::class)->exists());
 	}
@@ -85,14 +89,14 @@ final class BehaviorCompilerTest extends TestCase
 
 		try {
 			$cold = $this->bootApp($boot);
-			$definitions = $cold->registry()->all();
+			$definitions = $cold->registry()->toArray();
 			$this->assertSame($definitions, $cache->load());
 			$this->assertSame(3, $cold->service(DefinitionCounter::class)->calls);
 			$this->assertSame(1, $cold->service(DefinitionCounter::class)->registryDefineCalls);
 			$this->assertSame(1, $cold->service(DefinitionCounter::class)->registryAfterDefineCalls);
 
 			$warm = $this->bootApp($boot);
-			$this->assertSame($definitions, $warm->registry()->all());
+			$this->assertSame($definitions, $warm->registry()->toArray());
 			$collection = $warm->registry()->getCollection('override');
 			$this->assertSame(
 				[[$warm->service(DefineField::class), ['field' => 'local']]],
@@ -102,7 +106,8 @@ final class BehaviorCompilerTest extends TestCase
 				[[$warm->service(RecordingRegistryBehavior::class), ['tag' => 'cached']]],
 				$warm->service(BehaviorResolver::class)->forRegistry($warm->registry())
 			);
-			$this->assertTrue($warm->service(PolicyGate::class)->can(new OperationContext($collection, Action::Get)));
+			$gate = new PolicyGate(new PolicyResolver(new ContainerServiceResolver($warm->container())));
+			$this->assertTrue($gate->can(new OperationContext($collection, Action::Get)));
 			$this->assertSame(0, $warm->service(DefinitionCounter::class)->calls);
 			$this->assertSame(0, $warm->service(DefinitionCounter::class)->registryDefineCalls);
 			$this->assertSame(0, $warm->service(DefinitionCounter::class)->registryAfterDefineCalls);
@@ -111,7 +116,7 @@ final class BehaviorCompilerTest extends TestCase
 			$this->assertSame(3, $warm->service(DefinitionCounter::class)->calls);
 			$this->assertSame(1, $warm->service(DefinitionCounter::class)->registryDefineCalls);
 			$this->assertSame(1, $warm->service(DefinitionCounter::class)->registryAfterDefineCalls);
-			$this->assertSame($definitions, $rebuilt->all());
+			$this->assertSame($definitions, $rebuilt->toArray());
 		} finally {
 			$cache->clear();
 		}
@@ -130,14 +135,14 @@ final class BehaviorCompilerTest extends TestCase
 				{
 				}
 
-				public function define(Registry $registry, array $options): void
+				public function define(Definitions $definitions, array $options): void
 				{
 					$this->log[] = 'reg:order.define';
 				}
 
-				public function afterDefine(Registry $registry, array $options): void
+				public function afterDefine(Definitions $definitions, array $options): void
 				{
-					$collections = array_keys($registry->getCollections());
+					$collections = array_keys($definitions->getCollections());
 					$this->log[] = 'reg:order.afterDefine:' . implode(',', $collections);
 				}
 			};
@@ -148,7 +153,7 @@ final class BehaviorCompilerTest extends TestCase
 				{
 				}
 
-				public function define(CollectionInterface $collection, array $options): void
+				public function define(Collection $collection, array $options): void
 				{
 					$this->log[] = 'col:' . $collection->getName() . '.define';
 				}
@@ -162,11 +167,11 @@ final class BehaviorCompilerTest extends TestCase
 					->fake(SharedFilesRegistryBehavior::class, new SharedFilesRegistryBehavior())
 					->fake($orderProbe::class, $orderProbe)
 					->fake($colProbe::class, $colProbe)
-					->withCollections(static function (Registry $registry) use ($orderProbe, $colProbe): void {
-						$registry->use(SharedFilesRegistryBehavior::class, ['policy' => AllowAllPolicy::class])
+					->withCollections(static function (Definitions $definitions) use ($orderProbe, $colProbe): void {
+						$definitions->use(SharedFilesRegistryBehavior::class, ['policy' => AllowAllPolicy::class])
 							->use($orderProbe::class);
 
-						$registry->collection('article')
+						$definitions->collection('article')
 							->policy(AllowAllPolicy::class)
 							->use($colProbe::class)
 							->use(FileUpload::class, [
@@ -204,8 +209,12 @@ final class BehaviorCompilerTest extends TestCase
 				'text/plain',
 			);
 			/** @var UploadedFileInterface $file */
-			$repo = $app->service(RepositoryManager::class);
-			$res = $repo->create('article', ['title' => 'Story', 'cover_id' => $file]);
+			$articleCol = $app->registry()->getCollection('article');
+			$filesCol = $app->registry()->getCollection('files');
+			$runtime = $app->dataRuntime()->forUser(null)->withValidator($app->service(ExecutedWriteValidator::class));
+			$session = $runtime->session();
+			$session->create(['title' => 'Story', 'cover_id' => $file], $articleCol);
+			$res = $session->flush();
 			$articleId = null;
 			foreach ($res->getExecutedWrites() as $write) {
 				if ($write->collection->getName() === 'article') {
@@ -213,9 +222,9 @@ final class BehaviorCompilerTest extends TestCase
 				}
 			}
 			$this->assertNotNull($articleId);
-			$article = $repo->get('article', $articleId);
+			$article = $runtime->query($articleCol)->fetchOne($articleId);
 			$this->assertNotNull($article['cover_id']);
-			$storedFile = $repo->get('files', $article['cover_id']);
+			$storedFile = $runtime->query($filesCol)->fetchOne($article['cover_id']);
 			$this->assertSame('hero.txt', $storedFile['filename_download']);
 		} finally {
 			$this->removeDir($storageDir);
@@ -362,9 +371,9 @@ final class BehaviorCompilerTest extends TestCase
 				->fake($regA::class, $regA)
 				->fake($regB::class, $regB)
 				->fake($colBehavior::class, $colBehavior)
-				->withCollections(static function (Registry $registry) use ($regA, $regB, $colBehavior): void {
-					$registry->use($regA::class)->use($regB::class);
-					$registry->collection('item')
+				->withCollections(static function (Definitions $definitions) use ($regA, $regB, $colBehavior): void {
+					$definitions->use($regA::class)->use($regB::class);
+					$definitions->collection('item')
 						->policy(AllowAllPolicy::class)
 						->use($colBehavior::class)
 						->primaryKey('id')
@@ -374,8 +383,11 @@ final class BehaviorCompilerTest extends TestCase
 				});
 		});
 
-		$repo = $app->service(RepositoryManager::class);
-		$repo->create('item', ['name' => 'Good']);
+		$itemCol = $app->registry()->getCollection('item');
+		$runtime = $app->dataRuntime()->forUser(null)->withValidator($app->service(ExecutedWriteValidator::class));
+		$session = $runtime->session();
+		$session->create(['name' => 'Good'], $itemCol);
+		$session->flush();
 
 		$this->assertSame([
 			'regA:handle:before',
@@ -398,14 +410,16 @@ final class BehaviorCompilerTest extends TestCase
 			'regA:handle:after',
 		], $events);
 
-		$row = $repo->get('item', 1);
+		$row = $runtime->query($itemCol)->fetchOne(1);
 		$this->assertSame('[regA][col]', $row['trace']);
 
 		// Failure triggers LIFO afterFlushRollback: collection unwinds first, then registry in reverse order
 		$events = [];
 
 		try {
-			$repo->create('item', ['name' => '']);
+			$session = $runtime->session();
+			$session->create(['name' => ''], $itemCol);
+			$session->flush();
 			$this->fail('Expected validation failure.');
 		} catch (ValidationFailedException) {
 		}
@@ -452,7 +466,7 @@ final class BehaviorCompilerTest extends TestCase
 		};
 
 		$removedBehavior = new class () extends RegistryBehavior {
-			public function define(Registry $registry, array $options): void
+			public function define(Definitions $definitions, array $options): void
 			{
 				throw new RuntimeException('Removed registry behavior must not run.');
 			}
@@ -462,12 +476,12 @@ final class BehaviorCompilerTest extends TestCase
 			$builder->withSqlite()
 				->fake($registryScope::class, $registryScope)
 				->fake($removedBehavior::class, $removedBehavior)
-				->withCollections(static function (Registry $registry) use ($registryScope, $removedBehavior): void {
-					$registry->use($registryScope::class)
+				->withCollections(static function (Definitions $definitions) use ($registryScope, $removedBehavior): void {
+					$definitions->use($registryScope::class)
 						->use($removedBehavior::class)
 						->without($removedBehavior::class);
 
-					$registry->collection('node')
+					$definitions->collection('node')
 						->policy(AllowAllPolicy::class)
 						->primaryKey('id')
 						->field('id', 'int')->autoIncrement(true)->end()
@@ -487,28 +501,30 @@ final class BehaviorCompilerTest extends TestCase
 		]);
 
 		// Standard list uses scope() -> only published row
-		$repo = $app->service(RepositoryManager::class);
-		$live = $repo->list('node');
+		$node = $app->registry()->getCollection('node');
+		$runtime = $app->dataRuntime();
+		$live = $runtime->forUser(null)->query($node)->fetchAll();
 		$this->assertCount(1, $live);
 		$this->assertSame(1, $live[0]['id']);
 
-		// Permission-translated perform() uses operationScope() -> draft row
-		$drafts = $repo->perform('node', RegistryTestPermission::ViewDrafts, new StandardUser('u1'));
+		// Permission-translated query(permission:) uses operationScope() -> draft row
+		$drafts = $runtime->forUser(new StandardUser('u1'))->query($node, permission: RegistryTestPermission::ViewDrafts)->fetchAll();
 		$this->assertCount(1, $drafts);
 		$this->assertSame(2, $drafts[0]['id']);
 
-		// QueryScopePlanner::planForRead splits conflicting root vs nested-relation registry scopes
-		$node = $app->registry()->getCollection('node');
-		$split = $app->service(QueryScopePlanner::class)->planForRead(
+		// QueryScopePlanner::plan splits conflicting root vs nested-relation registry scopes
+		$services = new ContainerServiceResolver($app->container());
+		$planner = new QueryScopePlanner($app->service(BehaviorResolver::class), new PolicyResolver($services));
+		$split = $planner->plan(
 			new ScopeSet(),
 			[$node],
 			new StandardUser('u1'),
 			new OperationContext($node, Action::List, new StandardUser('u1'), permission: RegistryTestPermission::ViewDrafts),
 			includePolicies: false,
-			rootReappearsInRelations: true,
 		);
-		$this->assertCount(1, $split['rootScopes']);
-		$this->assertCount(1, $split['relationScopes']);
+		$this->assertNotNull($split->getRootScopes());
+		$this->assertCount(1, $split->getRootScopes()->forCollection($node));
+		$this->assertCount(1, $split->getScopes()->forCollection($node));
 
 		// Conflict detection: registry behavior + collection behavior claiming the same permission throw LogicException
 		$colConflict = new class () extends Behavior {
@@ -517,47 +533,48 @@ final class BehaviorCompilerTest extends TestCase
 				return $permission === RegistryTestPermission::ViewDrafts ? Action::List : null;
 			}
 		};
-		$conflictRegistry = new Registry();
-		$conflictRegistry->use($registryScope::class);
-		$conflictRegistry->collection('item')->use($colConflict::class);
+		$conflictDefinitions = new Definitions();
+		$conflictDefinitions->use($registryScope::class);
+		$conflictDefinitions->collection('item')->use($colConflict::class);
 		$container = new Container();
 		$container->set($registryScope::class, $registryScope);
 		$container->set($colConflict::class, $colConflict);
-		$conflictRegistry->compile($container);
+		$conflictServices = new ContainerServiceResolver($container);
+		$conflictRegistry = $conflictDefinitions->build($conflictServices);
 
 		$this->expectException(LogicException::class);
-		(new BehaviorResolver($container))->operationFor($conflictRegistry->getCollection('item'), RegistryTestPermission::ViewDrafts);
+		(new BehaviorResolver($conflictServices))->operationFor($conflictRegistry->getCollection('item'), RegistryTestPermission::ViewDrafts);
 	}
 
 	public function testRegistryAndCollectionHookValidationRejectsInvalidInputs(): void
 	{
-		$registry = new Registry();
+		$definitions = new Definitions();
 
 		try {
-			$registry->use(RecordingRegistryBehavior::class, only: ['posts']);
+			$definitions->use(RecordingRegistryBehavior::class, only: ['posts']);
 			$this->fail('Expected RegistryBehavior with only filter to throw InvalidArgumentException.');
 		} catch (InvalidArgumentException) {
 		}
 
 		try {
-			$registry->use(RecordingRegistryBehavior::class, except: ['posts']);
+			$definitions->use(RecordingRegistryBehavior::class, except: ['posts']);
 			$this->fail('Expected RegistryBehavior with except filter to throw InvalidArgumentException.');
 		} catch (InvalidArgumentException) {
 		}
 
 		try {
-			$registry->use(stdClass::class);
+			$definitions->use(stdClass::class);
 			$this->fail('Expected invalid behavior class to throw InvalidArgumentException.');
 		} catch (InvalidArgumentException) {
 		}
 
 		try {
-			$registry->without(DefineField::class);
-			$this->fail('Expected collection Behavior passed to Registry::without() to throw InvalidArgumentException.');
+			$definitions->without(DefineField::class);
+			$this->fail('Expected collection Behavior passed to Definitions::without() to throw InvalidArgumentException.');
 		} catch (InvalidArgumentException) {
 		}
 
-		$collection = $registry->collection('item');
+		$collection = $definitions->collection('item');
 
 		try {
 			$collection->policy(stdClass::class);
@@ -599,18 +616,18 @@ final class HookDefinitions extends AbstractExtension
 	#[On]
 	public function configure(DataDefinitionConfigureEvent $event): void
 	{
-		$event->registry->use(RecordingRegistryBehavior::class, ['tag' => 'cached']);
-		$event->registry->collection('disabled')->without(DefineField::class);
-		$event->registry->collection('override')->use(DefineField::class, ['field' => 'local'])->policy(AllowAllPolicy::class);
-		$event->registry->collection('hiddenOptIn')->use(DefineField::class, ['field' => 'local']);
+		$event->definitions->use(RecordingRegistryBehavior::class, ['tag' => 'cached']);
+		$event->definitions->collection('disabled')->without(DefineField::class);
+		$event->definitions->collection('override')->use(DefineField::class, ['field' => 'local'])->policy(AllowAllPolicy::class);
+		$event->definitions->collection('hiddenOptIn')->use(DefineField::class, ['field' => 'local']);
 		$names = ['included', 'excluded', 'hidden', 'pivot', 'disabled', 'override', 'hiddenOptIn'];
-		$event->registry->use(DefineField::class, ['field' => 'global'], only: $names, except: ['excluded']);
+		$event->definitions->use(DefineField::class, ['field' => 'global'], only: $names, except: ['excluded']);
 		foreach ([...$names, 'outside'] as $name) {
-			$event->registry->collection($name);
+			$event->definitions->collection($name);
 		}
-		$event->registry->collection('hidden')->hidden(true);
-		$event->registry->collection('hiddenOptIn')->hidden(true);
-		$event->registry->collection('pivot')->metadata('autoGeneratedPivot', true);
+		$event->definitions->collection('hidden')->hidden(true);
+		$event->definitions->collection('hiddenOptIn')->hidden(true);
+		$event->definitions->collection('pivot')->metadata('autoGeneratedPivot', true);
 	}
 }
 
@@ -627,29 +644,29 @@ final class RecordingRegistryBehavior extends RegistryBehavior
 	{
 	}
 
-	public function define(Registry $registry, array $options): void
+	public function define(Definitions $definitions, array $options): void
 	{
 		$this->counter->registryDefineCalls++;
 	}
 
-	public function afterDefine(Registry $registry, array $options): void
+	public function afterDefine(Definitions $definitions, array $options): void
 	{
 		$this->counter->registryAfterDefineCalls++;
-		$registry->metadata('probe.summary', [
-			'afterDefineCollections' => array_keys($registry->getCollections()),
+		$definitions->metadata('probe.summary', [
+			'afterDefineCollections' => array_keys($definitions->getCollections()),
 		]);
 	}
 }
 
 final class SharedFilesRegistryBehavior extends RegistryBehavior
 {
-	public function define(Registry $registry, array $options): void
+	public function define(Definitions $definitions, array $options): void
 	{
-		if ($registry->hasCollection('files')) {
+		if ($definitions->hasCollection('files')) {
 			return;
 		}
 
-		$files = $registry->collection('files')
+		$files = $definitions->collection('files')
 			->policy($options['policy'] ?? AllowAllPolicy::class)
 			->use(FileUpload::class, [
 				'field' => 'filename_disk',
@@ -680,7 +697,7 @@ final class DefineField extends Behavior
 	{
 	}
 
-	public function define(CollectionInterface $collection, array $options): void
+	public function define(Collection $collection, array $options): void
 	{
 		$this->counter->calls++;
 		$collection->field($options['field'], 'string');

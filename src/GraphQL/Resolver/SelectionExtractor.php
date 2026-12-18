@@ -22,7 +22,7 @@ use ON\GraphQL\GraphQLOverrides;
  * Evaluates @skip and @include directives against operation variables,
  * expands inline and named fragments, resolves aliases back to canonical
  * schema field names, strips introspection meta-fields (__*), and builds
- * recursive selection trees compatible with AuthorizedSelection.
+ * recursive selection trees for ON\Data SelectQuery projections.
  */
 final class SelectionExtractor
 {
@@ -48,9 +48,9 @@ final class SelectionExtractor
 	}
 
 	/**
-	 * Extract a recursive AuthorizedSelection field tree for a collection.
+	 * Extract a recursive field selection tree for a collection.
 	 * Custom gql::resolver relations are excluded from SQL selection and reported
-	 * separately so PolicyGate can still validate readability on the parent.
+	 * separately so policies can still validate readability on the parent.
 	 *
 	 * @return array{fields: array<int|string, mixed>|null, customRelations: list<string>}
 	 */

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi;
 
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Mapping;
 use ON\Data\ORM\Record\RecordState;
 use ON\RestApi\Mutation\RelationBaselineReader;
@@ -22,8 +22,9 @@ final class RelationBaselineReaderTest extends TestCase
 
 	public function testLoadsRelationMembershipAsIdentitiesWithoutAdoptingReadState(): void
 	{
-		$registry = new Registry();
-		$this->createFullSchema($registry);
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$registry = $this->buildRegistry($definitions);
 		$runtime = $this->createItems($registry, $this->createFullDatabase());
 		$session = $runtime->session();
 		$users = $registry->getCollection('user');

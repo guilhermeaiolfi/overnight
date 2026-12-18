@@ -725,18 +725,18 @@ Same for `category`, `comment`, and every other collection.
 Handle timestamps, slugs, and file uploads declaratively using built-in behaviors instead of legacy mutation events:
 
 ```php
+use ON\Data\Behavior\Slug;
+use ON\Data\Behavior\Timestamps;
 use ON\DataIntegration\Behavior\FileUpload;
-use ON\DataIntegration\Behavior\Slug;
-use ON\DataIntegration\Behavior\Timestamps;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\Init\Attribute\On;
 
 #[On]
 public function configure(DataDefinitionConfigureEvent $event): void
 {
-    $event->registry->use(Timestamps::class, only: ['post', 'category', 'comment']);
+    $event->definitions->use(Timestamps::class, only: ['post', 'category', 'comment']);
 
-    $event->registry->collection('post')
+    $event->definitions->collection('post')
         ->use(Slug::class, ['from' => ['title']])
         ->use(FileUpload::class, [
             'field' => 'cover_image',

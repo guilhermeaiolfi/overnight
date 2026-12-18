@@ -9,8 +9,8 @@ use GraphQL\Error\Error;
 use GraphQL\Language\AST\Node;
 use GraphQL\Language\AST\StringValueNode;
 use GraphQL\Type\Definition\ScalarType;
-use ON\Auth\AllowAllPolicy;
-use ON\DataIntegration\Behavior\Timestamps;
+use ON\Data\Behavior\Timestamps;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\DataIntegration\Definition\DefinitionCache;
 use ON\DataIntegration\Init\Event\DataDefinitionConfigureEvent;
 use ON\Extension\AbstractExtension;
@@ -187,7 +187,7 @@ final class CachedGraphQLProbeExtension extends AbstractExtension
 	{
 		self::$configureCalls++;
 
-		$event->registry->collection('badge')
+		$event->definitions->collection('badge')
 			->policy(AllowAllPolicy::class)
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -195,7 +195,7 @@ final class CachedGraphQLProbeExtension extends AbstractExtension
 			->field('label', 'string')->end()
 			->end();
 
-		$event->registry->collection('account')
+		$event->definitions->collection('account')
 			->policy(AllowAllPolicy::class)
 			->use(Timestamps::class)
 			->primaryKey('id')
@@ -215,7 +215,7 @@ final class CachedGraphQLProbeExtension extends AbstractExtension
 				->end()
 			->end();
 
-		$event->registry->collection('report')
+		$event->definitions->collection('report')
 			->policy(AllowAllPolicy::class)
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
@@ -223,7 +223,7 @@ final class CachedGraphQLProbeExtension extends AbstractExtension
 			->metadata('gql::resolver::findAll', 'report.findAll')
 			->end();
 
-		$event->registry->collection('secret_report')
+		$event->definitions->collection('secret_report')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->metadata('gql::resolver::findAll', 'secret_report.findAll')

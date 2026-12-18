@@ -7,22 +7,29 @@ namespace ON\RestApi\Addon;
 use Cycle\Database\DatabaseManager as CycleDatabaseManager;
 use Cycle\Database\Injection\Parameter;
 use InvalidArgumentException;
-use ON\Auth\Action;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Key;
+use ON\Data\Operation\Action;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Persistence\ChangeSet;
 use ON\Data\ORM\Persistence\ExecutedWrite;
 use ON\Data\ORM\Persistence\FlushResult;
 use ON\Data\ORM\Persistence\RowEffectOperation;
 use ON\Data\ORM\Record\RecordSnapshot;
 use ON\Data\ORM\Relation\ToManyRelationChange;
+use ON\Data\ORM\Relation\ToManyRelationState;
 use ON\Data\ORM\Relation\ToOneRelationChange;
+use ON\Data\ORM\Relation\ToOneRelationState;
+use ON\Data\ORM\Session;
+use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
-use ON\DataIntegration\Behavior;
-use ON\DataIntegration\OperationContext;
 use ON\DB\DatabaseManager;
 use ON\RestApi\RestApiConfig;
 use ON\RestApi\Support\PrimaryKey;
@@ -30,6 +37,7 @@ use PDO;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
 use Throwable;
+use WeakMap;
 
 /**
  * Tracks create/update/delete operations in a Directus-style revisions table
@@ -58,16 +66,29 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 	protected ?array $collections = null;
 	protected ?string $parentColumn = 'parent';
 
+	/** @var array<string, array<string, mixed>> */
+	private array $registeredOptions = [];
+
+	/**
+	 * @var WeakMap<OperationContext, array{
+	 *   parents: array<string, string>,
+	 *   owners: array<string, array{collection: CollectionInterface, key: Key, values: array<string, mixed>}>
+	 * }>
+	 */
+	private WeakMap $flushGraphs;
+
 	public function __construct(
 		protected Registry $registry,
 		protected DatabaseManager $databaseManager,
 		protected DataRuntime $runtime,
 		protected ?LoggerInterface $logger = null,
 		protected ?RestApiConfig $config = null,
+		protected ?BehaviorResolver $behaviors = null,
 	) {
+		$this->flushGraphs = new WeakMap();
 	}
 
-	public function define(CollectionInterface $collection, array $options): void
+	public function define(Collection $collection, array $options): void
 	{
 		$this->validateOptions($options);
 	}
@@ -85,15 +106,73 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 			'parentColumn' => $parentColumn,
 		];
 
+		$behaviors = $this->behaviors ?? $this->runtime->getBehaviors();
+		$this->registeredOptions = [];
 		foreach ($this->registry->getCollections() as $collection) {
 			if ($this->shouldTrack($collection->getName())) {
-				$this->attachBehavior($collection, $behaviorOptions);
+				$behaviors->registerForCollection($collection, static::class, $behaviorOptions);
+				$this->registeredOptions[$collection->getName()] = $behaviorOptions;
 			}
 		}
 	}
 
+	public function beforeFlush(Session $session, OperationContext $context, array $registrations): void
+	{
+		if ($context->operation === Action::List || $context->operation === Action::Get) {
+			return;
+		}
+
+		$parents = [];
+		$owners = [];
+		foreach ($session->getRelations()->getAll() as $state) {
+			$owner = $state->getOwner();
+			$ownerHash = $owner->getStateHash();
+			$targets = match (true) {
+				$state instanceof ToManyRelationState => [
+					...$state->getItems(),
+					...$state->getBaselineItems(),
+					...$state->getAdded(),
+					...$state->getRemoved(),
+				],
+				$state instanceof ToOneRelationState => array_filter([
+					$state->getTarget(),
+					$state->getBaselineTarget(),
+				]),
+				default => [],
+			};
+			foreach ($targets as $target) {
+				if ($target->getStateHash() !== $ownerHash) {
+					$parents[$target->getStateHash()] ??= $ownerHash;
+					if (! isset($owners[$ownerHash]) && $owner->hasKey()) {
+						$key = $owner->getKey();
+						if ($key instanceof Key) {
+							$owners[$ownerHash] = [
+								'collection' => $owner->getCollection(),
+								'key' => $key,
+								'values' => $owner->getValues(),
+							];
+						}
+					}
+				}
+			}
+		}
+
+		$this->flushGraphs[$context] = [
+			'parents' => $parents,
+			'owners' => $owners,
+		];
+	}
+
+	public function afterFlushRollback(Throwable $exception, OperationContext $context, array $registrations): void
+	{
+		unset($this->flushGraphs[$context]);
+	}
+
 	public function afterFlushCommit(FlushResult $result, OperationContext $context, array $registrations): void
 	{
+		$graph = $this->flushGraphs[$context] ?? ['parents' => [], 'owners' => []];
+		unset($this->flushGraphs[$context]);
+
 		if ($context->operation === Action::List || $context->operation === Action::Get) {
 			return;
 		}
@@ -118,7 +197,7 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 			return;
 		}
 
-		$this->flushFrame($entries, $result->getChangeSet(), $context, $registrations);
+		$this->flushFrame($entries, $result->getChangeSet(), $context, $registrations, $graph);
 	}
 
 	/**
@@ -145,24 +224,19 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 	}
 
 	/**
-	 * @param array<string, mixed> $behaviorOptions
-	 */
-	private function attachBehavior(CollectionInterface $collection, array $behaviorOptions): void
-	{
-		$behaviors = $collection->metadata('overnight.behaviors') ?? [];
-		$behaviors[static::class] = $behaviorOptions;
-		$collection->metadata('overnight.behaviors', $behaviors);
-	}
-
-	/**
 	 * @param list<array{write: ExecutedWrite, options: array<string, mixed>}> $entries
 	 * @param array<string, array<string, mixed>> $registrations
+	 * @param array{
+	 *   parents: array<string, string>,
+	 *   owners: array<string, array{collection: CollectionInterface, key: Key, values: array<string, mixed>}>
+	 * } $graph
 	 */
 	private function flushFrame(
 		array $entries,
 		ChangeSet $changeSet,
 		OperationContext $context,
 		array $registrations,
+		array $graph,
 	): void {
 		$nodes = [];
 		/** @var array<string, int> $indexByHash */
@@ -184,13 +258,13 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 			return;
 		}
 
-		$parentHashByChild = $this->collectParentHashes($changeSet, $context);
+		$parentHashByChild = $this->collectParentHashes($changeSet, $context, $graph['parents']);
 
 		/** @var array<int, int> $parents */
 		$parents = [];
-		$attach = function (int $childIdx, string $parentHash) use ($changeSet, $registrations, &$nodes, &$indexByHash, &$parents): ?int {
+		$attach = function (int $childIdx, string $parentHash) use ($changeSet, $registrations, $graph, &$nodes, &$indexByHash, &$parents): ?int {
 			$wasExisting = isset($indexByHash[$parentHash]);
-			$parentIdx = $indexByHash[$parentHash] ?? $this->ensureSyntheticNode($parentHash, $changeSet, $registrations, $nodes, $indexByHash);
+			$parentIdx = $indexByHash[$parentHash] ?? $this->ensureSyntheticNode($parentHash, $changeSet, $registrations, $graph['owners'], $nodes, $indexByHash);
 			if ($parentIdx === null || $parentIdx === $childIdx || $this->wouldCreateCycle($childIdx, $parentIdx, $parents)) {
 				return null;
 			}
@@ -234,11 +308,12 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 	}
 
 	/**
+	 * @param array<string, string> $sessionParents
 	 * @return array<string, string>
 	 */
-	private function collectParentHashes(ChangeSet $changeSet, OperationContext $context): array
+	private function collectParentHashes(ChangeSet $changeSet, OperationContext $context, array $sessionParents): array
 	{
-		$parentHashByChild = $context->recordParents;
+		$parentHashByChild = $context->recordParents + $sessionParents;
 		foreach ($changeSet->getRelationChanges() as $change) {
 			$ownerHash = $change->getOwner()->getStateHash();
 			$targets = match (true) {
@@ -258,6 +333,7 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 
 	/**
 	 * @param array<string, array<string, mixed>> $registrations
+	 * @param array<string, array{collection: CollectionInterface, key: Key, values: array<string, mixed>}> $sessionOwners
 	 * @param array<int, array<string, mixed>> $nodes
 	 * @param array<string, int> $indexByHash
 	 */
@@ -265,22 +341,30 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 		string $stateHash,
 		ChangeSet $changeSet,
 		array $registrations,
+		array $sessionOwners,
 		array &$nodes,
 		array &$indexByHash,
 	): ?int {
 		$snapshot = $changeSet->getRecord($stateHash);
-		if ($snapshot === null || ! $snapshot->hasKey()) {
-			return null;
-		}
-		$collection = $snapshot->getCollection();
-		$name = $collection->getName();
-		if (! isset($registrations[$name]) || $name === $this->tableFrom($registrations[$name])) {
+		if ($snapshot !== null && $snapshot->hasKey()) {
+			$collection = $snapshot->getCollection();
+			$key = $snapshot->getKey();
+			assert($key instanceof Key);
+			$values = $snapshot->getValues();
+		} elseif (isset($sessionOwners[$stateHash])) {
+			$collection = $sessionOwners[$stateHash]['collection'];
+			$key = $sessionOwners[$stateHash]['key'];
+			$values = $sessionOwners[$stateHash]['values'];
+		} else {
 			return null;
 		}
 
-		$key = $snapshot->getKey();
-		assert($key instanceof Key);
-		$values = $snapshot->getValues();
+		$name = $collection->getName();
+		$options = $this->optionsForCollection($collection, $registrations);
+		if ($options === null || $name === $this->tableFrom($options)) {
+			return null;
+		}
+
 		$row = count($values) > count($collection->getPrimaryKey())
 			? $values
 			: ($this->loadCurrentRow($collection, $key) ?? ($values !== [] ? $values : null));
@@ -294,11 +378,34 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 			'data' => $this->publicFields($collection, $row),
 			'delta' => [],
 			'row' => $row ?? $key->getValues(),
-			'options' => $registrations[$name],
+			'options' => $options,
 			'children' => [],
 		];
 
 		return $indexByHash[$stateHash] = $idx;
+	}
+
+	/**
+	 * @param array<string, array<string, mixed>> $registrations
+	 * @return array<string, mixed>|null
+	 */
+	private function optionsForCollection(CollectionInterface $collection, array $registrations): ?array
+	{
+		$name = $collection->getName();
+		if (isset($registrations[$name])) {
+			return $registrations[$name];
+		}
+
+		if (isset($this->registeredOptions[$name])) {
+			return $this->registeredOptions[$name];
+		}
+
+		$compiled = $collection->getMetadata(DefinitionMetadata::BEHAVIORS);
+		if (is_array($compiled) && isset($compiled[static::class]) && is_array($compiled[static::class])) {
+			return $compiled[static::class];
+		}
+
+		return null;
 	}
 
 	/**
@@ -460,7 +567,11 @@ class RevisionAddon extends Behavior implements RestApiAddonInterface
 	 */
 	private function loadCurrentRow(CollectionInterface $collection, Key $key): ?array
 	{
-		$query = $this->runtime->query($collection);
+		$query = $this->runtime
+			->withoutAuthorization()
+			->withoutBehaviors()
+			->withScopes(ScopeSet::empty())
+			->query($collection);
 		$visible = $collection->getVisibleFields();
 		if ($visible !== []) {
 			$query->select(...array_map(

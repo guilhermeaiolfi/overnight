@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\GraphQL\Resolver;
 
-use ON\Auth\Exception\AccessDeniedException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\Exception\ConversionException;
 use function ON\Data\Mapper\map;
@@ -12,7 +11,6 @@ use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\WireRepresentation;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use ON\GraphQL\Error\GraphQLUserError;
 
 /**
  * Validates and applies GraphQL list query arguments (filters, sort, pagination) onto a SelectQuery.
@@ -23,34 +21,6 @@ final readonly class GraphQLQueryArguments
 		private int $defaultLimit = 100,
 		private int $maxLimit = 1000,
 	) {
-	}
-
-	/**
-	 * @param array<string, mixed> $args
-	 * @param list<string> $readable
-	 */
-	public function assertReadable(
-		CollectionInterface $collection,
-		array $args,
-		array $readable,
-		mixed $user,
-	): void {
-		foreach ($collection->getFields() as $name => $field) {
-			if ($field->isPrimaryKey() || $field->isHidden() || ! $field->isFilterable()) {
-				continue;
-			}
-			if (array_key_exists($name, $args) && ! in_array($name, $readable, true)) {
-				throw GraphQLUserError::fromAccessDenied(new AccessDeniedException($user));
-			}
-		}
-
-		$sort = $args['sort'] ?? null;
-		if (is_string($sort) && $sort !== '' && $collection->hasField($sort)) {
-			$field = $collection->getField($sort);
-			if ($field->isHidden() || ! in_array($sort, $readable, true)) {
-				throw GraphQLUserError::fromAccessDenied(new AccessDeniedException($user));
-			}
-		}
 	}
 
 	/**
@@ -96,7 +66,7 @@ final readonly class GraphQLQueryArguments
 	public function applyOrderAndPagination(SelectQuery $query, CollectionInterface $collection, array $args): void
 	{
 		$sort = $args['sort'] ?? null;
-		if (is_string($sort) && $sort !== '' && $collection->hasField($sort) && ! $collection->getField($sort)->isHidden()) {
+		if (is_string($sort) && $sort !== '' && $collection->hasField($sort)) {
 			$order = $args['order'] ?? 'ASC';
 			$desc = is_string($order) && strtoupper($order) === 'DESC';
 			$query->orderBy($desc ? x()->desc($query->field($sort)) : x()->asc($query->field($sort)));

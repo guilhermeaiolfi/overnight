@@ -538,7 +538,7 @@ See [mutation upgrade notes](./rest-api-mutation-upgrade.md) for migration from 
 
 ## File Uploads
 
-File uploads use PSR-7 `multipart/form-data` requests backed by [`StorageExtension`](storage.md) and the [`ON\DataIntegration\Behavior\FileUpload`](../collection-policies.md#file-uploads-fileupload) behavior. The legacy `restapi.file.upload` PSR-14 event (`ON\RestApi\Event\FileUpload`, `FileUploadEventEmitter`, and `FILE_HANDLER_MISSING`) has been removed so REST, GraphQL, and `RepositoryManager` share one declarative upload pipeline.
+File uploads use PSR-7 `multipart/form-data` requests backed by [`StorageExtension`](storage.md) and the [`ON\DataIntegration\Behavior\FileUpload`](../collection-policies.md#file-uploads-fileupload) behavior. The legacy `restapi.file.upload` PSR-14 event (`ON\RestApi\Event\FileUpload`, `FileUploadEventEmitter`, and `FILE_HANDLER_MISSING`) has been removed so REST, GraphQL, and direct `DataRuntime::session()` writes share one declarative upload pipeline.
 
 ### Request formats
 
@@ -572,7 +572,7 @@ $app->install(StorageExtension::class, [
 
 // Inside DataDefinitionConfigureEvent:
 // Mode 1 (inline key on `post.cover_image`):
-$event->registry->collection('post')
+$event->definitions->collection('post')
     ->policy(PostPolicy::class)
     ->use(FileUpload::class, [
         'field' => 'cover_image',
@@ -581,7 +581,7 @@ $event->registry->collection('post')
     ]);
 
 // Mode 3 (optional auto-created `files` collection accessible at /items/files):
-$event->registry->collection('article')
+$event->definitions->collection('article')
     ->policy(ArticlePolicy::class)
     ->use(FileUpload::class, [
         'field' => 'cover_id',
@@ -599,7 +599,7 @@ Sending a file to a field without `FileUpload` behavior (or violating `maxSize`,
 
 ## Policies, Behaviors, and Events
 
-REST endpoints enforce collection policies and behaviors registered via `$event->registry` (`ON\DataIntegration\Definition\Registry`) during `DataDefinitionConfigureEvent`. See the [Collection policies and behaviors guide](../collection-policies.md) for policy authoring (`AbstractPolicy`, `AllowAllPolicy`, `readableFields()`, `writableFields()`, `covers()`, `scope()`), built-in behaviors (`TenantScoped`, `SoftDeletes`, `Timestamps`, `Blameable`, `Slug`, `Auditable`, `FileUpload`), `RegistryBehavior` (`define`, `afterDefine`, flush & scope hooks), custom `Behavior` hooks (`define`, `scope`, `operationFor`, `operationScope`, `handle`, `beforeFlush`, `transform`, `afterCommit`, `afterFlushCommit`, `afterFlushRollback`), and opt-in `RestApiConfig::addPermissionAction()` endpoints.
+REST endpoints enforce collection policies and behaviors registered via `$event->definitions` (`ON\Data\Definition\Definitions`) during `DataDefinitionConfigureEvent` and executed through `DataRuntime::forUser($user)`. See the [Collection policies and behaviors guide](../collection-policies.md) for policy authoring (`AbstractPolicy`, `AllowAllPolicy`, `readableFields()`, `writableFields()`, `covers()`, `scope()`), built-in behaviors (`TenantScoped`, `SoftDeletes`, `Timestamps`, `Blameable`, `Slug`, `Auditable`, `FileUpload`), `RegistryBehavior` (`define`, `afterDefine`, flush & scope hooks), custom `Behavior` hooks (`define`, `scope`, `operationFor`, `operationScope`, `handle`, `beforeFlush`, `transform`, `afterCommit`, `afterFlushCommit`, `afterFlushRollback`), and opt-in `RestApiConfig::addPermissionAction()` endpoints.
 
 ### Remaining PSR-14 Events
 
@@ -707,6 +707,8 @@ All errors follow a consistent format:
 
 | Code | HTTP Status | Description |
 |------|-------------|-------------|
+| `UNAUTHENTICATED` | 401 | Guest denied by collection policy |
+| `FORBIDDEN` | 403 | Authenticated actor denied by collection policy |
 | `NOT_FOUND` | 404 | Item not found |
 | `COLLECTION_NOT_FOUND` | 404 | Collection doesn't exist or is hidden |
 | `METHOD_NOT_ALLOWED` | 405 | Unsupported HTTP method |
@@ -815,10 +817,10 @@ Exposes collection schema as read-only REST endpoints. Useful for building dynam
 
 ### Creating Custom Addons
 
-Implement `RestApiAddonInterface` (and optionally extend `ON\DataIntegration\Behavior` for collection lifecycle hooks or implement `MiddlewareInterface` for custom REST endpoints):
+Implement `RestApiAddonInterface` (and optionally extend `ON\Data\Behavior\Behavior` for collection lifecycle hooks or implement `MiddlewareInterface` for custom REST endpoints):
 
 ```php
-use ON\DataIntegration\Behavior;
+use ON\Data\Behavior\Behavior;
 use ON\RestApi\Addon\RestApiAddonInterface;
 
 class MyAddon extends Behavior implements RestApiAddonInterface

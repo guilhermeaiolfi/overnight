@@ -6,7 +6,7 @@ namespace Tests\ON\GraphQL;
 
 use GraphQL\Deferred;
 use GraphQL\Executor\Promise\Adapter\SyncPromiseQueue;
-use ON\DataIntegration\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\GraphQL\DataLoader\GenericDataLoader;
 use PHPUnit\Framework\TestCase;
 
@@ -14,11 +14,12 @@ final class GenericDataLoaderTest extends TestCase
 {
 	public function testBatchesStringKeysAndCachesMissingRows(): void
 	{
-		$registry = new Registry();
-		$registry->collection('document')
+		$definitions = new Definitions();
+		$definitions->collection('document')
 			->primaryKey('identifier')
 			->field('identifier', 'string')->column('document_id')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$loader = new GenericDataLoader($registry);
 		$batches = [];
@@ -45,12 +46,13 @@ final class GenericDataLoaderTest extends TestCase
 
 	public function testRoundTripsBinaryScalarAndCompositeKeys(): void
 	{
-		$registry = new Registry();
-		$registry->collection('document')
+		$definitions = new Definitions();
+		$definitions->collection('document')
 			->primaryKey('partition', 'identifier')
 			->field('partition', 'int')->end()
 			->field('identifier', 'string')->end()
 			->end();
+		$registry = $definitions->build();
 
 		$loader = new GenericDataLoader($registry);
 		$identifier = hex2bin('fff8003afea012345678901234567890');

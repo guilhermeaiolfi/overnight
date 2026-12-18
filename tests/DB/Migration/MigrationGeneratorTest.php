@@ -13,7 +13,7 @@ use ON\Data\Database\Schema\Diff\SchemaComparator;
 use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\Database\Schema\SchemaSynchronizer;
 use ON\Data\Database\Sql\Dialect\PostgresDialect;
-use ON\Data\Definition\Registry;
+use ON\Data\Definition\Definitions;
 use ON\DB\Migration\MigrationConfig;
 use ON\DB\Migration\MigrationGenerator;
 use ON\DB\Migration\MigrationInterface;
@@ -70,13 +70,14 @@ final class MigrationGeneratorTest extends TestCase
 		$generator = new MigrationGenerator();
 
 		// Initial canonical (unprefixed) schema diff -> forward-only default (no ReversibleMigrationInterface).
-		$registry = new Registry();
-		$registry->collection('post')
+		$definitions = new Definitions();
+		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->maxLength(100)->end()
 			->field('legacy_note', 'string')->nullable(true)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$schema1 = $schemaBuilder->build($registry);
 		$diffCreate = $comparator->compare(new DatabaseSchema([]), $schema1);
@@ -97,12 +98,13 @@ final class MigrationGeneratorTest extends TestCase
 		$this->assertNotNull($connection->fetchOne("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_post'"));
 
 		// Drop a column and change title maxLength/nullability with reversible: true -> requiresForeignKeysDisabled + WARNING comment + prefix-portable apply!
-		$registry2 = new Registry();
-		$registry2->collection('post')
+		$definitions2 = new Definitions();
+		$definitions2->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->maxLength(255)->nullable(true)->end()
 			->end();
+		$registry2 = $definitions2->build();
 
 		$schema2 = $schemaBuilder->build($registry2);
 		$diffAlter = $comparator->compare($schema1, $schema2);
@@ -127,12 +129,13 @@ final class MigrationGeneratorTest extends TestCase
 		$synchronizer = new SchemaSynchronizer();
 		$generator = new MigrationGenerator();
 
-		$registry = new Registry();
-		$registry->collection('post')
+		$definitions = new Definitions();
+		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->maxLength(120)->end()
 			->end();
+		$registry = $definitions->build();
 
 		$diff = (new SchemaComparator())->compare(new DatabaseSchema([]), $synchronizer->buildSchema($registry));
 		$code = $generator->renderSqlFromDiff($diff, new PostgresDialect(), 'Create posts pg', reversible: true);
@@ -152,24 +155,26 @@ final class MigrationGeneratorTest extends TestCase
 		$comparator = new SchemaComparator();
 		$generator = new MigrationGenerator();
 
-		$v1 = new Registry();
-		$v1->collection('author')
+		$v1Definitions = new Definitions();
+		$v1Definitions->collection('author')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end()
 			->end();
-		$v1->collection('book')
+		$v1Definitions->collection('book')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('author_id', 'int')->nullable(true)->end()
 			->belongsTo('author', 'author')->innerKey('author_id')->outerKey('id')->end()
 			->end();
+		$v1 = $v1Definitions->build();
 
-		$v2 = new Registry();
-		$v2->collection('book')
+		$v2Definitions = new Definitions();
+		$v2Definitions->collection('book')
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->end();
+		$v2 = $v2Definitions->build();
 
 		$schema1 = $synchronizer->buildSchema($v1);
 		$schema2 = $synchronizer->buildSchema($v2);

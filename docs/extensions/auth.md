@@ -246,12 +246,12 @@ $event->containerConfig->addAlias(
 
 ### Reuse application permissions in a collection policy
 
-The [collection repository](../collection-policies.md) uses `ON\Auth\PolicyGate` for collection operations. It resolves the policy through the container, so the policy can use the same database-backed ACL as a Page. Only the policy class and static metadata belong in the definition cache. Resolve the actor and grants at operation time.
+The [collection policy and runtime layer](../collection-policies.md) uses `ON\Data\Policy\PolicyGate` for collection operations. It resolves the policy through the container via `ContainerServiceResolver`, so the policy can use the same database-backed ACL as a Page. Only the policy class and static metadata belong in the definition cache. Resolve the actor and grants at operation time.
 
 ```php
 use App\Auth\AuthorizationService;
-use ON\Auth\AbstractPolicy;
-use ON\DataIntegration\OperationContext;
+use ON\Data\Operation\OperationContext;
+use ON\Data\Policy\AbstractPolicy;
 
 final class NewsPolicy extends AbstractPolicy
 {
@@ -266,10 +266,10 @@ final class NewsPolicy extends AbstractPolicy
     }
 }
 
-$event->registry->collection('news_article')->policy(NewsPolicy::class);
+$event->definitions->collection('news_article')->policy(NewsPolicy::class);
 ```
 
-The example grants only the list action. Other actions default to denial. Define field restrictions and row scopes on the policy as needed. For a collection check outside the repository, pass an operation to `PolicyGate::can()` for a boolean or `PolicyGate::authorize()` to throw on denial. Use the repository to enforce scopes and nested permissions when fetching or changing data.
+The example grants only the list action. Other actions default to denial. Define field restrictions and row scopes on the policy as needed. For a collection check outside a query or session, pass an `OperationContext` to `PolicyGate::can()` for a boolean or `PolicyGate::authorize()` to throw on denial. Use `$runtime->forUser($user)` (`DataRuntime::query()` and `Session`) to enforce scopes and nested permissions when fetching or changing data.
 
 ## Complete Example
 

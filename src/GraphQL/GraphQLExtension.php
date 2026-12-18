@@ -7,13 +7,12 @@ namespace ON\GraphQL;
 use GraphQL\Type\Definition\Type;
 use InvalidArgumentException;
 use ON\Auth\AuthenticationServiceInterface;
-use ON\Auth\PolicyGate;
-use ON\Auth\PolicyResolver;
+use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Registry;
-use ON\DataIntegration\BehaviorResolver;
+use ON\Data\Policy\PolicyGate;
+use ON\Data\Policy\PolicyResolver;
 use ON\DataIntegration\ExecutedWriteValidator;
-use ON\DataIntegration\QueryScopePlanner;
 use ON\Event\EventsExtension;
 use ON\Extension\AbstractExtension;
 use ON\GraphQL\Middleware\GraphQLMiddleware;
@@ -145,8 +144,6 @@ class GraphQLExtension extends AbstractExtension
 		$runtime = $container->get(DataRuntime::class);
 		$authorization = $container->get(PolicyGate::class);
 		$policies = $container->get(PolicyResolver::class);
-		$behaviors = $container->get(BehaviorResolver::class);
-		$scopes = $container->get(QueryScopePlanner::class);
 		$validator = new CollectionValidator(
 			$this->options['validationMessages'] ?? [],
 			$this->options['validationLang'] ?? 'en',
@@ -157,11 +154,9 @@ class GraphQLExtension extends AbstractExtension
 
 		return new SqlResolver(
 			$runtime,
+			new ExecutedWriteValidator($validator),
 			$authorization,
 			$policies,
-			$behaviors,
-			$scopes,
-			new ExecutedWriteValidator($validator),
 			$defaultLimit,
 			$maxLimit,
 		);
