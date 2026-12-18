@@ -17,10 +17,10 @@ abstract class AbstractUploadStrategy implements UploadStrategyInterface
 {
 	public function define(Collection $collection, UploadFieldOptions $options): void
 	{
-		if (! $collection->hasField($options->field)) {
-			$collection->field($options->field, 'string')->nullable(true);
-		}
-		$collection->field($options->field)->metadata('upload', true);
+		$field = $collection->hasField($options->field)
+			? $collection->field($options->field)
+			: $collection->field($options->field, 'string')->nullable(true);
+		$field->metadata('upload', true);
 	}
 
 	public function stagingRequirements(CollectionInterface $collection, UploadFieldOptions $options): array

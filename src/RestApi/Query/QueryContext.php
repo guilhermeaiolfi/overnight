@@ -4,25 +4,21 @@ declare(strict_types=1);
 
 namespace ON\RestApi\Query;
 
-use ON\RestApi\Error\RestApiError;
 use ON\RestApi\RestApiConfig;
 
 /**
  * RestApi-owned request context for building an ON\Data SelectQuery.
  *
  * Holds protocol concerns that do not belong on SelectQuery itself:
- * limits, dynamic variables, meta, aggregate response shape, and relation aliases.
+ * limits, dynamic variables, meta, and aggregate response shape.
  */
 final class QueryContext
 {
-	private bool $nativeRelationAliases = false;
-
 	/**
 	 * @param array<string, mixed|callable():mixed> $dynamicVariables
 	 * @param list<string> $meta
 	 * @param list<array{function: string, field: string, alias: string}> $aggregates
 	 * @param list<array{responseName: string, alias: string}> $groupBy
-	 * @param array<string, string> $relationResponseNames relation path => wire response name
 	 */
 	public function __construct(
 		public readonly int $defaultLimit = 100,
@@ -32,7 +28,6 @@ final class QueryContext
 		private bool $isAggregate = false,
 		private array $aggregates = [],
 		private array $groupBy = [],
-		private array $relationResponseNames = [],
 		public readonly int $maxRelationDepth = 5,
 		public readonly int $maxFilterDepth = 8,
 	) {
@@ -106,41 +101,6 @@ final class QueryContext
 	public function setGroupBy(array $groupBy): void
 	{
 		$this->groupBy = $groupBy;
-	}
-
-	/**
-	 * @return array<string, string>
-	 */
-	public function getRelationResponseNames(): array
-	{
-		return $this->relationResponseNames;
-	}
-
-	public function markNativeRelationAlias(string $relationPath, string $responseName): void
-	{
-		$this->nativeRelationAliases = true;
-		// Hook-supplied rows can still use the original relation name.
-		$this->relationResponseNames[$relationPath] ??= $responseName;
-	}
-
-	public function hasNativeRelationAliases(): bool
-	{
-		return $this->nativeRelationAliases;
-	}
-
-	public function setRelationResponseName(string $relationPath, string $responseName): void
-	{
-		$existing = $this->relationResponseNames[$relationPath] ?? null;
-		if ($existing !== null && $existing !== $responseName) {
-			throw new RestApiError(
-				"Multiple aliases for relation '{$relationPath}' are not supported on the SelectQuery read path yet.",
-				'UNSUPPORTED_RELATION_ALIAS',
-				$relationPath,
-				400
-			);
-		}
-
-		$this->relationResponseNames[$relationPath] = $responseName;
 	}
 
 	public function resolveDynamicValue(string $name): mixed

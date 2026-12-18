@@ -29,7 +29,6 @@ final class QueryParserTest extends TestCase
 		$collection = $registry->getCollection('user');
 		$parser = $this->createQueryParser();
 
-		$context = new QueryContext();
 		$query = $parser->parse($collection, [
 			'fields' => 'id,name,published_posts.title',
 			'alias' => [
@@ -40,9 +39,8 @@ final class QueryParserTest extends TestCase
 					'_filter' => ['status' => ['_eq' => 'published']],
 				],
 			],
-		], $context);
+		], new QueryContext());
 
-		$this->assertTrue($context->hasNativeRelationAliases());
 		$posts = $query->relation('posts', as: 'published_posts');
 		$this->assertSame(['published_posts'], $posts->getPath());
 		$this->assertTrue($posts->isSelected());

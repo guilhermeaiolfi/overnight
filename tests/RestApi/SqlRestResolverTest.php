@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\RestApi;
 
+use DateTimeInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
@@ -592,6 +593,37 @@ final class SqlRestResolverTest extends TestCase
 		self::assertSame(['PHP Tips'], array_column($canonicalResult['published'], 'title'));
 		self::assertStringStartsWith('2025-01-10', $canonicalResult['published'][0]['created_at']);
 		self::assertArrayNotHasKey('posts', $canonicalResult);
+	}
+
+	public function testGetAndListConvertNestedRelationAliasesOnce(): void
+	{
+		$definitions = new Definitions();
+		$this->createFullSchema($definitions);
+		$posts = $definitions->getCollection('post');
+		$query = $this->q($posts, [
+			'fields' => 'id,writer.name,writer.articles.created_at,writer.posts.title',
+			'alias' => ['writer' => 'author', 'writer.articles' => 'posts'],
+			'sort' => 'id',
+		]);
+		$actions = $this->createDirectusReadActions($definitions, $this->createFullDatabase());
+
+		$php = $actions->list($posts, $query)['data'][0];
+		self::assertInstanceOf(DateTimeInterface::class, $php['writer']['articles'][0]['created_at']);
+		self::assertEquals($php, $actions->get($posts, '1', $query));
+
+		$wire = $actions->list($posts, $query, WireRepresentation::class)['data'][0];
+		self::assertSame([
+			'id' => 1,
+			'writer' => [
+				'name' => 'John',
+				'articles' => [
+					['created_at' => $php['writer']['articles'][0]['created_at']->format(DateTimeInterface::ATOM)],
+					['created_at' => $php['writer']['articles'][1]['created_at']->format(DateTimeInterface::ATOM)],
+				],
+				'posts' => [['title' => 'PHP Tips'], ['title' => 'Draft Post']],
+			],
+		], $wire);
+		self::assertSame($wire, $actions->get($posts, '1', $query, WireRepresentation::class));
 	}
 
 	public function testListWithMeta(): void

@@ -88,22 +88,7 @@ final class ListAction implements RestActionInterface
 		], array_flip($context->getMeta()));
 		['rows' => $rows, 'counts' => $meta] = $query->fetchWithCounts($counts);
 
-		if ($context->hasNativeRelationAliases() && $output !== PhpRepresentation::class) {
-			$schema = $query->getFetchSchema();
-			$rows = array_map(static fn (array $row): array => RelationAliases::mapNative($row, $schema, $output), $rows);
-		}
-		$data = map($rows)
-			->args($collection)
-			->from(PhpRepresentation::class)
-			->as($output)
-			->collection()
-			->to([]);
-		$aliases = $context->getRelationResponseNames();
-		if (! $context->hasNativeRelationAliases() && $aliases !== []) {
-			$data = array_map(static fn (array $row): array => RelationAliases::apply($row, $aliases), $data);
-		}
-
-		$result = ['data' => $data];
+		$result = ['data' => QueryResultMapper::forQuery($rows, $query, $output)->collection()->to([])];
 		if ($meta !== []) {
 			$result['meta'] = $meta;
 		}

@@ -15,6 +15,7 @@ use ON\Storage\StagedUpload;
 
 interface UploadStrategyInterface
 {
+	/** Add fields or update their metadata on the mutable collection builder. */
 	public function define(Collection $collection, UploadFieldOptions $options): void;
 
 	/**

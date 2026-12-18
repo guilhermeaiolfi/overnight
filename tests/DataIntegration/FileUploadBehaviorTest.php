@@ -98,10 +98,18 @@ final class FileUploadBehaviorTest extends TestCase
 					->primaryKey('id')
 					->field('id', 'int')->autoIncrement(true)->end()
 					->field('title', 'string')->validation('required')->end()
-					->field('file', 'string')->nullable(true)->end()
-					->field('keep_old', 'string')->nullable(true)->end();
+					->field('file', 'string')->nullable(true)->maxLength(255)->end();
 			},
 		);
+
+		$collection = $app->registry()->getCollection('doc');
+		$file = $collection->getField('file');
+		$this->assertSame(255, $file->getMaxLength());
+		$this->assertTrue($file->getMetadata('upload'));
+		$keepOld = $collection->getField('keep_old');
+		$this->assertSame('string', $keepOld->getType());
+		$this->assertTrue($keepOld->isNullable());
+		$this->assertTrue($keepOld->getMetadata('upload'));
 
 		$storage = $app->service(StorageManager::class);
 

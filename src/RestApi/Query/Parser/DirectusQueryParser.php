@@ -245,9 +245,6 @@ final class DirectusQueryParser implements QueryParserInterface
 		$relationName = $relation->getName();
 
 		$alias = $responseName === $relationName ? null : $responseName;
-		if ($alias !== null) {
-			$context->markNativeRelationAlias($this->joinScope($scope, $relationName), $alias);
-		}
 
 		try {
 			$rel = $source->relation($relationName, $alias);

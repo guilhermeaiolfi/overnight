@@ -8,12 +8,10 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Key;
-use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Policy\PolicyResolver;
-use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\RestApi\Action\RestActionInterface;
 use ON\RestApi\Error\RestApiError;
 use ON\RestApi\Query\Parser\DirectusQueryParser;
@@ -79,16 +77,6 @@ final class GetAction implements RestActionInterface
 			throw RestApiError::notFound();
 		}
 
-		$nativeAliases = $context->hasNativeRelationAliases();
-		if ($nativeAliases && $output !== PhpRepresentation::class) {
-			$schema = $query->getFetchSchema() ?? (new QueryRepresentationSchemaCompiler())->compile($query, forWrite: false);
-			$item = RelationAliases::mapNative($item, $schema, $output);
-		}
-		$item = map($item)->args($collection)->from(PhpRepresentation::class)->as($output)->to([]);
-		if (! $nativeAliases) {
-			$item = RelationAliases::apply($item, $context->getRelationResponseNames());
-		}
-
-		return ['data' => $item];
+		return ['data' => QueryResultMapper::forQuery($item, $query, $output)->to([])];
 	}
 }
